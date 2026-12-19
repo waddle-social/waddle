@@ -139,6 +139,7 @@ pub mod placement_write_and_worker_fencing;
 pub mod profile_backfill_tenant_turso;
 pub mod projection_effect_writer;
 pub mod proto_calendar_authorship_ws;
+pub mod proto_calendar_cohosted_meeting_ws;
 pub mod proto_calendar_meeting_ws;
 pub mod proto_calendar_overrides_ws;
 pub mod proto_calendar_recurring_meeting_ws;

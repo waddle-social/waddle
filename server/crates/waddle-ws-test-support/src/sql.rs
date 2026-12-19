@@ -180,10 +180,16 @@ struct SqlResponse {
     rows_affected: Option<u64>,
 }
 
+/// The hostname of the default tenant's manifest, in a suite that writes
+/// manifests: such a server answers only requests for a tenant's hostname.
+/// A server without manifests answers for any.
+const DEFAULT_TENANT_HOST: &str = "localhost";
+
 impl TestServer {
     async fn sql_call(&self, mode: &str, sql: &str, params: &[SqlValue]) -> SqlResponse {
         let response = reqwest::Client::new()
             .post(format!("{}/api/test/sql", self.http_base_url()))
+            .header(reqwest::header::HOST, DEFAULT_TENANT_HOST)
             .header("X-Waddle-Test-Token", &self.test_sql_token)
             .json(&SqlRequest { mode, sql, params })
             .send()
@@ -272,6 +278,7 @@ impl TestServer {
                 "{}/api/test/sweep-meeting-rooms",
                 self.http_base_url()
             ))
+            .header(reqwest::header::HOST, DEFAULT_TENANT_HOST)
             .header("X-Waddle-Test-Token", &self.test_sql_token)
             .json(&Request { now_ms })
             .send()

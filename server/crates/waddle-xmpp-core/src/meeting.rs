@@ -12,6 +12,11 @@
 //! Cancelling the last remaining occurrence of an event is cancelling the
 //! event: the publish that would do it is refused with `<not-acceptable/>`
 //! and [`last_occurrence_condition`], and the client retracts the event.
+//!
+//! A publish that adds an attendee of another tenant of the same server to
+//! an event with a dedicated room, where the calendar's tenant takes no
+//! visitors, is refused with `<not-acceptable/>` and
+//! [`visitors_disabled_condition`].
 
 use jid::{BareJid, DomainPart};
 use minidom::Element;
@@ -32,6 +37,10 @@ pub const ARCHIVED: &str = "archived";
 /// Name of the application error condition of a publish that would cancel
 /// an event's last remaining occurrence.
 pub const LAST_OCCURRENCE: &str = "last-occurrence";
+
+/// Name of the application error condition of a publish that invites an
+/// account of another tenant where visitors are not let in.
+pub const VISITORS_DISABLED: &str = "visitors-disabled";
 
 /// Field of the Waddle room metadata form in a room's disco#info that says
 /// whether the room is archived (`0` or `1`). Read-only: no configuration
@@ -77,6 +86,21 @@ pub fn last_occurrence_condition() -> Element {
 #[must_use]
 pub fn is_last_occurrence_condition(element: &Element) -> bool {
     element.is(LAST_OCCURRENCE, NS_MEETING)
+}
+
+/// `<visitors-disabled xmlns='urn:waddle:meeting:0'/>`, the application
+/// condition that accompanies `<not-acceptable/>` when a publish would
+/// invite an account of another tenant of the server into an event's
+/// dedicated room and the event's tenant does not let visitors in.
+#[must_use]
+pub fn visitors_disabled_condition() -> Element {
+    Element::builder(VISITORS_DISABLED, NS_MEETING).build()
+}
+
+/// Whether `element` is [`visitors_disabled_condition`].
+#[must_use]
+pub fn is_visitors_disabled_condition(element: &Element) -> bool {
+    element.is(VISITORS_DISABLED, NS_MEETING)
 }
 
 /// The identity of one dedicated meeting room: minted by the service when

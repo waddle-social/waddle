@@ -1,0 +1,399 @@
+//! Attendees of an event whose account is at another tenant of the same
+//! server process (#1571, `urn:waddle:meeting:0`), over WebSocket.
+//!
+//! The server hosts two tenants: `localhost`, whose calendar, rooms and
+//! accounts the meeting suite uses, and `second.test`, with accounts of its
+//! own. Inviting an account of `second.test` to an event with a dedicated
+//! room makes it a member of that room, as inviting a local account does,
+//! and reads and writes nothing of `second.test`. The owning tenant's
+//! `calls.visitorsEnabled` decides whether such an attendee may be added.
+
+use super::proto_calendar_authorship_ws::{attribute, event_id, request_id, retract, ACCOUNTS};
+use super::proto_calendar_meeting_ws::{
+    affiliation, archive_of, body, enter, localpart, meeting_room, meeting_row, now_ms,
+    permission_tuples, publish, refused, room_of, say, schedule, store_item, stored, sweep, Draft,
+};
+
+use tokio::sync::Mutex;
+use waddle_ws_test_support::iq::round_trip;
+use waddle_ws_test_support::stanza::{
+    is_result, own_get, own_set, pubsub_items, pubsub_publish, result_payload, set, NS_PUBSUB,
+};
+use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
+use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
+use waddle_xmpp_core::meeting::NS_MEETING;
+use xmpp_parsers::iq::Iq;
+use xmpp_parsers::minidom::Element;
+use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
+
+const NS_BOOKMARKS: &str = "urn:xmpp:bookmarks:1";
+
+const HOST: &str = "localhost";
+const OTHER: &str = "second.test";
+/// Accounts of `second.test`.
+const VISITORS: [(&str, &str); 2] = [("gus", "gus-pw"), ("gil", "gil-pw")];
+const GUS: &str = "gus@second.test";
+const GIL: &str = "gil@second.test";
+
+static TEST_SERIAL: Mutex<()> = Mutex::const_new(());
+
+/// The two tenants' manifests and databases, which outlive one server.
+struct Deployment {
+    tenants: tempfile::TempDir,
+    data: tempfile::TempDir,
+}
+
+impl Deployment {
+    /// Two tenants with their accounts. The server seeds accounts in one
+    /// tenant at a time, so `second.test` gets its own in a first start.
+    fn new() -> Self {
+        let deployment = Self {
+            tenants: tempfile::tempdir().expect("tenants dir"),
+            data: tempfile::tempdir().expect("data dir"),
+        };
+        deployment.write_manifest(OTHER, serde_json::json!({}));
+        deployment.write_manifest(HOST, serde_json::json!({}));
+        drop(deployment.run(&VISITORS, &[("WADDLE_TEST_FIXED_ACCOUNT_DOMAIN", OTHER)]));
+        deployment
+    }
+
+    fn write_manifest(&self, tenant: &str, calls: serde_json::Value) {
+        let manifest = serde_json::json!({
+            "tenantId": tenant,
+            "admins": [format!("admin@{tenant}")],
+            "hostnames": [tenant],
+            "calls": calls,
+        });
+        std::fs::write(
+            self.tenants.path().join(format!("{tenant}.json")),
+            manifest.to_string(),
+        )
+        .expect("write manifest");
+    }
+
+    fn run(&self, accounts: &[(&str, &str)], envs: &[(&str, &str)]) -> TestServer {
+        let database_url = format!(
+            "sqlite://{}?mode=rwc",
+            self.data.path().join("waddle.db").display()
+        );
+        let tenants_dir = self.tenants.path().to_string_lossy().into_owned();
+        let mut envs = envs.to_vec();
+        envs.push(("WADDLE_TENANTS_DIR", &tenants_dir));
+        TestServer::start_persistent_with_extra_envs(&database_url, accounts, &envs)
+    }
+
+    /// The server, with `localhost`'s `calls.visitorsEnabled` as given.
+    fn start(&self, visitors_enabled: bool) -> TestServer {
+        self.write_manifest(
+            HOST,
+            serde_json::json!({ "visitorsEnabled": visitors_enabled }),
+        );
+        self.run(&ACCOUNTS, &[])
+    }
+}
+
+/// `user` of `tenant`, signed in to `server`.
+async fn sign_in(server: &TestServer, tenant: &str, user: &str) -> WsXmppClient {
+    WsXmppClient::connect_and_auth_with_host(
+        &server.ws_url(),
+        tenant,
+        tenant,
+        user,
+        &format!("{user}-pw"),
+        &format!("{user}-{}", uuid::Uuid::new_v4()),
+    )
+    .await
+    .expect("connect")
+}
+
+#[tokio::test]
+async fn an_attendee_of_a_co_hosted_tenant_is_a_member_of_the_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(true);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut carol = sign_in(&server, HOST, "carol").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let mut gil = sign_in(&server, OTHER, "gil").await;
+
+    let id = event_id();
+    let answer = schedule(&mut bob, &id, &[GUS]).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut bob, &id).await;
+
+    // Gus is the first to enter: the room is opened for him as for any
+    // member, and he reads and writes in it.
+    let entered = enter(&mut gus, &room, GUS).await;
+    assert_eq!(affiliation(&entered), Some("member"), "{entered:?}");
+    let sent = say(&mut gus, &room, vec![body("hello from next door")]).await;
+    assert_ne!(sent.attr("type"), Some("error"), "{sent:?}");
+    let entered = enter(&mut bob, &room, "bob").await;
+    assert_eq!(affiliation(&entered), Some("owner"));
+    let archive = archive_of(&mut gus, &room).await;
+    assert!(archive.contains("hello from next door"), "{archive}");
+
+    // Nobody else of either tenant gets in.
+    let uninvited = enter(&mut gil, &room, GIL).await;
+    assert!(refused(&uninvited), "{uninvited:?}");
+    let uninvited = enter(&mut carol, &room, "carol").await;
+    assert!(refused(&uninvited), "{uninvited:?}");
+}
+
+/// The rooms `client`'s account has bookmarked (XEP-0402).
+async fn bookmarks(client: &mut WsXmppClient) -> Vec<String> {
+    let answer = round_trip(
+        client,
+        own_get(&request_id("marks"), pubsub_items(NS_BOOKMARKS)),
+    )
+    .await;
+    result_payload(&answer)
+        .and_then(|payload| payload.get_child("items", NS_PUBSUB))
+        .map(|items| {
+            items
+                .children()
+                .filter_map(|item| item.attr("id").map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Bookmarks are in the account's own PEP service, which for an account of
+/// another tenant is that tenant's: the room neither writes nor removes one.
+#[tokio::test]
+async fn nothing_is_written_to_the_other_tenant() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(true);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut carol = sign_in(&server, HOST, "carol").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+
+    let id = event_id();
+    let answer = schedule(&mut bob, &id, &["carol@localhost", GUS]).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut bob, &id).await;
+    assert_eq!(bookmarks(&mut carol).await, [room.as_str()]);
+    assert_eq!(bookmarks(&mut gus).await, Vec::<String>::new());
+
+    // Gus bookmarks the room himself, and it is his to keep.
+    let conference = Element::builder("conference", NS_BOOKMARKS)
+        .attr(attribute("autojoin"), "true")
+        .build();
+    let marked = own_set(
+        &request_id("mark"),
+        pubsub_publish(NS_BOOKMARKS, &room, conference),
+    );
+    let answer = round_trip(&mut gus, marked).await;
+    assert!(is_result(&answer), "{answer:?}");
+
+    let answer = retract(&mut bob, &id).await;
+    assert!(is_result(&answer), "{answer:?}");
+    assert!(meeting_row(&server, &room).await.is_none());
+    assert_eq!(permission_tuples(&server, &room).await, 0);
+    assert_eq!(bookmarks(&mut carol).await, Vec::<String>::new());
+    assert_eq!(bookmarks(&mut gus).await, [room.as_str()]);
+    let gone = enter(&mut gus, &room, GUS).await;
+    assert!(refused(&gone), "{gone:?}");
+}
+
+/// Sets `account`'s affiliation in `room`, as its owner does.
+async fn set_affiliation(owner: &mut WsXmppClient, room: &str, account: &str, to: &str) {
+    let query = Element::builder("query", NS_MUC_ADMIN)
+        .append(
+            Element::builder("item", NS_MUC_ADMIN)
+                .attr(attribute("jid"), account)
+                .attr(attribute("affiliation"), to)
+                .build(),
+        )
+        .build();
+    let answer = round_trip(owner, set(&request_id("aff"), room, query)).await;
+    assert!(is_result(&answer), "{answer:?}");
+}
+
+/// A meeting as [`schedule`] publishes it, with a title of its own.
+fn titled<'a>(summary: &'a str, attendees: &'a [&'a str]) -> Draft<'a> {
+    Draft {
+        summary,
+        attendees,
+        dedicated: true,
+        room: None,
+    }
+}
+
+/// Someone the room's owner removed or banned is not put back by an edit of
+/// the event, which invites only who it adds.
+#[tokio::test]
+async fn a_removed_attendee_is_not_put_back() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(true);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let mut gil = sign_in(&server, OTHER, "gil").await;
+
+    let id = event_id();
+    assert!(is_result(&schedule(&mut bob, &id, &[GUS]).await));
+    let room = meeting_room(&mut bob, &id).await;
+    enter(&mut bob, &room, "bob").await;
+    set_affiliation(&mut bob, &room, GUS, "none").await;
+    set_affiliation(&mut bob, &room, GIL, "outcast").await;
+
+    let edit = publish(&mut bob, &id, &titled("Moved", &[GUS, GIL])).await;
+    assert!(is_result(&edit), "{edit:?}");
+    for (client, nick) in [(&mut gus, GUS), (&mut gil, GIL)] {
+        let presence = enter(client, &room, nick).await;
+        assert!(refused(&presence), "{nick}: {presence:?}");
+    }
+}
+
+/// A provisioning that stopped after the room's row was written is finished
+/// by the sweep of the server that starts next, for a co-hosted attendee as
+/// for a local one.
+#[tokio::test]
+async fn the_sweep_after_a_restart_finishes_the_invitations() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let attendees = ["carol@localhost", GUS, "eve@elsewhere.example"];
+    let id = event_id();
+    let room = {
+        let server = deployment.start(true);
+        let mut bob = sign_in(&server, HOST, "bob").await;
+        assert!(is_result(&schedule(&mut bob, &id, &attendees).await));
+        let room = meeting_room(&mut bob, &id).await;
+        // The organiser, Carol and Gus: nobody at a server this one does
+        // not run.
+        assert_eq!(permission_tuples(&server, &room).await, 3);
+        server
+            .sql_execute(
+                "DELETE FROM permission_tuples WHERE object_id = ?",
+                &sql_params![localpart(&room)],
+            )
+            .await;
+        let unstamped = titled("Planning", &attendees);
+        store_item(&server, &id, Some("bob@localhost"), &unstamped).await;
+        room
+    };
+
+    let server = deployment.start(true);
+    let report = sweep(&server, now_ms()).await;
+    assert_eq!(report.provisioned, 1, "{report:?}");
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    assert_eq!(meeting_room(&mut bob, &id).await, room);
+    assert_eq!(permission_tuples(&server, &room).await, 3);
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let entered = enter(&mut gus, &room, GUS).await;
+    assert_eq!(affiliation(&entered), Some("member"), "{entered:?}");
+}
+
+/// Whether a publish was refused because the tenant lets no visitors in.
+fn refused_for_visitors(answer: &Iq) -> bool {
+    match answer {
+        Iq::Error { error, .. } => {
+            error.defined_condition == DefinedCondition::NotAcceptable
+                && error.type_ == ErrorType::Modify
+                && error
+                    .other
+                    .as_ref()
+                    .is_some_and(|other| other.is("visitors-disabled", NS_MEETING))
+        }
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn without_visitors_a_co_hosted_attendee_cannot_be_added() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(false);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+
+    // The organiser is told, and nothing is stored. The answer is the same
+    // whether the account exists or not.
+    for account in [GUS, "nobody@second.test"] {
+        let id = event_id();
+        let answer = schedule(&mut bob, &id, &["carol@localhost", account]).await;
+        assert!(refused_for_visitors(&answer), "{account}: {answer:?}");
+        assert!(stored(&mut bob, &id).await.is_none());
+    }
+
+    // An event without a room of its own invites whom it likes; asking for
+    // the room is what would let them in.
+    let id = event_id();
+    let plain = Draft {
+        dedicated: false,
+        ..titled("Open house", &[GUS])
+    };
+    let answer = publish(&mut bob, &id, &plain).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let answer = schedule(&mut bob, &id, &[GUS]).await;
+    assert!(refused_for_visitors(&answer), "{answer:?}");
+    let event = stored(&mut bob, &id).await.expect("the event as it was");
+    assert_eq!(room_of(&event), None);
+
+    // Someone at a server this one does not run is not its concern.
+    let id = event_id();
+    let answer = schedule(&mut bob, &id, &["eve@elsewhere.example"]).await;
+    assert!(is_result(&answer), "{answer:?}");
+}
+
+/// Turning the switch off takes the room from nobody who was invited before.
+#[tokio::test]
+async fn turning_visitors_off_removes_nobody() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let id = event_id();
+    {
+        let server = deployment.start(true);
+        let mut bob = sign_in(&server, HOST, "bob").await;
+        assert!(is_result(&schedule(&mut bob, &id, &[GUS]).await));
+    }
+    let server = deployment.start(false);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let room = meeting_room(&mut bob, &id).await;
+
+    let answer = publish(&mut bob, &id, &titled("Moved", &[GUS, GIL])).await;
+    assert!(refused_for_visitors(&answer), "{answer:?}");
+    let event = String::from(&stored(&mut bob, &id).await.expect("stored"));
+    assert!(
+        event.contains("Planning") && !event.contains(GIL),
+        "{event}"
+    );
+
+    // Every edit that adds no such attendee goes through.
+    for attendees in [&[GUS, "dave@localhost"][..], &["dave@localhost"][..]] {
+        let answer = publish(&mut bob, &id, &titled("Moved", attendees)).await;
+        assert!(is_result(&answer), "{answer:?}");
+        assert_eq!(meeting_room(&mut bob, &id).await, room);
+    }
+    let entered = enter(&mut gus, &room, GUS).await;
+    assert_eq!(affiliation(&entered), Some("member"), "{entered:?}");
+
+    // Taken off the list, Gus would be a new attendee again.
+    let answer = publish(&mut bob, &id, &titled("Moved", &[GUS])).await;
+    assert!(refused_for_visitors(&answer), "{answer:?}");
+}
+
+/// The sweep holds to the switch too: an attendee who was not a member when
+/// it was turned off is not admitted, and the event counts as finished.
+#[tokio::test]
+async fn the_sweep_admits_no_visitor_while_they_are_off() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(false);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let id = event_id();
+    assert!(is_result(
+        &schedule(&mut bob, &id, &["carol@localhost"]).await
+    ));
+    let room = meeting_room(&mut bob, &id).await;
+    let unstamped = titled("Planning", &["carol@localhost", GUS]);
+    store_item(&server, &id, Some("bob@localhost"), &unstamped).await;
+
+    let report = sweep(&server, now_ms()).await;
+    assert_eq!(report.provisioned, 1, "{report:?}");
+    assert_eq!(meeting_room(&mut bob, &id).await, room);
+    let presence = enter(&mut gus, &room, GUS).await;
+    assert!(refused(&presence), "{presence:?}");
+}
