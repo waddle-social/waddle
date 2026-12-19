@@ -1189,17 +1189,14 @@ async fn execute_muc_authorization_recheck(
             Ok(TerminalMujiRoomAuthority::Local(actor)) => actor,
             // Loaded nowhere: MUC occupancy lives only in a loaded room, and
             // a call participant must be an occupant, so a durable removal
-            // stands. Proven again just before the provider action, so a room
-            // loaded and rejoined meanwhile wins (#3725). Every other cause
-            // waits for the room: right after a restart no room is loaded,
-            // and a voice change or a voluntary leave whose newer Muji
-            // advertisement the restart lost must not remove a participant
-            // who is still entitled. Only a standalone registry answers
-            // Absent; a clustered one answers Pending for an unclaimed room.
+            // stands (#3725). Every other cause waits for the room: right
+            // after a restart no room is loaded, and a voice change or a
+            // voluntary leave whose newer Muji advertisement the restart lost
+            // must not remove a participant who is still entitled. Only a
+            // standalone registry answers Absent; a clustered one answers
+            // Pending for an unclaimed room, so there the recheck still waits.
             Ok(TerminalMujiRoomAuthority::Absent) => {
-                if !matches!(cause, AuthorizationRecheckCause::Removal(_))
-                    || !matches!(authority().await, Ok(TerminalMujiRoomAuthority::Absent))
-                {
+                if !matches!(cause, AuthorizationRecheckCause::Removal(_)) {
                     return RecheckedProviderAction::Skip(TeardownExecution::Occupied);
                 }
                 return settle_local_registration(teardown_action());

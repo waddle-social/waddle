@@ -1388,6 +1388,19 @@ async fn a_one_to_one_hang_up_right_after_a_restart_reaches_the_peer() {
             .await,
             binding
         );
+        // Both are in the call's media when the server goes down.
+        let app = livekit_application_router(Arc::clone(&state));
+        for (who, participant) in [(&alice, "PA_alice"), (&bob, "PA_bob")] {
+            assert_eq!(
+                deliver_audit_webhook(
+                    &app,
+                    restart_media("participant_joined", who, participant, &call, binding)
+                )
+                .await,
+                axum::http::StatusCode::OK
+            );
+        }
+        drop(app);
         drop(store);
         drop(manager);
         drop(state);
@@ -1437,6 +1450,35 @@ async fn a_one_to_one_hang_up_right_after_a_restart_reaches_the_peer() {
         replies.is_empty(),
         "bob's client answers the forwarded terminate, not the server: {replies:?}"
     );
+
+    // Bob, who answered, can end it for alice as well.
+    let (replies, forwarded) =
+        terminate_reaching(&state, &bob, &alice, hang_up(&bob, &alice, sid)).await;
+    assert!(
+        forwarded.is_some(),
+        "the responder's hang-up reaches alice: {replies:?}"
+    );
+}
+
+/// A LiveKit media event of the 1:1 restart test.
+fn restart_media(
+    event: &str,
+    who: &FullJid,
+    participant_sid: &str,
+    call: &CallId,
+    binding: CallBindingId,
+) -> serde_json::Value {
+    serde_json::json!({
+        "event": event,
+        "id": format!("EV_{event}_{participant_sid}"),
+        "createdAt": chrono::Utc::now().timestamp().to_string(),
+        "room": {"name": call.as_str(), "sid": "RM_restart"},
+        "participant": {
+            "identity": who.as_str(),
+            "sid": participant_sid,
+            "attributes": {"waddle.call_binding_id": binding.as_uuid().to_string()}
+        }
+    })
 }
 
 #[tokio::test]

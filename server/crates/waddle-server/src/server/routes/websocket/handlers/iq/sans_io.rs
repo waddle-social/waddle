@@ -875,7 +875,7 @@ async fn resolve_bound_followups(
             }
         }
         for binding in live {
-            if admitted_both(manager, binding, &sender_identity, &peer_identity).await {
+            if in_call_together(manager, binding, &sender_identity, &peer_identity).await {
                 return Ok(FollowupResolution::AdmittedUnregistered);
             }
         }
@@ -906,10 +906,11 @@ async fn resolve_bound_followups(
     )
 }
 
-/// Whether the live durable `binding` admitted both `sender` and `peer`.
-/// Read only for a hang-up the registry cannot place; an unreadable record
-/// is no proof, and the hang-up is answered as before.
-async fn admitted_both(
+/// Whether the live durable `binding` shows `sender` and `peer` in the call:
+/// both admitted, `sender` joined its media, `peer` still in it. Read only
+/// for a hang-up the registry cannot place; an unreadable record is no
+/// proof, and the hang-up is answered as before.
+async fn in_call_together(
     manager: &crate::call_binding_runtime::CallBindingManager,
     binding: &crate::call_binding::CallBinding,
     sender: &Identity,
@@ -919,8 +920,15 @@ async fn admitted_both(
         .participant_snapshot_for_call(&binding.call_id, binding.id)
         .await
     {
+        // Admitted is not enough: an invitee a superseding initiate replaced
+        // stays admitted. The sender must have joined the media, and the
+        // peer must still be in it, so a duplicate or glare terminate of a
+        // session already ended is answered unknown-session as before.
         Ok(Some(snapshot)) => {
-            snapshot.has_admission_for(sender) && snapshot.has_admission_for(peer)
+            snapshot.has_admission_for(sender)
+                && snapshot.has_admission_for(peer)
+                && snapshot.has_joined(sender)
+                && snapshot.is_in_call(peer)
         }
         Ok(None) => false,
         Err(error) => {
