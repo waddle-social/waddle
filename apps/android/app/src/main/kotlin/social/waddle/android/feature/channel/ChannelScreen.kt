@@ -45,6 +45,7 @@ import social.waddle.android.feature.call.channelCallControlsOf
 import social.waddle.android.feature.call.normalizeCallRoomJid
 import social.waddle.android.feature.call.resolveRoomParticipantList
 import social.waddle.android.feature.call.shouldOfferRetainedLeave
+import social.waddle.android.feature.call.startOrJoinRoomCall
 import social.waddle.android.feature.call.whenCallable
 import social.waddle.android.feature.conversation.ConversationKind
 import social.waddle.android.feature.conversation.ConversationScreen
@@ -60,7 +61,6 @@ import social.waddle.android.feature.search.MessageSearchTarget
 import social.waddle.android.jid.bareJidOf
 import social.waddle.android.jid.domainOf
 import social.waddle.android.theme.Waddle
-import social.waddle.client.ffi.WaddleCallMedia
 
 /** Channel timeline + composer over the shared conversation scaffold. */
 @Composable
@@ -315,28 +315,11 @@ private fun ChannelCallTopBarActions(
     }
 }
 
-/**
- * Start or join the room's group call on the application scope — the
- * XEP-0272 setup runs multi-second waits that must survive this
- * screen's disposal. Resume-first (web `tryResumeFirst`): a cached
- * post-process-death session promotes straight to Active without a
- * fresh Jingle attempt; otherwise the full §Joining flow runs.
- */
+/** Start or join the room's group call on the application scope: its setup must survive this screen. */
 private fun startOrJoinMucCall(graph: AppGraph, roomJid: String, video: Boolean) {
     val nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK
-    val selfFullJid = graph.sessionManager.ownFullJid()
-    val store = graph.sessionManager.callStore
-    graph.applicationScope.launch {
-        if (store.muc.resume(roomJid, nick, selfFullJid)) return@launch
-        val mixer = graph.sessionManager.roomCallService(roomJid) ?: return@launch
-        store.muc.begin(
-            roomJid = roomJid,
-            media = WaddleCallMedia(audio = true, video = video),
-            selfNick = nick,
-            selfFullJid = selfFullJid,
-            mixerJid = mixer,
-        )
-    }
+    val manager = graph.sessionManager
+    graph.applicationScope.launch { manager.startOrJoinRoomCall(roomJid, nick, video) }
 }
 
 /** Semantics tags shared with instrumented tests. */

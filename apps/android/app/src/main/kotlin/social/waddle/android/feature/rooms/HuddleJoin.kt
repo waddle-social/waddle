@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 import social.waddle.android.AppGraph
 import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.LocalAppGraph
-import social.waddle.client.ffi.WaddleCallMedia
+import social.waddle.android.feature.call.startOrJoinRoomCall
 
 /**
  * "Join" on a live room, from outside the room: ask for the microphone
@@ -52,29 +52,14 @@ internal class PendingHuddleJoin : ViewModel() {
     var room: RoomActivity? = null
 }
 
-/**
- * The in-room join's flow (ChannelScreen `startOrJoinMucCall`), run on
- * the application scope because the setup outlives this screen:
- * resume a cached session first, else the full §Joining flow.
- */
+/** The in-room join's flow, on the application scope because the setup outlives this screen. */
 private fun joinHuddle(graph: AppGraph, roomJid: String, video: Boolean) {
     val nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK
-    val selfFullJid = graph.sessionManager.ownFullJid()
-    val store = graph.sessionManager.callStore
+    val manager = graph.sessionManager
     graph.applicationScope.launch {
         // In the room first, through the one shared join: Muji presence
         // must come after the MUC join, never be followed by another.
-        graph.sessionManager.ensureRoomJoined(roomJid, nick)
-        if (store.muc.resume(roomJid, nick, selfFullJid)) return@launch
-        // The room's own mixer; a room whose deployment advertises none
-        // opens without a call (its screen shows no call affordance).
-        val mixer = graph.sessionManager.roomCallService(roomJid) ?: return@launch
-        store.muc.begin(
-            roomJid = roomJid,
-            media = WaddleCallMedia(audio = true, video = video),
-            selfNick = nick,
-            selfFullJid = selfFullJid,
-            mixerJid = mixer,
-        )
+        manager.ensureRoomJoined(roomJid, nick)
+        manager.startOrJoinRoomCall(roomJid, nick, video)
     }
 }

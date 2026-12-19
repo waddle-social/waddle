@@ -565,6 +565,12 @@ class XmppSessionManager(
     suspend fun joinRemoteRoom(roomJid: String, nick: String, password: String? = null): RemoteRoomJoinResult =
         remoteRooms.join(roomJid, nick, password)
 
+    /**
+     * Join a room and wait for its answer ([ensureRoomJoined] only sends
+     * the join), for callers that must not claim a room that refused.
+     */
+    suspend fun enterRoom(roomJid: String, nick: String): RoomEntryResult = remoteRooms.enter(roomJid, nick)
+
     /** The Spaces on other servers this account follows, with the rooms each lists. */
     val followedSpaces: StateFlow<List<FollowedSpaceView>> = stores.remoteSpacesStore.spaces
 
