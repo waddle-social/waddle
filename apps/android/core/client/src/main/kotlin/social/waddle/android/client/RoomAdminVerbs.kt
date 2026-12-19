@@ -432,13 +432,20 @@ internal class RoomAdminVerbs(
     }
 
     /**
-     * Re-discover the space/channel topology into the room store, whole or
-     * not at all: `false` when it could not be read, or came without the
-     * user's bookmarks (which say what rooms they left), as a failed
-     * discovery does too.
+     * What the server lists for [roomJid] right now; `null` when that could
+     * not be read, or came without the user's bookmarks (which say what
+     * rooms they left), as a failed discovery does too. The room list is
+     * not touched: the shared client leaves out what it could not read
+     * without saying so, and one room's question must not shrink it.
      */
-    suspend fun refreshTopology(): Boolean {
-        val lease = activeSession.captureOwnerLease() ?: return false
+    suspend fun findRoomListing(roomJid: String): RoomListing? {
+        val room = normalizedBareJid(roomJid)
+        val topology = activeSession.fetch { it.discoverTopology() }?.takeIf { it.bookmarksLoaded } ?: return null
+        return RoomListing(topology.channels.find { normalizedBareJid(it.roomJid) == room })
+    }
+
+    /** [refreshTopology], but what is held stays when the answer came without the user's bookmarks. */
+    internal suspend fun refreshTopologyWithBookmarks(lease: ActiveSession.OwnerLease): Boolean {
         val topology = activeSession.fetchIfCurrent(lease) { client -> client.discoverTopology() }
             ?.takeIf { it.bookmarksLoaded } ?: return false
         return activeSession.applyIfCurrent(lease) { stores.roomStore.setTopology(topology) }

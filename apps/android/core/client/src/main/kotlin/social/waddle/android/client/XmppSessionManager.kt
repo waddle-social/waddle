@@ -234,7 +234,7 @@ class XmppSessionManager(
         sessionPrefs,
         events = router.events,
         ensureJoined = verbs::ensureJoined,
-        refreshTopology = { lease -> roomAdmin.refreshTopology(lease) },
+        refreshTopology = { lease -> roomAdmin.refreshTopologyWithBookmarks(lease) },
         scope = remoteScope,
     )
 
@@ -334,8 +334,8 @@ class XmppSessionManager(
     suspend fun findRoomCallService(roomJid: String): RoomCallService? =
         activeSession.fetch { RoomCallService(it.roomCallService(roomJid)) }
 
-    /** Discover the account's rooms and Spaces anew; `false`, and what is held stays, when that fails. */
-    suspend fun refreshTopology(): Boolean = roomAdmin.refreshTopology()
+    /** One room as the server lists it now, leaving the app's room list alone; `null` when that could not be read. */
+    suspend fun findRoomListing(roomJid: String): RoomListing? = roomAdmin.findRoomListing(roomJid)
 
     /** XEP-0050 nodes for the current occupant, never cached across calls. */
     suspend fun roomCallCommands(roomJid: String): List<String> =

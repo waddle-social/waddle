@@ -11,6 +11,7 @@ import social.waddle.android.client.calls.CallState
 import social.waddle.android.client.testChannel
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleChannel
+import social.waddle.client.ffi.WaddleClientEvent
 import social.waddle.client.ffi.WaddleStanzaErrorType
 import social.waddle.client.ffi.WaddleTopology
 import kotlin.time.Duration.Companion.hours
@@ -301,7 +302,19 @@ class MeetingJoinTest {
         assertEquals(MeetingProblem.CALLS_NOT_FOUND, harness.state.problem)
         assertEquals(MeetingCall.NONE, harness.state.call)
 
+        // Asked once for each connection, so only the next one can find them.
         harness.client.roomCallServiceFor = { "calls.rawkode.example" }
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals(MeetingProblem.CALLS_NOT_FOUND, harness.state.problem)
+
+        harness.server { it.roomCallServiceFor = { "calls.rawkode.example" } }
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        runCurrent()
+        harness.manager.requestReconnect()
+        runCurrent()
+        harness.connect()
+        harness.admit(elsewhere)
         harness.viewModel.open(OpenMode.JOIN_CALL)
         runCurrent()
         assertEquals(elsewhere, (harness.call as CallState.MucPending).roomJid)
@@ -341,6 +354,39 @@ class MeetingJoinTest {
         runCurrent()
         harness.admit()
         assertEquals(OpenedRoom(ROOM, "Planning"), harness.state.opened)
+    }
+
+    @Test
+    fun `what is read on the way in does not replace the app's room list`() = meetingTest { harness ->
+        val general = testChannel("general@$ROOMS")
+        val quiet = testChannel(ROOM, autojoin = false)
+        harness.server { it.topology.result = WaddleTopology(emptyList(), listOf(general, quiet)) }
+        harness.showRunning()
+        val held = harness.manager.roomStore.topology.value
+        // The shared client leaves out what it could not read, and does not say so.
+        harness.list(quiet.copy(hasLeft = true))
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals(MeetingProblem.LEFT_ROOM, harness.state.problem)
+        assertEquals(held, harness.manager.roomStore.topology.value)
+
+        harness.list(quiet)
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        harness.admit()
+        assertEquals(ROOM, harness.state.opened?.roomJid)
+        assertEquals(held, harness.manager.roomStore.topology.value)
+    }
+
+    @Test
+    fun `a room elsewhere that was added on another device is found`() = meetingTest { harness ->
+        val elsewhere = "lobby@muc.rawkode.example"
+        harness.showRunning(room = elsewhere)
+        harness.list(testChannel(elsewhere, name = "Lobby"))
+        harness.viewModel.open(OpenMode.ROOM_ONLY)
+        runCurrent()
+        harness.admit(elsewhere)
+        assertEquals(OpenedRoom(elsewhere, "Lobby"), harness.state.opened)
     }
 
     @Test
@@ -406,6 +452,22 @@ class MeetingJoinTest {
         runCurrent()
         assertEquals(ROOM, harness.state.opened?.roomJid)
         assertEquals(ROOM, (harness.call as CallState.MucPending).roomJid)
+    }
+
+    /** Nothing is joined behind the user's back: this phone is in the room already. */
+    @Test
+    fun `a room left on another device opens while this phone is in it`() = meetingTest { harness ->
+        harness.server { it.topology.result = WaddleTopology(emptyList(), listOf(testChannel(ROOM))) }
+        harness.showRunning()
+        harness.admit()
+        assertEquals("joined with the connection", 1, harness.joins())
+
+        harness.list(testChannel(ROOM, autojoin = false).copy(hasLeft = true))
+        harness.viewModel.open(OpenMode.JOIN_CALL)
+        runCurrent()
+        assertEquals(ROOM, harness.state.opened?.roomJid)
+        assertEquals(ROOM, (harness.call as CallState.MucPending).roomJid)
+        assertEquals("no second join", 1, harness.joins())
     }
 
     @Test

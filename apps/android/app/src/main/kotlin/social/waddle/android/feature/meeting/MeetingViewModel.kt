@@ -206,12 +206,13 @@ internal class MeetingViewModel(
         // A call already in this room is kept: there is only the room to open.
         val joinCall = mode == OpenMode.JOIN_CALL && callIn(room) != MeetingCall.HERE
         if (joinCall && callIn(room) == MeetingCall.ELSEWHERE) return Entry(problem = MeetingProblem.IN_ANOTHER_CALL)
-        // A room the user was added to or left on another device only shows in a fresh list.
-        if (!manager.refreshTopology()) return Entry(problem = MeetingProblem.FAILED)
-        doorProblem(room)?.let { return Entry(problem = it) }
+        // A room the user was added to or left on another device only shows in a fresh answer.
+        val listing = manager.findRoomListing(room) ?: return Entry(problem = MeetingProblem.FAILED)
+        val channel = listing.channel ?: listed(room)
+        doorProblem(room, channel)?.let { return Entry(problem = it) }
         val answer = manager.enterRoom(room, nick)
         // Named after the answer: a members-only room is listed once the account is in it.
-        val opened = OpenedRoom(room, listed(room)?.name ?: meeting.title)
+        val opened = OpenedRoom(room, nameOf(room, channel) ?: meeting.title)
         when (answer) {
             RoomEntryResult.Entered -> Unit
             RoomEntryResult.NotConnected -> return Entry(problem = MeetingProblem.FAILED)
@@ -253,19 +254,20 @@ internal class MeetingViewModel(
             .mapLatest { room -> if (room != null && isOurs(room) == true) callServiceIn(room) }
 
     /** Why not to knock on the room's door at all. */
-    private suspend fun doorProblem(room: String): MeetingProblem? {
-        // This app's own joins do not reach the bookmark that says the room was left.
+    private suspend fun doorProblem(room: String, channel: WaddleChannel?): MeetingProblem? {
+        // Left on another device, but this phone is in the room or rejoins it by itself on
+        // every connection: opening it joins nothing behind the user's back.
         val isJoined = manager.roomStore.joinedRooms.value.any { normalizedBareJid(it) == room }
-        if (listed(room)?.hasLeft == true && !isJoined) return MeetingProblem.LEFT_ROOM
-        return strangerProblem(room)
+        if (channel?.hasLeft == true && !isJoined) return MeetingProblem.LEFT_ROOM
+        return strangerProblem(room, channel)
     }
 
     /**
      * An event can name any address as its room, so nothing is sent to a
      * room but one the account already lists or one on its own server.
      */
-    private suspend fun strangerProblem(room: String): MeetingProblem? {
-        listed(room)?.let { return if (it.isGroupDm) MeetingProblem.ROOM_NOT_LISTED else null }
+    private suspend fun strangerProblem(room: String, channel: WaddleChannel?): MeetingProblem? {
+        channel?.let { return if (it.isGroupDm) MeetingProblem.ROOM_NOT_LISTED else null }
         return when (isOurs(room)) {
             true -> null
             false -> MeetingProblem.ROOM_NOT_LISTED
@@ -276,6 +278,8 @@ internal class MeetingViewModel(
     /** Whether the account's own server hosts [room]; `null` when its services could not be read. */
     private suspend fun isOurs(room: String): Boolean? =
         manager.accountServices()?.let { '@' in room && domainOf(room) == normalizedBareJid(it.muc) }
+
+    private fun nameOf(room: String, channel: WaddleChannel?): String? = (channel ?: listed(room))?.name
 
     private fun listed(room: String): WaddleChannel? =
         manager.roomStore.topology.value.channels.find { normalizedBareJid(it.roomJid) == room }

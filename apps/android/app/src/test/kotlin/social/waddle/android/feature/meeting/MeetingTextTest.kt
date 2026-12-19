@@ -59,6 +59,12 @@ class MeetingTextTest {
     private val ended = Meeting.Ended("Standup", "room@muc.waddle.test", endedMs = now)
 
     @Test
+    fun `a search for calls that is not repeated is not offered again`() = assertEquals(
+        "Couldn't find calls for this room. You can open the room instead.",
+        context.getString(R.string.meeting_problem_calls_not_found),
+    )
+
+    @Test
     fun `a wait never reads as shorter than it is`() {
         assertEquals("Starts in 1 minute", startsIn(1.seconds))
         assertEquals("Starts in 15 minutes", startsIn(15.minutes))

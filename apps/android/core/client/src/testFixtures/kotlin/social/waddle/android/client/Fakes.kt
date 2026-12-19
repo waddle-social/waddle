@@ -105,6 +105,7 @@ import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleUploadSlot
 import social.waddle.client.ffi.WaddleUserSearchEntry
 import social.waddle.client.ffi.WaddleVCard4
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -960,6 +961,9 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         val own = answeredServices()
         if (room.substringAfter('@') == own.muc) own.calls else FAKE_CALL_SERVICE
     }
+
+    /** As the shared client: one answer per room service for a connection, "none" included, failures not. */
+    private val roomCallServices = ConcurrentHashMap<String, RoomCallService>()
     val roomCallServiceLookups = ConcurrentLinkedDeque<String>()
 
     override suspend fun accountServices(): WaddleAccountServices {
@@ -972,7 +976,9 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
 
     override suspend fun roomCallService(roomJid: String): String? {
         roomCallServiceLookups += roomJid
-        return roomCallServiceFor(roomJid)
+        return roomCallServices.computeIfAbsent(roomJid.substringAfter('@')) {
+            RoomCallService(roomCallServiceFor(roomJid))
+        }.mixerJid
     }
 
     /** Android sends no call lifecycle report; the verb only exists in the shared bindings. */

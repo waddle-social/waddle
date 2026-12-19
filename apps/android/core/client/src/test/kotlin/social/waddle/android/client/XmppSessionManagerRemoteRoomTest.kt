@@ -20,6 +20,7 @@ import social.waddle.client.ffi.WaddlePresence
 import social.waddle.client.ffi.WaddleRoomMembership
 import social.waddle.client.ffi.WaddleSetRoomMembershipOutcome
 import social.waddle.client.ffi.WaddleStanzaErrorType
+import social.waddle.client.ffi.WaddleTopology
 
 /** Joining a room on another server: the room's answer, the bookmark, per account. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -49,6 +50,11 @@ class XmppSessionManagerRemoteRoomTest {
 
         /** The rooms a reconnect or a restart rejoins: what is held and what is stored. */
         suspend fun rejoined(): Set<String> = manager.roomStore.joinedRooms.value + prefs.joinedRooms.first()
+
+        suspend fun assertKept(room: String) {
+            assertEquals("held", setOf(room), manager.roomStore.joinedRooms.value)
+            assertEquals("stored", setOf(room), prefs.joinedRooms.first())
+        }
     }
 
     private val room = "chat@muc.waddle.social"
@@ -248,6 +254,74 @@ class XmppSessionManagerRemoteRoomTest {
     }
 
     @Test
+    fun `a late answer lets the second attempt in, though the first gave up meanwhile`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val first = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(SECOND_ATTEMPT_MILLIS)
+        val second = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(REMOTE_JOIN_ANSWER_MILLIS - SECOND_ATTEMPT_MILLIS + 1)
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.NO_ANSWER), first.await())
+        assertEquals("the second one still waits", setOf(room), harness.manager.roomStore.joinedRooms.value)
+
+        harness.presence(selfPresence(110u))
+        assertEquals(RoomEntryResult.Entered, second.await())
+        harness.assertKept(room)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a second attempt that is refused keeps nothing either`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val first = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(SECOND_ATTEMPT_MILLIS)
+        val second = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.presence(refusal("forbidden"))
+
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.FORBIDDEN), first.await())
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.FORBIDDEN), second.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a retry after the room let us in late keeps the room`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val late = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(REMOTE_JOIN_ANSWER_MILLIS + 1)
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.NO_ANSWER), late.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.presence(selfPresence(110u))
+        runCurrent()
+
+        assertEquals(RoomEntryResult.Entered, harness.manager.enterRoom(room, "icepuma"))
+        assertEquals("already in it", 1, harness.client.joinRoomCalls.size)
+        harness.assertKept(room)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a room list read without the bookmarks does not replace the one we have`() = runTest {
+        val harness = Harness(this)
+        harness.factory.onCreate = {
+            it.topology.result = WaddleTopology(emptyList(), listOf(testChannel("general@muc.waddle.test")))
+        }
+        harness.loginReady(this)
+        val held = harness.manager.roomStore.topology.value
+        harness.client.topology.result = WaddleTopology(emptyList(), emptyList(), bookmarksLoaded = false)
+
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.presence(selfPresence(110u))
+        assertEquals(RoomEntryResult.Entered, entry.await())
+        assertEquals(held, harness.manager.roomStore.topology.value)
+        harness.manager.logout()
+    }
+
+    @Test
     fun `a room that was joined before outlives a refusal for now, but not its own end`() = runTest {
         val harness = Harness(this)
         harness.prefs.setJoinedRooms(setOf(room))
@@ -275,16 +349,24 @@ class XmppSessionManagerRemoteRoomTest {
         val harness = Harness(this)
         assertEquals("offline", null, harness.manager.findRoomCallService(room))
         harness.loginReady(this)
-        assertEquals(RoomCallService(FAKE_CALL_SERVICE), harness.manager.findRoomCallService(room))
-        assertEquals(FAKE_CALL_SERVICE, harness.manager.roomCallService(room))
-
-        harness.client.roomCallServiceFor = { null }
-        assertEquals(RoomCallService(null), harness.manager.findRoomCallService(room))
-        assertEquals(null, harness.manager.roomCallService(room))
-
         harness.client.roomCallServiceFor = { error("no answer") }
         assertEquals(null, harness.manager.findRoomCallService(room))
         assertEquals(null, harness.manager.roomCallService(room))
+
+        harness.client.roomCallServiceFor = { null }
+        assertEquals("a failure is asked about again", RoomCallService(null), harness.manager.findRoomCallService(room))
+        assertEquals(null, harness.manager.roomCallService(room))
+
+        harness.client.roomCallServiceFor = { FAKE_CALL_SERVICE }
+        assertEquals("an answer is not", RoomCallService(null), harness.manager.findRoomCallService(room))
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        runCurrent()
+        harness.manager.requestReconnect()
+        runCurrent()
+        harness.factory.emit(WaddleClientEvent.Connected)
+        runCurrent()
+        assertEquals(RoomCallService(FAKE_CALL_SERVICE), harness.manager.findRoomCallService(room))
+        assertEquals(FAKE_CALL_SERVICE, harness.manager.roomCallService(room))
         harness.manager.logout()
     }
 
@@ -375,3 +457,6 @@ class XmppSessionManagerRemoteRoomTest {
         )
     }
 }
+
+/** Into the first attempt, and late enough for the second to send a join of its own. */
+private const val SECOND_ATTEMPT_MILLIS = 20_000L
