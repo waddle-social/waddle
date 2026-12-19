@@ -136,6 +136,10 @@ final class FakePort: XmppPort {
     var roomPinPermissionRequests: [BareJID] = []
     var roomPinPermissionResult: Result<PinPermission?, PortError> = .success(nil)
     private(set) var roomPinPermissionReadsAnswered = 0
+    var roomVisibilityRequests: [BareJID] = []
+    /// The rooms the server shows this account, or why it cannot say.
+    var visibleRooms: Result<Set<BareJID>, PortError> = .success([])
+    var roomServiceResult: Result<BareJID, PortError> = .success(BareJID(localpart: nil, domain: "muc.waddle.test")!)
     var roomSettingsRequests: [BareJID] = []
     var roomSettingsResult: Result<RoomSettings, PortError> = .success(RoomSettings(name: nil, summary: nil, pinPermission: nil))
     var holdsTopology = false
@@ -355,6 +359,13 @@ final class FakePort: XmppPort {
         defer { roomPinPermissionReadsAnswered += 1 }
         return try roomPinPermissionResult.get()
     }
+
+    func showsRoom(_ room: BareJID) async throws -> Bool {
+        roomVisibilityRequests.append(room)
+        return try visibleRooms.get().contains(room)
+    }
+
+    func roomService() async throws -> BareJID { try roomServiceResult.get() }
 
     func fetchRoomSettings(of room: BareJID) async throws -> RoomSettings {
         roomSettingsRequests.append(room)

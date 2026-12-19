@@ -34,6 +34,7 @@ private struct CallCover: ViewModifier {
             CallStageHost(coversScreen: true)
                 // The stage's ground reaches under the status bar and the home indicator; its contents do not.
                 .background(Theme.Colors.seaDeep.ignoresSafeArea())
+                .background(CallCoverMark())
                 .preferredColorScheme(.dark)
                 .environment(session)
                 .environment(stage)
@@ -58,5 +59,21 @@ private struct CallCover: ViewModifier {
         guard let sid = session.calls.state.sid else { return }
         stage.update(sid) { $0.minimise() }
     }
+}
+
+/// Tells the call's cover from the other screens the app presents.
+struct CallCoverMark: UIViewRepresentable {
+    private static let tag = 0xCA11
+
+    static func isIn(_ view: UIView) -> Bool { view.viewWithTag(tag) != nil }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.tag = Self.tag
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {}
 }
 #endif

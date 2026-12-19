@@ -95,6 +95,9 @@ final class AppState {
     /// The server `providers` were loaded from.
     @ObservationIgnored private var providersServer: URL?
 
+    /// A meeting link waiting to be shown (`MeetingLinkIntake`).
+    var openedMeeting: MeetingLink?
+
     /// The shown account's session, once it has one.
     var session: ActiveSession? {
         accounts.activeKey.flatMap { runtimes.sessions[$0] }
