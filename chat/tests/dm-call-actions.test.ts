@@ -365,6 +365,34 @@ describe("startDmCallAction", () => {
       .toBe("retry-later");
   });
 
+  test("does not resume a call this page hung up while the token was coming", async () => {
+    acceptedCall("hung-up-meanwhile");
+    let answerRefresh = (_join: unknown) => {};
+    let answerTerminate = () => {};
+    const sender: CallWireSender = {
+      refresh_call_token: mock(() => new Promise((resolve) => { answerRefresh = resolve; })),
+      send_call_session_terminate: mock(() => new Promise<undefined>((resolve) => {
+        answerTerminate = () => resolve(undefined);
+      })),
+      send_call_finish: mock(async () => undefined),
+    };
+    const options = {
+      peerBareJid: "bob@waddle.test",
+      getSender: () => sender,
+      getSelfFullJid: () => "alice@waddle.test/web",
+      now: new Date("2026-05-26T12:00:00.000Z"),
+    };
+    const resumed = resumeDmCallActivity(options);
+    const ended = endRecoveredDmCallAction(options);
+    // The token arrives while the hang-up is still on the wire.
+    answerRefresh({ ...cachedJoin(), token: FRESH_TOKEN });
+    expect(await resumed).toBe(false);
+    expect($callState.get()).toEqual({ phase: "idle" });
+    answerTerminate();
+    expect(await ended).toBe(true);
+    expect($callState.get()).toEqual({ phase: "idle" });
+  });
+
   test("does not resume a call the peer ended while the token was coming", async () => {
     acceptedCall("ended-meanwhile");
     const sender = refreshingSender(async () => {

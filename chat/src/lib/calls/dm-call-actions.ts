@@ -130,6 +130,9 @@ export async function answerIncomingDmCallActivity(options: {
  * old page left LiveKit, so the rejoin uses a fresh one from the server
  * (#3721). Resolves to whether the call resumed.
  */
+/** Rejoins waiting for their token, by sid: a hang-up cancels its own. */
+const pendingResumes = new Map<string, { cancelled: boolean }>();
+
 export async function resumeDmCallActivity(options: {
   peerBareJid: string;
   getSender: () => CallWireSender | null;
@@ -153,6 +156,8 @@ export async function resumeDmCallActivity(options: {
   const sender = options.getSender();
   if (!sender) return false;
 
+  const pending = { cancelled: false };
+  pendingResumes.set(activity.sid, pending);
   let join: LiveKitJoin;
   try {
     join = await outboundCalls.refreshToken(sender, activity.remoteFullJid, activity.sid);
@@ -160,9 +165,16 @@ export async function resumeDmCallActivity(options: {
     // The server knows no live call for this session: it ended while away.
     if (stanzaErrorContext(error).condition === "item-not-found") clearDmCallActivity(peer, activity.sid);
     return false;
+  } finally {
+    if (pendingResumes.get(activity.sid) === pending) pendingResumes.delete(activity.sid);
   }
-  // The peer may have hung up, or another call begun, while the token came.
-  if (!idle() || readDmCallActivity(peer, options.now, selfFullJid)?.sid !== activity.sid) {
+  // This page hung up, the peer hung up, or another call began, while the
+  // token came.
+  if (
+    pending.cancelled
+    || !idle()
+    || readDmCallActivity(peer, options.now, selfFullJid)?.sid !== activity.sid
+  ) {
     return false;
   }
 
@@ -200,6 +212,10 @@ export async function endRecoveredDmCallAction(options: {
   }
   const remoteFullJid = activity.remoteFullJid;
   if (!remoteFullJid) return false;
+
+  // Before any await: a rejoin whose token arrives meanwhile must not start.
+  const resuming = pendingResumes.get(activity.sid);
+  if (resuming) resuming.cancelled = true;
 
   let sentEndMarker = false;
   let terminateAllowsFinish = false;
