@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -320,6 +321,22 @@ class AppGraph(
             ?: _runtimes.value.values.firstOrNull { it.hasCall() }
     }
 
+    /** Every signed-in account's call slot, by account: switching accounts keeps the old one's call up. */
+    private val callStates: Flow<Map<String, CallState>> = _runtimes.flatMapLatest { runtimes ->
+        if (runtimes.isEmpty()) {
+            flowOf(emptyMap())
+        } else {
+            combine(runtimes.map { (key, runtime) -> runtime.sessionManager.callStore.state.map { key to it } }) {
+                it.toMap()
+            }
+        }
+    }
+
+    /** Whether an account other than [key]'s has a call ringing or live. */
+    fun callOnAnotherAccount(key: String): Flow<Boolean> =
+        callStates.map { states -> states.any { (owner, call) -> owner != key && call.needsStream() } }
+            .distinctUntilChanged()
+
     private fun <T> perActive(select: (AccountRuntime) -> StateFlow<T>): StateFlow<T> =
         SwitchingStateFlow(_activeRuntime, select)
 
@@ -468,19 +485,11 @@ class AppGraph(
         applicationScope.launch {
             // An ended call waits in its slot until the UI dismisses it;
             // only ringing or live calls need signalling.
-            _runtimes
-                .flatMapLatest { runtimes ->
-                    if (runtimes.isEmpty()) {
-                        flowOf(emptyList())
-                    } else {
-                        combine(runtimes.values.map { it.sessionManager.callStore.state }) { it.toList() }
-                    }
-                }
-                .collect { states ->
-                    connectionDemand.setCallActive(states.any { it.needsStream() })
-                    // ADR-010: a live call pauses auto-away; a ring does not.
-                    connectionDemand.setInCall(states.any { it is CallState.Active })
-                }
+            callStates.collect { states ->
+                connectionDemand.setCallActive(states.values.any { it.needsStream() })
+                // ADR-010: a live call pauses auto-away; a ring does not.
+                connectionDemand.setInCall(states.values.any { it is CallState.Active })
+            }
         }
         pushDistributor.refresh()
     }

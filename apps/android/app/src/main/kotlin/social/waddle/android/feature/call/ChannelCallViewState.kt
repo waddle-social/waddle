@@ -4,7 +4,7 @@ import social.waddle.android.client.calls.CallKind
 import social.waddle.android.client.calls.CallState
 
 /** Whether the call slot is busy with a call OUTSIDE [roomJid]. */
-private fun busyElsewhere(state: CallState, roomJid: String): Boolean {
+internal fun busyElsewhere(state: CallState, roomJid: String): Boolean {
     if (state is CallState.Idle || state is CallState.Ended) return false
     return !localCallInRoom(state, roomJid)
 }

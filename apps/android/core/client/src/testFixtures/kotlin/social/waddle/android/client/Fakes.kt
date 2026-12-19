@@ -105,6 +105,7 @@ import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleUploadSlot
 import social.waddle.client.ffi.WaddleUserSearchEntry
 import social.waddle.client.ffi.WaddleVCard4
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -949,19 +950,35 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     )
     val accountServicesLookups = java.util.concurrent.atomic.AtomicInteger()
 
-    /** The room's call service the fake reports (`null`: the room's host advertises none). */
+    /**
+     * The room's call service the fake reports. As in the shared client, a
+     * room of the account's own server has the account's, and the room
+     * itself is never asked, so it does not matter who is a member. For
+     * another server `null` is "advertises none" as well as "not reached".
+     */
     @Volatile
-    var roomCallServiceFor: (String) -> String? = { FAKE_CALL_SERVICE }
+    var roomCallServiceFor: (String) -> String? = { room ->
+        val own = answeredServices()
+        if (room.substringAfter('@') == own.muc) own.calls else FAKE_CALL_SERVICE
+    }
+
+    /** As the shared client: one answer per room service for a connection, "none" included, failures not. */
+    private val roomCallServices = ConcurrentHashMap<String, RoomCallService>()
     val roomCallServiceLookups = ConcurrentLinkedDeque<String>()
 
     override suspend fun accountServices(): WaddleAccountServices {
         accountServicesLookups.incrementAndGet()
-        return accountServicesResult ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
+        return answeredServices()
     }
+
+    private fun answeredServices(): WaddleAccountServices =
+        accountServicesResult ?: throw social.waddle.client.ffi.WaddleException.NotConnected()
 
     override suspend fun roomCallService(roomJid: String): String? {
         roomCallServiceLookups += roomJid
-        return roomCallServiceFor(roomJid)
+        return roomCallServices.computeIfAbsent(roomJid.substringAfter('@')) {
+            RoomCallService(roomCallServiceFor(roomJid))
+        }.mixerJid
     }
 
     /** Android sends no call lifecycle report; the verb only exists in the shared bindings. */
@@ -992,7 +1009,12 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun spaceImages(service: String, node: String) =
         WaddleSpaceImages(avatarUrl = null, bannerUrl = null)
     override suspend fun setStoryReactions(authorJid: String, storyId: String, emojis: List<String>) = Unit
-    override suspend fun fetchCommunityEvents(communityJid: String): List<WaddleEvent> = emptyList()
+
+    /** What [fetchCommunityEvents] answers; may throw (the request failed) or suspend. */
+    @Volatile
+    var communityEvents: suspend () -> List<WaddleEvent> = { emptyList() }
+
+    override suspend fun fetchCommunityEvents(communityJid: String): List<WaddleEvent> = communityEvents()
     override suspend fun publishCommunityEvent(communityJid: String, event: WaddleEvent): WaddleEvent = event
     override suspend fun retractCommunityEvent(communityJid: String, itemId: String) = Unit
     override suspend fun rsvpCommunityEvent(

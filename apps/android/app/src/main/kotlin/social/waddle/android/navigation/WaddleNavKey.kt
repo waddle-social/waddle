@@ -54,6 +54,10 @@ sealed interface WaddleNavKey : NavKey {
     @Serializable
     data object Events : WaddleNavKey
 
+    /** The meeting a link names, by its event id. */
+    @Serializable
+    data class Meeting(val eventId: String) : WaddleNavKey
+
     /** Own-profile publishing (vCard4, avatar, mood/activity/tune). */
     @Serializable
     data object Profile : WaddleNavKey

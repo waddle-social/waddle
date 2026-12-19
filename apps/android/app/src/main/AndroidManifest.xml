@@ -49,6 +49,20 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Meeting links (MeetingLinkInbox). Until waddle.chat serves an
+                 assetlinks.json that names this app's signing certificate, the
+                 system opens them in the browser unless the user turns them on
+                 under "Open by default". -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="waddle.chat" />
+                <data android:pathPrefix="/meet/" />
+                <!-- As the address bar has it, with the sender's account key. -->
+                <data android:pathAdvancedPattern="/a/[0-9a-f]{16}/meet/.+" />
+            </intent-filter>
         </activity>
 
         <!-- Persistent XMPP connection when the account stays connected

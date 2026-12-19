@@ -1,0 +1,51 @@
+<resources>
+    <string name="meeting_title">Meeting</string>
+    <string name="meeting_loading">Loading the meeting…</string>
+    <string name="meeting_unavailable_title">Couldn\'t load this meeting</string>
+    <string name="meeting_unavailable_body">Check your connection and try again.</string>
+    <string name="meeting_not_found_title">Meeting not found</string>
+    <string name="meeting_not_found_body">This meeting was cancelled, the link is wrong, or it belongs to another account. We can\'t tell which from here. Check with whoever sent it, or switch accounts and open the link again.</string>
+    <string name="meeting_no_room">This event has no room to meet in. The organiser can add one.</string>
+    <string name="meeting_calendar">Go to the calendar</string>
+
+    <plurals name="meeting_starts_in_minutes">
+        <item quantity="one">Starts in %1$d minute</item>
+        <item quantity="other">Starts in %1$d minutes</item>
+    </plurals>
+    <plurals name="meeting_starts_in_hours">
+        <item quantity="one">Starts in %1$d hour</item>
+        <item quantity="other">Starts in %1$d hours</item>
+    </plurals>
+    <string name="meeting_starts_today">Starts today</string>
+    <plurals name="meeting_starts_in_days">
+        <item quantity="one">Starts tomorrow</item>
+        <item quantity="other">Starts in %1$d days</item>
+    </plurals>
+    <string name="meeting_happening_now">Happening now</string>
+    <string name="meeting_ended">Ended</string>
+    <string name="meeting_all_day">%1$s, all day</string>
+    <string name="meeting_upcoming_body">You can join from 15 minutes before it starts. This page updates on its own.</string>
+    <string name="meeting_ended_body">This meeting ended %1$s.</string>
+    <string name="meeting_no_dates_left">This meeting has no dates left.</string>
+
+    <string name="meeting_join">Join meeting</string>
+    <string name="meeting_joining">Joining…</string>
+    <string name="meeting_open_without_joining">Open room without joining</string>
+    <string name="meeting_open_room">Open room</string>
+    <string name="meeting_opening">Opening…</string>
+
+    <string name="meeting_problem_not_invited">You\'re not invited to this meeting\'s room. The organiser can add you.</string>
+    <string name="meeting_problem_no_access">You don\'t have access to this meeting\'s room.</string>
+    <string name="meeting_problem_room_gone">This meeting\'s room no longer exists.</string>
+    <string name="meeting_problem_left_room">You left this meeting\'s room. Join it again in Browse rooms, then come back here.</string>
+    <string name="meeting_problem_not_listed">The room isn\'t in your room list yet. Try again in a moment.</string>
+    <string name="meeting_problem_failed">Couldn\'t open the room. Check your connection and try again.</string>
+    <string name="meeting_problem_in_another_call">You\'re already in a call. Leave it to join this meeting.</string>
+    <string name="meeting_problem_no_calls">Calls aren\'t available in this room. You can open the room instead.</string>
+    <string name="meeting_problem_calls_not_found">Couldn\'t find calls for this room. You can open the room instead.</string>
+
+    <string name="meeting_announce_open">The meeting is open. You can join now.</string>
+    <string name="meeting_announce_started">The meeting has started.</string>
+    <string name="meeting_announce_ended">The meeting has ended.</string>
+    <string name="meeting_announce_cancelled">The meeting was cancelled.</string>
+</resources>
