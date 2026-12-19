@@ -77,11 +77,18 @@ struct MeetingSheet: View {
                 openButton("Open room", .primary)
             }
         case let .open(event, date, _):
-            details(MeetingCopy(state, at: visit.now, calendar: calendar), title: date.title, on: date, of: event) {
-                Button(visit.entering == .joiningCall ? "Joining…" : "Join meeting") { enter(.joiningCall) }
-                    .buttonStyle(.huddle(.live))
-                    .disabled(visit.entering != nil)
-                openButton("Open room without joining", .secondary)
+            details(
+                MeetingCopy(state, at: visit.now, calendar: calendar, offersCall: visit.offersCall),
+                title: date.title, on: date, of: event
+            ) {
+                if visit.offersCall {
+                    Button(visit.entering == .joiningCall ? "Joining…" : "Join meeting") { enter(.joiningCall) }
+                        .buttonStyle(.huddle(.live))
+                        .disabled(visit.entering != nil)
+                    openButton("Open room without joining", .secondary)
+                } else {
+                    openButton("Open room", .primary)
+                }
             }
         case let .ended(event, date):
             details(
@@ -127,6 +134,13 @@ struct MeetingSheet: View {
                             .huddleText(Theme.Typography.caption)
                             .foregroundStyle(Theme.Colors.dangerText)
                             .fixedSize(horizontal: false, vertical: true)
+                        if problem == .leftRoom {
+                            Button("Browse rooms") {
+                                navigation.show(.browseRooms)
+                                dismiss()
+                            }
+                            .buttonStyle(.huddle(.secondary))
+                        }
                     }
                 }
             }

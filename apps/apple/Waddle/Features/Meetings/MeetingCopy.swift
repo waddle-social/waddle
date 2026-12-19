@@ -9,7 +9,7 @@ struct MeetingCopy {
     /// Where it is and what it is about, while that still matters.
     var showsDetails = false
 
-    init(_ state: MeetingState, at now: Date, calendar: Calendar) {
+    init(_ state: MeetingState, at now: Date, calendar: Calendar, offersCall: Bool = true) {
         func countdown(_ date: EventOccurrence) -> String {
             let zone = calendar.timeZone
             return MeetingState.countdown(to: date.start.date(in: zone), at: now, timeZone: zone)
@@ -26,6 +26,7 @@ struct MeetingCopy {
         case let .open(_, date, hasStarted):
             kicker = hasStarted ? "Happening now" : countdown(date)
             isLive = hasStarted
+            body = offersCall ? nil : MeetingProblem.noCalls.message
             showsDetails = true
         case let .ended(_, date):
             kicker = "Ended"

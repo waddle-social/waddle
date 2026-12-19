@@ -30,15 +30,25 @@ extension SessionCoordinator {
         return calls.state.isInGroupCall(in: room) || canJoinGroupCall(in: room) ? nil : .failed
     }
 
+    /// Asks whether the room's server has calls, without joining the room.
+    /// Only for rooms the account may go into, as an event can name any.
+    func lookUpMeetingCalls(in room: BareJID) {
+        guard connection == .online, !isStopped, directory.channel(for: room) != nil || isOnOwnRoomService(room) else { return }
+        calls.prefetchGroupCallMixer(for: room)
+    }
+
+    private func isOnOwnRoomService(_ room: BareJID) -> Bool {
+        // The synthetic standalone space names this server's room service.
+        let service = directory.spaces.first { $0.id == Space.standaloneID }?.serviceJID?.domain
+        return room.domain == service ?? "muc.\(account.jid.domain)"
+    }
+
     private func isInAnotherCall(than room: BareJID) -> Bool {
         (calls.state.isLive || calls.isLineBusy) && !calls.state.isInGroupCall(in: room)
     }
 
     private func problemWithUnlistedRoom(_ room: BareJID) async -> MeetingProblem? {
-        // The synthetic standalone space names this server's room service.
-        let service = directory.spaces.first { $0.id == Space.standaloneID }?.serviceJID?.domain
-            ?? "muc.\(account.jid.domain)"
-        guard room.domain == service, room.localpart?.hasPrefix("group-dm-") == false else { return .notListed }
+        guard isOnOwnRoomService(room), room.localpart?.hasPrefix("group-dm-") == false else { return .notListed }
         do {
             // Any question the room itself answers would do (XEP-0030).
             _ = try await port.fetchRoomPinPermission(of: room)

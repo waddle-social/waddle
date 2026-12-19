@@ -1,3 +1,4 @@
+#if os(macOS)
 import SwiftUI
 import XCTest
 @testable import Waddle
@@ -6,18 +7,15 @@ import XCTest
 /// Night and Daylight goldens for the sheet a meeting link opens, one per
 /// state. It has no design frame; it is drawn from the styleguide's
 /// components, in the words of the web's page. Shown in Oslo, in British
-/// English, on Wednesday 3 March 2027.
+/// English, on Wednesday 3 March 2027. Mac only: no iPhone goldens are
+/// recorded yet.
 ///
 /// After an intended visual change, delete the affected goldens under
 /// `__Snapshots__/MeetingSnapshotTests` and run the tests once to record
 /// new ones (that run fails), then commit them.
 @MainActor
 final class MeetingSnapshotTests: XCTestCase {
-    #if os(iOS)
-    private static let sheet = CGSize.phone
-    #else
     private static let sheet = CGSize(width: 440, height: 480)
-    #endif
 
     func testAMeetingLaterToday() async throws {
         try await assertMeeting(at: "2027-03-03T13:15:00+01:00")
@@ -60,6 +58,24 @@ final class MeetingSnapshotTests: XCTestCase {
             from: SampleSession.design.with(resource: "Ana Lindqvist")!, kind: .error(condition: "registration-required"))))
         await entering.value
         XCTAssertEqual(visit.problem, .notInvited)
+        try await assertSheet(sample, visit)
+    }
+
+    func testAMeetingInARoomWithoutCalls() async throws {
+        let sample = sample(inRoom: SampleSession.design)
+        sample.port.groupCallMixers[SampleSession.design] = .some(nil)
+        await sample.coordinator.discoverGroupCallService(in: SampleSession.design)
+        try await assertSheet(sample, MeetingLink(eventID: "critique"), at: "2027-03-03T14:20:00+01:00")
+    }
+
+    func testARoomTheAccountLeft() async throws {
+        let sample = sample(inRoom: SampleSession.design)
+        let channels = sample.coordinator.directory.channels.filter { $0.roomJID != SampleSession.design }
+        sample.coordinator.directory.apply(Topology(
+            spaces: [], channels: channels + [Channel(roomJID: SampleSession.design, name: "design", hasLeft: true)]))
+        let visit = visit(sample, MeetingLink(eventID: "critique"), at: "2027-03-03T14:20:00+01:00")
+        await visit.enter(.joiningCall) { _ in XCTFail("The room was left") }
+        XCTAssertEqual(visit.problem, .leftRoom)
         try await assertSheet(sample, visit)
     }
 
@@ -111,3 +127,4 @@ final class MeetingSnapshotTests: XCTestCase {
         return sample
     }
 }
+#endif

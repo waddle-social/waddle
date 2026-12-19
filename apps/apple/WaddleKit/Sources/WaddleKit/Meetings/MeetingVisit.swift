@@ -45,11 +45,17 @@ public final class MeetingVisit {
         return now.timeIntervalSince(askedAt) < Self.patience ? .loading : .unavailable
     }
 
+    /// False once the room's server is known to have no calls to join.
+    public var offersCall: Bool {
+        event?.workspaceRoom.map { !session.calls.roomsWithoutCallService.contains($0) } ?? false
+    }
+
     /// Runs until cancelled.
     public func follow() async {
         while !Task.isCancelled {
             now = clock()
             readCalendarIfNeeded()
+            if state.isOpen, let room = event?.workspaceRoom { session.lookUpMeetingCalls(in: room) }
             let pause = event == nil && !hasAnswer
                 ? 0.25
                 : min(Self.longestPause, state.nextChange(in: timeZone)?.timeIntervalSince(now) ?? Self.longestPause)

@@ -84,9 +84,25 @@ struct MeetingEntryTests {
         let visit = visit()
         let entering = Task { await visit.enter(.joiningCall) { _ in Issue.record("Nothing to show") } }
         await eventually { port.joined == [groupRoom] }
-        session.presence.clear()
+        session.handle(.disconnected)
         await entering.value
         #expect(visit.problem == .failed)
+        #expect(visit.entering == nil)
+        // Nobody is taken into the room by the reconnect either.
+        #expect(session.onDemandRooms.isEmpty)
+    }
+
+    @Test func aConnectionLostOnceInTheRoomJoinsNoCall() async {
+        port.groupCallMixerRequests.isHolding = true
+        letIn()
+        let visit = visit()
+        let entering = Task { await visit.enter(.joiningCall) { _ in Issue.record("Nothing to show") } }
+        await eventually { port.groupCallMixerRequests.count == 1 }
+        session.handle(.disconnected)
+        port.groupCallMixerRequests.release()
+        await entering.value
+        #expect(visit.problem == .failed)
+        #expect(session.calls.state == .idle)
     }
 
     @Test func offlineNothingIsSent() async {
@@ -178,6 +194,31 @@ struct MeetingEntryTests {
         session.calls.clear()
     }
 
+    /// The device has one line, whichever account is shown.
+    @Test func aCallOnAnotherAccountIsNotReplacedEither() async {
+        let line = CallLine()
+        line.connect(session.calls, for: AccountKey(origin: URL(string: "https://one.test")!, jid: callOwn.bare))
+        let other = SessionCoordinator(
+            account: AccountIdentity(jid: callPeer.bare, nick: "bob", resource: "other"), port: FakePort(),
+            handlesCalls: true)
+        other.status.connection = .online
+        line.connect(other.calls, for: AccountKey(origin: URL(string: "https://two.test")!, jid: callPeer.bare))
+
+        let visit = visit()
+        let entering = Task { await visit.enter(.joiningCall) { _ in Issue.record("Nothing to show") } }
+        await eventually { port.joined == [groupRoom] }
+        #expect(await other.calls.startCall(to: callOwn.bare, media: callAudio))
+        letIn()
+        await entering.value
+        #expect(visit.problem == .inAnotherCall)
+
+        let (again, shown) = await enter(.joiningCall)
+        #expect(again.problem == .inAnotherCall)
+        #expect(shown.isEmpty)
+        #expect(session.calls.state == .idle)
+        other.calls.clear()
+    }
+
     @Test func joiningTheCallOneIsInOnlyShowsTheRoom() async {
         letIn()
         let call = CallState.inGroup(GroupCall(room: groupRoom, sid: "g1", media: callAudio, join: groupJoin, nick: "alice"))
@@ -198,6 +239,49 @@ struct MeetingEntryTests {
         #expect(visit.problem == .noCalls)
         #expect(shown.isEmpty)
         #expect(session.calls.state == .idle)
+    }
+
+    /// Not knowing is not a no: the call itself asks again and says so.
+    @Test func aCallServiceThatDoesNotAnswerIsNotARoomWithoutCalls() async {
+        port.groupCallMixerLookupFails = true
+        letIn()
+        let (visit, shown) = await enter(.joiningCall)
+        #expect(visit.problem == nil)
+        #expect(visit.offersCall)
+        #expect(shown == [.room(groupRoom)])
+        #expect(session.calls.roomsWithoutCallService.isEmpty)
+    }
+
+    @Test func aRoomWithoutCallsIsKnownBeforeGoingIn() async {
+        port.groupCallMixers[groupRoom] = .some(nil)
+        let visit = visit()
+        #expect(visit.offersCall)
+        let following = Task { await visit.follow() }
+        defer { following.cancel() }
+        await eventually { !visit.offersCall }
+        #expect(!visit.offersCall)
+        #expect(port.joined.isEmpty)
+    }
+
+    /// An event can name any room; only the account's own are asked about.
+    @Test func noOtherServerIsAskedForItsCalls() async {
+        let visit = visit(room: BareJID(parsing: "room@muc.example.org")!)
+        let following = Task { await visit.follow() }
+        defer { following.cancel() }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(port.groupCallMixerLookups.isEmpty)
+    }
+
+    /// The refusal still counts: the room is not asked on every reconnect.
+    @Test func aRefusalAfterLeavingTheMeetingIsStillHeeded() async {
+        let visit = visit()
+        let entering = Task { await visit.enter(.joiningCall) { _ in Issue.record("Nothing to show") } }
+        await eventually { port.joined == [groupRoom] }
+        visit.leave()
+        session.handle(.presence(WirePresence(from: occupant, kind: .error(condition: "registration-required"))))
+        await entering.value
+        #expect(session.onDemandRooms.isEmpty)
+        #expect(visit.problem == nil)
     }
 
     /// Someone who went elsewhere is not pulled into a room and a live call.
