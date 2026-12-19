@@ -142,6 +142,26 @@ connection open. The Play build has no such service: FCM wakes it.
 In push mode, calls ring only while the app is open, and DM pushes wait
 while another session of the account is online.
 
+## Meeting links
+
+`MainActivity` takes `https://waddle.chat/meet/<event id>` links, also as
+the address bar shows them (`/a/<account key>/meet/<event id>`). Android
+gives an app such links only when it is approved for the domain;
+otherwise they open in the browser. The system approves it by itself
+once `https://waddle.chat/.well-known/assetlinks.json` names
+`social.waddle.android` with the SHA-256 fingerprint of the certificate
+the installed build is signed with. That file does not exist yet: there
+is no published release certificate, and the debug key that signs the
+rolling builds is public, so it must not be listed. Until then, turn the
+links on by hand under **App info → Open by default**, or with:
+
+```sh
+adb shell pm set-app-links --package social.waddle.android 2 waddle.chat
+adb shell pm get-app-links social.waddle.android
+adb shell am start -a android.intent.action.VIEW \
+  -c android.intent.category.BROWSABLE -d "https://waddle.chat/meet/<event id>"
+```
+
 ## Layout
 
 - `:app` — Compose UI (Material 3 driven by the generated

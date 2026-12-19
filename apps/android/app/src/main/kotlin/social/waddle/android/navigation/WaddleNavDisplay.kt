@@ -42,6 +42,7 @@ import social.waddle.android.feature.dm.DmScreen
 import social.waddle.android.feature.dm.GroupDmScreen
 import social.waddle.android.feature.events.EventsScreen
 import social.waddle.android.feature.home.HomeViewModel
+import social.waddle.android.feature.meeting.MeetingScreen
 import social.waddle.android.feature.members.MembersScreen
 import social.waddle.android.feature.people.PeopleScreen
 import social.waddle.android.feature.profile.ProfileScreen
@@ -323,6 +324,16 @@ fun WaddleNavDisplay(sideEffects: @Composable (NavBackStack<NavKey>) -> Unit) {
                         onOpenMembers = { jid, name -> backStack.add(WaddleNavKey.Members(jid, name)) },
                     )
                 }
+                entry<WaddleNavKey.Meeting>(metadata = ListDetailSceneStrategy.detailPane()) { key ->
+                    MeetingScreen(
+                        eventId = key.eventId,
+                        onBack = { backStack.popSafely() },
+                        // Pushed on top, so back returns to the meeting.
+                        onOpenRoom = { roomJid, name -> backStack.add(WaddleNavKey.Channel(roomJid, name)) },
+                        onOpenCalendar = { backStack.bringToTop(WaddleNavKey.Events) },
+                        onBrowseRooms = { backStack.bringToTop(WaddleNavKey.Rooms) },
+                    )
+                }
                 entry<WaddleNavKey.Profile> {
                     ProfileScreen(onBack = { backStack.popSafely() })
                 }
@@ -353,6 +364,13 @@ internal fun NavBackStack<NavKey>.showConversation(key: WaddleNavKey) {
         removeAt(lastIndex)
     }
     add(key)
+}
+
+/** Show [key] on top, moved up when it is already open further down. */
+internal fun NavBackStack<NavKey>.bringToTop(key: WaddleNavKey) {
+    if (lastOrNull() == key) return
+    add(key)
+    indexOf(key).takeIf { it < lastIndex }?.let(::removeAt)
 }
 
 /** Bare JID of the conversation on top of [backStack], if one is. */

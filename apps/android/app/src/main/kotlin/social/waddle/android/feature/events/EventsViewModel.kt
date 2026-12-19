@@ -42,19 +42,13 @@ class EventsViewModel(
     init { refresh() }
 
     fun refresh() = operation {
-        val communityJid = when (val resolved = community()) {
-            null -> return@operation false
-            Community.None -> {
-                _state.value = _state.value.copy(events = emptyList())
-                return@operation true
-            }
-            is Community.At -> resolved.jid
+        val resolved = community() ?: return@operation false
+        val events = manager.eventsOf(resolved) ?: return@operation false
+        _state.value = if (resolved == Community.None) {
+            _state.value.copy(events = events)
+        } else {
+            _state.value.copy(events = events, isCommunityOwner = manager.isCommunityOwner())
         }
-        val events = manager.fetchCommunityEvents(communityJid) ?: return@operation false
-        _state.value = _state.value.copy(
-            events = events.filter { it.summary.isNotBlank() },
-            isCommunityOwner = manager.isCommunityOwner(),
-        )
         true
     }
 
@@ -75,11 +69,11 @@ class EventsViewModel(
     }
 
     fun rsvp(event: WaddleEvent, status: WaddleEventParticipation) = operation {
-        val communityJid = resolvedCommunityJid() ?: return@operation false
-        val accepted = manager.rsvpCommunityEvent(communityJid, event.uid, selfJid.substringBefore('/'), status)
+        val community = community() as? Community.At ?: return@operation false
+        val accepted = manager.rsvpCommunityEvent(community.jid, event.uid, selfJid.substringBefore('/'), status)
         if (!accepted) return@operation false
-        val events = manager.fetchCommunityEvents(communityJid) ?: return@operation false
-        _state.value = _state.value.copy(events = events.filter { it.summary.isNotBlank() })
+        val events = manager.eventsOf(community) ?: return@operation false
+        _state.value = _state.value.copy(events = events)
         true
     }
 
@@ -94,7 +88,7 @@ class EventsViewModel(
         pendingWorkspaces[event.id] = room
         val metadata = newPlanningItem(social.waddle.client.ffi.WaddlePlanningKind.EVENT, event.summary).copy(
             id = "event", description = event.description, location = event.location,
-            timezone = "UTC", startsAt = calendarInstant(event.start), endsAt = calendarInstant(event.end),
+            timezone = "UTC", startsAt = event.start?.utcMs(), endsAt = event.end?.utcMs(),
         )
         if (manager.eventPlanningPublish(room, metadata) == null) return@operation false
         val saved = manager.publishCommunityEvent(communityJid, event.copy(workspaceRoom = room))
@@ -105,18 +99,9 @@ class EventsViewModel(
         true
     }
 
-    /** `null` when the account's services could not be read (offline, failed lookup). */
-    private suspend fun community(): Community? = community ?: manager.accountServices()
-        ?.let { services -> services.community?.let(Community::At) ?: Community.None }
-        ?.also { community = it }
+    private suspend fun community(): Community? = community ?: manager.community()?.also { community = it }
 
     private suspend fun resolvedCommunityJid(): String? = (community() as? Community.At)?.jid
-
-    private sealed interface Community {
-        /** The deployment lists no community service: it has no events. */
-        data object None : Community
-        data class At(val jid: String) : Community
-    }
 
     fun cancelPending() {
         operationJob?.cancel()
@@ -200,11 +185,4 @@ internal fun eventDateText(value: WaddleCalendarDate?): String = when (value) {
     is WaddleCalendarDate.Date -> value.date
     is WaddleCalendarDate.DateTime -> java.time.Instant.ofEpochMilli(value.timestampMs).toString()
     null -> ""
-}
-
-private fun calendarInstant(value: WaddleCalendarDate?): Long? = when (value) {
-    is WaddleCalendarDate.Date -> LocalDate.parse(value.date).atStartOfDay(java.time.ZoneOffset.UTC)
-        .toInstant().toEpochMilli()
-    is WaddleCalendarDate.DateTime -> value.timestampMs
-    null -> null
 }

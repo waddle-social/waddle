@@ -2,6 +2,7 @@ package social.waddle.android.client
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -19,14 +20,16 @@ import social.waddle.client.ffi.WaddlePresence
 import social.waddle.client.ffi.WaddleRoomMembership
 import social.waddle.client.ffi.WaddleSetRoomMembershipOutcome
 import social.waddle.client.ffi.WaddleStanzaErrorType
+import social.waddle.client.ffi.WaddleTopology
 
 /** Joining a room on another server: the room's answer, the bookmark, per account. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class XmppSessionManagerRemoteRoomTest {
     private class Harness(testScope: TestScope) {
         val factory = FakeClientFactory()
+        val prefs = SessionPrefs(InMemoryPreferencesDataStore())
         val manager = XmppSessionManager(
-            sessionPrefs = SessionPrefs(InMemoryPreferencesDataStore()),
+            sessionPrefs = prefs,
             clientFactory = factory,
             networkSignal = FakeNetworkSignal(),
             userPrefs = UserPrefs(InMemoryPreferencesDataStore()),
@@ -44,6 +47,14 @@ class XmppSessionManagerRemoteRoomTest {
         val client get() = factory.clients.last()
 
         fun presence(presence: WaddlePresence) = factory.emit(WaddleClientEvent.Presence(presence))
+
+        /** The rooms a reconnect or a restart rejoins: what is held and what is stored. */
+        suspend fun rejoined(): Set<String> = manager.roomStore.joinedRooms.value + prefs.joinedRooms.first()
+
+        suspend fun assertKept(room: String) {
+            assertEquals("held", setOf(room), manager.roomStore.joinedRooms.value)
+            assertEquals("stored", setOf(room), prefs.joinedRooms.first())
+        }
     }
 
     private val room = "chat@muc.waddle.social"
@@ -148,6 +159,217 @@ class XmppSessionManagerRemoteRoomTest {
         harness.manager.logout()
     }
 
+    // ---- Entering a room without keeping it (enterRoom) ----
+
+    @Test
+    fun `a stream lost before the room answers is made up for by the rejoin's answer`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        runCurrent()
+        assertFalse(entry.isCompleted)
+        harness.manager.requestReconnect()
+        runCurrent()
+        harness.factory.emit(WaddleClientEvent.Connected)
+        runCurrent()
+        assertEquals("asked again on the new stream", listOf(room to "icepuma"), harness.client.joinRoomCalls)
+        harness.presence(refusal("forbidden"))
+
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.FORBIDDEN), entry.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a stream lost for good is no answer, and nothing rejoins the room later`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        advanceTimeBy(REMOTE_JOIN_ANSWER_MILLIS + 1)
+
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.NO_ANSWER), entry.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a join that could not be sent leaves nothing to rejoin`() = runTest {
+        val harness = Harness(this)
+        harness.manager.login(testSessionInfo())
+        runCurrent()
+
+        assertEquals(RoomEntryResult.NotConnected, harness.manager.enterRoom(room, "icepuma"))
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `signing out before the room answers leaves nothing to rejoin`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.manager.logout()
+        advanceTimeBy(REMOTE_JOIN_ANSWER_MILLIS + 1)
+
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.NO_ANSWER), entry.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+    }
+
+    @Test
+    fun `a caller that stops waiting does not stop the clean-up after a refusal`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        assertEquals(setOf(room), harness.rejoined())
+        entry.cancel()
+        runCurrent()
+
+        harness.presence(refusal("registration-required"))
+        runCurrent()
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a caller that stops waiting does not keep a room its join made`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        entry.cancel()
+        runCurrent()
+
+        harness.presence(selfPresence(110u, 201u))
+        runCurrent()
+        assertEquals(listOf(room to "icepuma"), harness.client.leaveRoomCalls)
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a late answer lets the second attempt in, though the first gave up meanwhile`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val first = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(SECOND_ATTEMPT_MILLIS)
+        val second = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(REMOTE_JOIN_ANSWER_MILLIS - SECOND_ATTEMPT_MILLIS + 1)
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.NO_ANSWER), first.await())
+        assertEquals("the second one still waits", setOf(room), harness.manager.roomStore.joinedRooms.value)
+
+        harness.presence(selfPresence(110u))
+        assertEquals(RoomEntryResult.Entered, second.await())
+        harness.assertKept(room)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a second attempt that is refused keeps nothing either`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val first = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(SECOND_ATTEMPT_MILLIS)
+        val second = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.presence(refusal("forbidden"))
+
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.FORBIDDEN), first.await())
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.FORBIDDEN), second.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a retry after the room let us in late keeps the room`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        val late = async { harness.manager.enterRoom(room, "icepuma") }
+        advanceTimeBy(REMOTE_JOIN_ANSWER_MILLIS + 1)
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.NO_ANSWER), late.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.presence(selfPresence(110u))
+        runCurrent()
+
+        assertEquals(RoomEntryResult.Entered, harness.manager.enterRoom(room, "icepuma"))
+        assertEquals("already in it", 1, harness.client.joinRoomCalls.size)
+        harness.assertKept(room)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a room list read without the bookmarks does not replace the one we have`() = runTest {
+        val harness = Harness(this)
+        harness.factory.onCreate = {
+            it.topology.result = WaddleTopology(emptyList(), listOf(testChannel("general@muc.waddle.test")))
+        }
+        harness.loginReady(this)
+        val held = harness.manager.roomStore.topology.value
+        harness.client.topology.result = WaddleTopology(emptyList(), emptyList(), bookmarksLoaded = false)
+
+        val entry = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.presence(selfPresence(110u))
+        assertEquals(RoomEntryResult.Entered, entry.await())
+        assertEquals(held, harness.manager.roomStore.topology.value)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a room that was joined before outlives a refusal for now, but not its own end`() = runTest {
+        val harness = Harness(this)
+        harness.prefs.setJoinedRooms(setOf(room))
+        harness.loginReady(this)
+        harness.presence(refusal("service-unavailable", WaddleStanzaErrorType.WAIT))
+        runCurrent()
+
+        val refused = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.presence(refusal("service-unavailable", WaddleStanzaErrorType.WAIT))
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.UNAVAILABLE), refused.await())
+        assertTrue(room in harness.manager.roomStore.joinedRooms.value)
+        assertEquals("a restart tries it again", setOf(room), harness.prefs.joinedRooms.first())
+
+        val missing = async { harness.manager.enterRoom(room, "icepuma") }
+        runCurrent()
+        harness.presence(selfPresence(110u, 201u))
+        assertEquals(RoomEntryResult.Refused(RemoteRoomFailure.ROOM_MISSING), missing.await())
+        assertEquals(emptySet<String>(), harness.rejoined())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a call service that could not be looked up is not a room without calls`() = runTest {
+        val harness = Harness(this)
+        assertEquals("offline", null, harness.manager.findRoomCallService(room))
+        harness.loginReady(this)
+        harness.client.roomCallServiceFor = { error("no answer") }
+        assertEquals(null, harness.manager.findRoomCallService(room))
+        assertEquals(null, harness.manager.roomCallService(room))
+
+        harness.client.roomCallServiceFor = { null }
+        assertEquals("a failure is asked about again", RoomCallService(null), harness.manager.findRoomCallService(room))
+        assertEquals(null, harness.manager.roomCallService(room))
+
+        harness.client.roomCallServiceFor = { FAKE_CALL_SERVICE }
+        assertEquals("an answer is not", RoomCallService(null), harness.manager.findRoomCallService(room))
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        runCurrent()
+        harness.manager.requestReconnect()
+        runCurrent()
+        harness.factory.emit(WaddleClientEvent.Connected)
+        runCurrent()
+        assertEquals(RoomCallService(FAKE_CALL_SERVICE), harness.manager.findRoomCallService(room))
+        assertEquals(FAKE_CALL_SERVICE, harness.manager.roomCallService(room))
+        harness.manager.logout()
+    }
+
     @Test
     fun `offline there is nothing to join and nothing is offered`() = runTest {
         val harness = Harness(this)
@@ -235,3 +457,6 @@ class XmppSessionManagerRemoteRoomTest {
         )
     }
 }
+
+/** Into the first attempt, and late enough for the second to send a join of its own. */
+private const val SECOND_ATTEMPT_MILLIS = 20_000L

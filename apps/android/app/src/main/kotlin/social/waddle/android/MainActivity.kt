@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import social.waddle.android.avatar.LocalPeerAvatars
 import social.waddle.android.client.prefs.ThemeMode
+import social.waddle.android.feature.meeting.MeetingLinkInbox
 import social.waddle.android.jid.LocalDisplayNames
 import social.waddle.android.jid.bareJidOf
 import social.waddle.android.theme.WaddleTheme
@@ -46,13 +47,16 @@ import social.waddle.android.ui.huddle.reducedMotionOf
 /**
  * The single activity: edge-to-edge, splash held until the app state
  * leaves `Loading`, and `waddle.navigate.jid` intent extras (notification
- * taps) funneled into the app shell for navigation.
+ * taps) and meeting links funneled into the app shell for navigation.
  */
 class MainActivity : ComponentActivity() {
     private val pendingConversationJid = MutableStateFlow<String?>(null)
 
     /** The incoming-call notification's Answer action was tapped. */
     private val pendingCallAnswer = MutableStateFlow(false)
+
+    /** The meeting link the app was opened with. */
+    private val meetingLinks = MeetingLinkInbox()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -74,6 +78,7 @@ class MainActivity : ComponentActivity() {
             handleLaunchIntent(graph, intent)
         } else {
             pendingConversationJid.value = savedInstanceState.getString(STATE_PENDING_JID)
+            meetingLinks.restoreFrom(savedInstanceState)
         }
         // Deliberately NOT restored across recreation: replaying a stale
         // answer after a config change could accept a later call.
@@ -126,6 +131,8 @@ class MainActivity : ComponentActivity() {
                             onConversationConsumed = { pendingConversationJid.value = null },
                             pendingCallAnswer = pendingCallAnswer,
                             onCallAnswerConsumed = { pendingCallAnswer.value = false },
+                            pendingMeetingId = meetingLinks.pending,
+                            onMeetingConsumed = meetingLinks::consumed,
                         )
                     }
                 }
@@ -166,8 +173,12 @@ class MainActivity : ComponentActivity() {
      * them over earlier would let the previously shown account's shell
      * consume them. On a cold start the accounts may not be restored yet,
      * so wait (briefly) for the account to exist.
+     *
+     * A link names no account: the selected one shows it, once it is
+     * signed in.
      */
     private fun handleLaunchIntent(graph: AppGraph, intent: Intent) {
+        if (meetingLinks.take(intent)) return
         val jid = intent.getStringExtra(EXTRA_NAVIGATE_JID)
         val answer = intent.getBooleanExtra(EXTRA_ANSWER_CALL, false)
         val key = intent.getStringExtra(EXTRA_ACCOUNT_KEY)
@@ -184,6 +195,7 @@ class MainActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_PENDING_JID, pendingConversationJid.value)
+        meetingLinks.saveTo(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
