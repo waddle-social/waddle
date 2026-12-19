@@ -13,6 +13,7 @@ import { escapeXml } from "./extension-commands/xml";
 import {
   eventFromWasm,
   eventInputToWasm,
+  overridesToWasm,
   type CommunityEvent,
   type CommunityEventInput,
   type PartStat,
@@ -611,7 +612,8 @@ export class PubsubManager {
    * Replace an existing community event item with new master values.
    * Uses `xcal_publish_item` which atomically overwrites the item at
    * `itemId`, preserving any sibling RSVPs (those live on their own
-   * `-rsvp-*` item ids).
+   * `-rsvp-*` item ids). The item also holds the event's moved dates, so
+   * `input.overrides` must carry the ones to keep: any left out are removed.
    */
   async updateCommunityEvent(
     communityJid: string,
@@ -622,7 +624,7 @@ export class PubsubManager {
     const exdates = input.exdates ?? [];
     const result = await xmpp.xcal_publish_item?.(communityJid, itemId, {
       master: eventInputToWasm(input),
-      overrides: [],
+      overrides: overridesToWasm(input),
       exdates,
     });
     if (!result) {

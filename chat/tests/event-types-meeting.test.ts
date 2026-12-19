@@ -129,4 +129,53 @@ describe("an event's private meeting room across the wasm boundary", () => {
     expect(result.dedicatedRoom).toBe(true);
     expect(result.workspaceRoom).toBe(ROOM);
   });
+
+  describe("moved dates (#3733)", () => {
+    const DAY = 86_400_000;
+    const moved = {
+      id: `e::override::${START + DAY}`,
+      uid: "e",
+      summary: "Standup",
+      location: "Room 2",
+      description: "Moved for the all-hands",
+      recurrenceId: at(START + DAY),
+      dtstart: at(START + DAY + 3_600_000),
+      dtend: at(START + DAY + 4_500_000),
+    };
+    const sentOverrides = async (input: Parameters<PubsubManager["updateCommunityEvent"]>[2]) => {
+      const calls: unknown[][] = [];
+      const manager = new PubsubManager({
+        sessionJid: () => "ada@example.com",
+        requireConnectedXmpp: async () => ({
+          xcal_publish_item: async (...args: [string, string, unknown]) => {
+            calls.push(args);
+            return { id: "e", uid: "e", summary: input.summary };
+          },
+        }),
+      });
+      await manager.updateCommunityEvent("community.example.com", "e", input);
+      return (calls[0]?.[2] as { overrides: unknown[] }).overrides;
+    };
+    const daily = { summary: "Standup", dtstart: at(START), rrule: { freq: "DAILY" as const, count: 5 } };
+
+    test("a moved date is sent with what it changes", async () => {
+      expect(await sentOverrides({ ...daily, overrides: [moved] })).toEqual([{
+        recurrence_id: at(START + DAY),
+        summary: "Standup",
+        description: "Moved for the all-hands",
+        location: "Room 2",
+        dtstart: at(START + DAY + 3_600_000),
+        dtend: at(START + DAY + 4_500_000),
+      }]);
+    });
+
+    test("a moved date is dropped once the event no longer repeats", async () => {
+      expect(await sentOverrides({ summary: "Standup", dtstart: at(START), overrides: [moved] })).toEqual([]);
+    });
+
+    test("a moved date is dropped when the event changes between all-day and timed", async () => {
+      const allDay = { ...daily, dtstart: { kind: "date" as const, date: "2026-03-02" } };
+      expect(await sentOverrides({ ...allDay, overrides: [moved] })).toEqual([]);
+    });
+  });
 });

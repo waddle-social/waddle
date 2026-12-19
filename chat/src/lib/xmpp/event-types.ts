@@ -115,6 +115,12 @@ export interface CommunityEventInput {
    * means no occurrences are excluded.
    */
   exdates?: CalendarDateValue[];
+  /**
+   * The dates moved or changed on their own (RECURRENCE-ID overrides), as
+   * stored. They live in the same item as the master, so a republish of the
+   * master sends them again or removes them. Sent only by an update.
+   */
+  overrides?: CommunityEvent[];
 }
 
 // ── Wasm boundary ───────────────────────────────────────────────────
@@ -246,6 +252,43 @@ export function eventInputToWasm(input: CommunityEventInput): WasmVEventInput {
         }
       : {}),
   };
+}
+
+/** A moved date as the wasm bridge's `xcal_publish_item` takes it. */
+interface WasmOverrideInput {
+  recurrence_id: CalendarDateValue;
+  summary?: string;
+  description?: string;
+  location?: string;
+  dtstart?: CalendarDateValue;
+  dtend?: CalendarDateValue;
+}
+
+/**
+ * The moved dates of `input` that can be stored with it. A moved date
+ * belongs to a repeating event and names its date the way the event's start
+ * does, so an event that stops repeating, or changes between all-day and
+ * timed, loses its moved dates.
+ */
+export function keptOverrides(input: CommunityEventInput): CommunityEvent[] {
+  const kind = input.dtstart?.kind;
+  if (!input.rrule || !kind) return [];
+  return (input.overrides ?? []).filter((override) => override.recurrenceId?.kind === kind);
+}
+
+/** The moved dates of `input` that can be stored with it, as the wasm bridge takes them. */
+export function overridesToWasm(input: CommunityEventInput): WasmOverrideInput[] {
+  return keptOverrides(input).flatMap((override) => {
+    if (!override.recurrenceId) return [];
+    return [{
+      recurrence_id: override.recurrenceId,
+      ...(override.summary ? { summary: override.summary } : {}),
+      ...(override.description ? { description: override.description } : {}),
+      ...(override.location ? { location: override.location } : {}),
+      ...(override.dtstart ? { dtstart: override.dtstart } : {}),
+      ...(override.dtend ? { dtend: override.dtend } : {}),
+    }];
+  });
 }
 
 /**

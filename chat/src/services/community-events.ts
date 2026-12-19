@@ -12,6 +12,7 @@ import { computed, ref, type Ref } from "vue";
 import { mentionUriJid, xmppUri } from "@/lib/mentions";
 import {
   eventInputFromMaster,
+  keptOverrides,
   groupEventsWithRsvps,
   calendarDateKey,
   compareCalendarDateValues,
@@ -204,6 +205,14 @@ export function useCommunityEvents(
   }
 
   /**
+   * The moved dates stored with the event at `itemId`. They are part of its
+   * item, so every republish of the event sends them again (#3733).
+   */
+  function storedOverrides(itemId: string): CommunityEvent[] {
+    return calendarItems.value.find((group) => group.master.id === itemId)?.overrides ?? [];
+  }
+
+  /**
    * Replace an existing event in place. The pubsub item id is
    * preserved so sibling RSVPs (`<itemId>-rsvp-*`) stay grouped
    * under the same master after the next refresh.
@@ -223,8 +232,12 @@ export function useCommunityEvents(
     problem.value = null;
     const previous = events.value.find((e) => e.id === itemId) ?? null;
     try {
-      const event = await client.updateCommunityEvent(jid, itemId, input);
-      events.value = events.value.map((e) => (e.id === itemId ? event : e));
+      const published = { ...input, overrides: storedOverrides(itemId) };
+      const event = await client.updateCommunityEvent(jid, itemId, published);
+      // The moved dates the edit could not keep are gone from the item too.
+      const kept = new Set(keptOverrides(published).map((override) => override.id));
+      const dropped = new Set(published.overrides.filter((override) => !kept.has(override.id)).map((override) => override.id));
+      events.value = events.value.flatMap((e) => (e.id === itemId ? [event] : dropped.has(e.id) ? [] : [e]));
       refreshForRoom(event, previous);
       return event;
     } catch (err) {
@@ -250,7 +263,11 @@ export function useCommunityEvents(
     isPosting.value = true;
     problem.value = null;
     try {
-      await client.updateCommunityEvent(jid, master.id, { ...eventInputFromMaster(master), dedicatedRoom: true });
+      await client.updateCommunityEvent(jid, master.id, {
+        ...eventInputFromMaster(master),
+        dedicatedRoom: true,
+        overrides: storedOverrides(master.id),
+      });
     } catch (err) {
       problem.value = eventPublishProblem(err);
       return null;
@@ -319,6 +336,7 @@ export function useCommunityEvents(
       const updated = await client.updateCommunityEvent(jid, master.id, {
         ...eventInputFromMaster(master),
         exdates: nextExdates,
+        overrides: group.overrides,
       });
       events.value = events.value.map((e) => (e.id === master.id ? updated : e));
       return "cancelled";
