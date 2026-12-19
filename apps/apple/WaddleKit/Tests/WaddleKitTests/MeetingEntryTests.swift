@@ -205,6 +205,12 @@ struct MeetingEntryTests {
         #expect(notInIt.problem == .notFoundOrNotInvited)
         #expect(!port.joined.contains(unlisted))
         #expect(!port.joined.contains(elsewhere))
+
+        // The room service itself is an address too, but no room.
+        let service = BareJID(parsing: "muc.waddle.test")!
+        let (noRoom, _) = await enter(.joiningCall, room: service)
+        #expect(noRoom.problem == .notFoundOrNotInvited)
+        #expect(!port.joined.contains(service))
         #expect(port.roomVisibilityRequests.isEmpty)
     }
 
@@ -316,8 +322,9 @@ struct MeetingEntryTests {
     }
 
     /// An event can name any room; only the account's own are asked about.
-    @Test func noOtherServerIsAskedForItsCalls() async {
-        let visit = visit(room: BareJID(parsing: "room@muc.example.org")!)
+    @Test(arguments: ["room@muc.example.org", "muc.waddle.test"])
+    func noOtherAddressIsAskedForItsCalls(_ address: String) async {
+        let visit = visit(room: BareJID(parsing: address)!)
         let following = Task { await visit.follow() }
         defer { following.cancel() }
         try? await Task.sleep(for: .milliseconds(50))

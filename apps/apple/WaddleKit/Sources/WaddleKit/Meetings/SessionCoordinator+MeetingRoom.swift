@@ -35,7 +35,7 @@ extension SessionCoordinator {
     func lookUpMeetingCalls(in room: BareJID) async {
         guard connection == .online, !isStopped else { return }
         if directory.channel(for: room) == nil {
-            guard (try? await port.roomService())?.domain == room.domain else { return }
+            guard room.localpart != nil, (try? await port.roomService())?.domain == room.domain else { return }
         }
         await discoverGroupCallService(in: room)
     }
@@ -47,9 +47,10 @@ extension SessionCoordinator {
     private func problemWithUnlistedRoom(_ room: BareJID) async -> MeetingProblem? {
         do {
             guard try await port.roomService().domain == room.domain else { return .onAnotherServer }
-            // A group chat the account is in is listed. The server names
-            // them so, and the web goes by the same.
-            if room.localpart?.hasPrefix("group-dm-") == true { return .notFoundOrNotInvited }
+            // The service's own address is no room. A group chat the account
+            // is in is listed: the server names them so, and the web goes by
+            // the same.
+            guard let name = room.localpart, !name.hasPrefix("group-dm-") else { return .notFoundOrNotInvited }
             return try await port.showsRoom(room) ? nil : .notFoundOrNotInvited
         } catch {
             return .failed
