@@ -302,7 +302,7 @@ earlier build saved, so its user signs in again.
 ### One-time setup
 
 1. **App ID.** In Certificates, Identifiers & Profiles, enable Push
-   Notifications on `social.waddle.app`.
+   Notifications and Associated Domains on `social.waddle.app`.
 2. **App record.** In App Store Connect, the app record (listed as
    "Waddle Chat", bundle ID `social.waddle.app`) needs both the iOS and the
    macOS platform.
@@ -393,7 +393,8 @@ that target. `project.yml` builds both from the `MacApp` template.
   sign the newer disk image with `sign_update`.
 
 This build signs manually, with the "Waddle Developer ID" provisioning
-profile (the app uses push, so it needs one). Everything else, Xcode Cloud
+profile (the app uses push and associated domains, so it needs one; a change
+to the App ID's capabilities means a new profile). Everything else, Xcode Cloud
 included, signs automatically. The workflow's secrets live in the
 `apple-signing` GitHub environment, which admits only `main`:
 
