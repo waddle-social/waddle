@@ -181,6 +181,7 @@ private struct SheetHost: View {
             PeerProfileSheet(profile: profile)
         case let .meeting(link):
             MeetingSheet(visit: MeetingVisit(link, in: session))
+                .id(link)
         }
     }
 }

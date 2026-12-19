@@ -17,18 +17,72 @@ extension AppState {
         isSigningInOverShell ? nil : openedMeeting
     }
 
+    /// The shell shows one sheet at a time, and the one that is open may
+    /// hold something typed: a link waits until it is closed.
     fileprivate struct Presentation: ViewModifier {
         let app: AppState
         let navigation: NavigationModel
+        @State private var window = ShellWindow()
 
         func body(content: Content) -> some View {
-            content.onChange(of: app.meetingToShow, initial: true) { _, link in
-                guard let link else { return }
-                app.openedMeeting = nil
-                navigation.sheet = .meeting(link)
-            }
+            content
+                .background(ShellWindow.Reader(window: window))
+                .task(id: app.meetingToShow) {
+                    guard let link = app.meetingToShow else { return }
+                    while isCovered {
+                        // Neither system tells when any sheet has closed.
+                        try? await Task.sleep(for: .milliseconds(200))
+                        if Task.isCancelled { return }
+                    }
+                    app.openedMeeting = nil
+                    navigation.sheet = .meeting(link)
+                }
+        }
+
+        private var isCovered: Bool {
+            // Another meeting on show holds nothing to lose.
+            if case .meeting = navigation.sheet { return false }
+            return navigation.sheet != nil || window.hasSheet
         }
     }
+}
+
+/// The window a view is in, and whether something is presented over it,
+/// whichever screen presented it.
+@MainActor
+private final class ShellWindow {
+    #if os(macOS)
+    private weak var view: NSView?
+    var hasSheet: Bool { view?.window?.attachedSheet != nil }
+
+    struct Reader: NSViewRepresentable {
+        let window: ShellWindow
+
+        func makeNSView(context: Context) -> NSView {
+            let view = NSView()
+            window.view = view
+            return view
+        }
+
+        func updateNSView(_ view: NSView, context: Context) { window.view = view }
+    }
+    #else
+    private weak var view: UIView?
+    var hasSheet: Bool { view?.window?.rootViewController?.presentedViewController != nil }
+
+    struct Reader: UIViewRepresentable {
+        let window: ShellWindow
+
+        func makeUIView(context: Context) -> UIView {
+            let view = UIView()
+            view.isUserInteractionEnabled = false
+            window.view = view
+            return view
+        }
+
+        func updateUIView(_ view: UIView, context: Context) { window.view = view }
+    }
+    #endif
 }
 
 extension View {
