@@ -7,6 +7,7 @@ import PeoplePicker from "@/components/ui/PeoplePicker.vue";
 import type { UserSearchResult } from "@/lib/chat-types";
 import {
   accountElsewhere,
+  ELSEWHERE_REFUSED_NOTE,
   INVITED_ELSEWHERE_NOTE,
   MEETING_ROOM_ACCESS_NOTE,
   onAccountServer,
@@ -31,10 +32,13 @@ const props = defineProps<{
   /** Never offered: the organiser is in the room already. */
   exclude?: readonly (string | null | undefined)[];
   /**
-   * The account inviting. Only people on its server are offered; someone on
-   * another server is added by typing their full address.
+   * The account inviting. Only people on its server are offered; where
+   * `allowsVisitors`, someone on another server is added by typing their
+   * full address.
    */
   accountJid?: string | null;
+  /** Whether the server lets people of other communities into the room. */
+  allowsVisitors?: boolean;
 }>();
 
 const helpId = useId();
@@ -44,7 +48,7 @@ const picker = usePeoplePicker({
   contacts: () => props.contacts,
   exclude: () => props.exclude ?? [],
   only: (jid) => onAccountServer(jid, props.accountJid),
-  typedAddress: (text) => accountElsewhere(text, props.accountJid),
+  typedAddress: (text) => (props.allowsVisitors ? accountElsewhere(text, props.accountJid) : null),
   active: () => enabled.value,
   picked: invited,
 });
@@ -80,10 +84,14 @@ const ui = {
         :input-id="inputId"
         label="Invite people"
         picked-label="People invited"
-        hint="Search for people on this server, or type the full address of someone on another server."
-        none-offered="Nobody you can invite matched. To invite someone on another server, type their full address."
+        :hint="allowsVisitors
+          ? 'Search for people on this server, or type the full address of someone on another server.'
+          : 'Search for people on this server, or pick from your contacts here.'"
+        :none-offered="allowsVisitors
+          ? 'Nobody you can invite matched. To invite someone on another server, type their full address.'
+          : 'Nobody you can invite matched. Only other people on this server can be invited.'"
       />
-      <p v-if="invitesElsewhere" :class="f.caption">{{ INVITED_ELSEWHERE_NOTE }}</p>
+      <p v-if="invitesElsewhere" :class="f.caption">{{ allowsVisitors ? INVITED_ELSEWHERE_NOTE : ELSEWHERE_REFUSED_NOTE }}</p>
       <p v-if="hasRoom" :class="f.caption">Someone you take off this list stays in the room until an owner removes them there.</p>
     </template>
   </div>

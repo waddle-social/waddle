@@ -6,6 +6,7 @@ import {
   accountElsewhere,
   archivedOr,
   eventInputForSave,
+  addedElsewhere,
   eventPublishProblem,
   invitedAttendees,
   invitedPeople,
@@ -100,6 +101,16 @@ describe("eventPublishProblem", () => {
     expect(problem).toBe(
       "This community doesn't let people from other servers into its meeting rooms. Take the ones you added off the list, then save again.",
     );
+    const named = eventPublishProblem(iqRejection("not-acceptable", [NS, "visitors-disabled"]), ["gus@second.example", "gil@second.example"]);
+    expect(named).toBe(
+      "This community doesn't let people from other servers into its meeting rooms. Take gus@second.example and gil@second.example off the list, then save again.",
+    );
+  });
+
+  test("more people from other servers than one event may invite", () => {
+    expect(eventPublishProblem(iqRejection("not-acceptable", [NS, "too-many-visitors"]))).toBe(
+      "An event can invite at most 32 people from other communities to its meeting room. Take some of them off the list, then save again.",
+    );
   });
 
   test("someone who may not change the event", () => {
@@ -109,6 +120,27 @@ describe("eventPublishProblem", () => {
   test("anything else never shows a protocol diagnostic", () => {
     const problem = eventPublishProblem(new Error("server returned a stanza error: Wait: internal-server-error (None)"));
     expect(problem).toBe("Couldn't save the event. Check your connection and try again.");
+  });
+});
+
+describe("addedElsewhere", () => {
+  const attendee = (jid: string) => ({ uri: `xmpp:${jid}`, partstat: "NEEDS-ACTION" as const });
+  const input = {
+    organizer: "xmpp:ada@example.com",
+    invited: [attendee("bob@example.com"), attendee("gus@second.example"), attendee("gil@second.example")],
+  };
+
+  test("names the people on other servers that a save adds to the room", () => {
+    expect(addedElsewhere(input, null)).toEqual(["gus@second.example", "gil@second.example"]);
+    expect(addedElsewhere(input, { dedicatedRoom: true, invited: [attendee("gus@second.example")] })).toEqual(["gil@second.example"]);
+  });
+
+  test("an event that had no private room yet adds everyone it lists", () => {
+    expect(addedElsewhere(input, { invited: input.invited })).toEqual(["gus@second.example", "gil@second.example"]);
+  });
+
+  test("without a known organiser nobody is named", () => {
+    expect(addedElsewhere({ invited: input.invited }, null)).toEqual([]);
   });
 });
 

@@ -610,6 +610,13 @@ export async function discoverChannels(xmpp: HybridClient, jid: string): Promise
  */
 export const HOME_FEDERATION_FEATURE = "urn:waddle:s2s:0";
 
+/**
+ * Feature the home server lists while a calendar event's private meeting
+ * room can be opened to people of other communities it runs. Without it
+ * nobody on another server is offered an invitation.
+ */
+export const HOME_VISITORS_FEATURE = "urn:waddle:meeting:0#visitors";
+
 interface DiscoverTopologyOptions {
   /**
    * Whether the home server advertised federation at the last discovery
@@ -1006,6 +1013,7 @@ export async function discoverTopology(
     serverRole,
     services: { ...services, mucDiscovered, ...(components ? { components } : {}) },
     federation: advertisedFederation,
+    meetingVisitors: serverInfoResult ? hasDiscoFeature(serverInfoResult, HOME_VISITORS_FEATURE) : null,
     remoteRoomSuggestions,
     unavailableRemoteRooms,
   };

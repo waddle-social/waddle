@@ -30,7 +30,7 @@ import {
 } from "@/lib/xmpp/event-expansion";
 import { barePeerJid } from "@/lib/xmpp/jid";
 import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
-import { CALENDAR_NOT_READY, eventPublishProblem, isLastRemainingOccurrence, meetingCondition, publishChangesRoom } from "@/lib/xmpp/meeting-room";
+import { addedElsewhere, CALENDAR_NOT_READY, eventPublishProblem, isLastRemainingOccurrence, meetingCondition, publishChangesRoom } from "@/lib/xmpp/meeting-room";
 
 /**
  * What cancelling one date did. `last-occurrence`: it is the only date left,
@@ -188,7 +188,7 @@ export function useCommunityEvents(
       refreshForRoom(event, null);
       return event;
     } catch (err) {
-      problem.value = eventPublishProblem(err);
+      problem.value = eventPublishProblem(err, addedElsewhere(input, null));
       return null;
     } finally {
       isPosting.value = false;
@@ -241,7 +241,7 @@ export function useCommunityEvents(
       refreshForRoom(event, previous);
       return event;
     } catch (err) {
-      problem.value = eventPublishProblem(err);
+      problem.value = eventPublishProblem(err, addedElsewhere(input, previous));
       return null;
     } finally {
       isPosting.value = false;
@@ -269,7 +269,7 @@ export function useCommunityEvents(
         overrides: storedOverrides(master.id),
       });
     } catch (err) {
-      problem.value = eventPublishProblem(err);
+      problem.value = eventPublishProblem(err, addedElsewhere(eventInputFromMaster(master), null));
       return null;
     } finally {
       isPosting.value = false;

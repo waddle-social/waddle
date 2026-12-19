@@ -159,6 +159,17 @@ describe("EventsPane private meeting room", () => {
     expect(html).not.toContain("Add a private meeting room");
   });
 
+  test("a room with someone from another server invited offers its address to copy", async () => {
+    const invited = (jid: string) => [{ uri: `xmpp:${jid}`, partstat: "NEEDS-ACTION" as const }];
+    const address = "Copy room address";
+    const withGuest = event("guest", 10 * MIN, { ...mine, dedicatedRoom: true, invited: invited("gus@second.example") });
+    expect(card(await render([withGuest], () => true, organiser), "Event guest")).toContain(address);
+    const withLocal = event("local", 10 * MIN, { ...mine, dedicatedRoom: true, invited: invited("bob@example.com") });
+    expect(card(await render([withLocal], () => true, organiser), "Event local")).not.toContain(address);
+    const ordinary = event("ordinary", 10 * MIN, { ...mine, invited: invited("gus@second.example") });
+    expect(card(await render([ordinary], () => true, organiser), "Event ordinary")).not.toContain(address);
+  });
+
   test("someone not in the room gets the link, not Join", async () => {
     const ready = event("ready", 10 * MIN, { organizer: "xmpp:bob@example.com", dedicatedRoom: true });
     const html = card(await render([ready], () => false, organiser), "Event ready");

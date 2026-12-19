@@ -19,9 +19,10 @@ const NS_MEETING = "urn:waddle:meeting:0";
  * `archived` from a room closed to new activity, `last-occurrence` from a
  * publish that would cancel an event's last remaining date,
  * `visitors-disabled` from a publish that invites someone of another
- * community on the same server process while this one takes no visitors.
+ * community on the same server process while this one takes no visitors,
+ * `too-many-visitors` from one that invites more of them than an event may.
  */
-const MEETING_CONDITIONS = ["archived", "last-occurrence", "visitors-disabled"] as const;
+const MEETING_CONDITIONS = ["archived", "last-occurrence", "visitors-disabled", "too-many-visitors"] as const;
 export type MeetingCondition = (typeof MEETING_CONDITIONS)[number];
 
 interface ApplicationConditionSource {
@@ -132,7 +133,35 @@ export function accountElsewhere(text: string, accountJid: string | null | undef
 
 /** What inviting someone on another server does, as far as the app can know. */
 export const INVITED_ELSEWHERE_NOTE =
-  "People on another server only get in if this server also runs their community. They can enter the room and chat, but not join its call yet.";
+  "People on another server aren't notified: once the event is saved, copy the room's address from it and send it to them. They only get in if this server also runs their community. They can enter the room and chat, but not join its call yet.";
+
+/** Said of people on another server where this server lets no more of them in; those invited before may stay. */
+export const ELSEWHERE_REFUSED_NOTE = "People on another server can't get into this meeting room, unless they are in it already.";
+
+/**
+ * The people on another server than the organiser's whom saving `input` over
+ * `previous` invites into the event's private meeting room: those the event
+ * did not list while it had one.
+ */
+export function addedElsewhere(
+  input: Pick<CommunityEventInput, "organizer" | "invited">,
+  previous: Pick<CommunityEvent, "dedicatedRoom" | "invited"> | null,
+): string[] {
+  const organiser = mentionUriJid(input.organizer ?? "");
+  if (!organiser) return [];
+  const before = new Set(invitedPeople(previous?.dedicatedRoom ? previous.invited : []).map((person) => person.jid));
+  return invitedPeople(input.invited)
+    .map((person) => person.jid)
+    .filter((jid) => !before.has(jid) && !onAccountServer(jid, organiser));
+}
+
+/** Whether `event` has a private meeting room that someone on another server than `accountJid` is invited into. */
+export function roomInvitesElsewhere(
+  event: Pick<CommunityEvent, "dedicatedRoom" | "invited">,
+  accountJid: string | null | undefined,
+): boolean {
+  return !!event.dedicatedRoom && invitedPeople(event.invited).some((person) => !!accountElsewhere(person.jid, accountJid));
+}
 
 /** What the event form holds when it is saved. */
 export interface EventFormFields extends Pick<CommunityEventInput, "summary" | "description" | "location" | "organizer" | "dtstart" | "dtend" | "rrule"> {
@@ -183,8 +212,13 @@ export function publishChangesRoom(saved: Pick<CommunityEvent, "dedicatedRoom" |
 /** Said when an event is saved before the calendar can be reached. */
 export const CALENDAR_NOT_READY = "The calendar isn't connected yet. Wait a moment, then try again.";
 
-/** Why an event could not be saved, in words for the person saving it. */
-export function eventPublishProblem(error: unknown): string {
+const listedPeople = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+
+/**
+ * Why an event could not be saved, in words for the person saving it.
+ * `elsewhere` is who the save adds from other servers ({@link addedElsewhere}).
+ */
+export function eventPublishProblem(error: unknown, elsewhere: readonly string[] = []): string {
   const { condition } = stanzaErrorContext(error);
   if (condition === "resource-constraint") {
     return "You have too many open meeting rooms. Cancel an event you no longer need, then try again.";
@@ -194,7 +228,11 @@ export function eventPublishProblem(error: unknown): string {
     return "That is the last date of this event. Cancel the event instead.";
   }
   if (refused === "visitors-disabled") {
-    return "This community doesn't let people from other servers into its meeting rooms. Take the ones you added off the list, then save again.";
+    const added = elsewhere.length > 0 ? listedPeople.format(elsewhere) : "the ones you added";
+    return `This community doesn't let people from other servers into its meeting rooms. Take ${added} off the list, then save again.`;
+  }
+  if (refused === "too-many-visitors") {
+    return "An event can invite at most 32 people from other communities to its meeting room. Take some of them off the list, then save again.";
   }
   if (condition === "not-acceptable") {
     return "An event's room has to be a room in this community.";
