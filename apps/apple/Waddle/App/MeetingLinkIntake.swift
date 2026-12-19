@@ -22,15 +22,15 @@ extension AppState {
     fileprivate struct Presentation: ViewModifier {
         let app: AppState
         let navigation: NavigationModel
-        @State private var window = ShellWindow()
 
         func body(content: Content) -> some View {
             content
-                .background(ShellWindow.Reader(window: window))
                 .task(id: app.meetingToShow) {
                     guard let link = app.meetingToShow else { return }
-                    while isCovered {
-                        // Neither system tells when any sheet has closed.
+                    while AppState.meetingLinkWaits(behind: navigation.sheet, and: ShellCover.open) {
+                        // The Mac tells when a sheet has closed
+                        // (`didEndSheetNotification`), iOS does not: both
+                        // are asked, so there is one way to get it right.
                         try? await Task.sleep(for: .milliseconds(200))
                         if Task.isCancelled { return }
                     }
@@ -38,51 +38,38 @@ extension AppState {
                     navigation.sheet = .meeting(link)
                 }
         }
+    }
 
-        private var isCovered: Bool {
-            // Another meeting on show holds nothing to lose.
-            if case .meeting = navigation.sheet { return false }
-            return navigation.sheet != nil || window.hasSheet
-        }
+    /// Whether a link has to wait for what is open: `sheet` is the shell's
+    /// own, and `covers` is everything over any of the app's windows.
+    static func meetingLinkWaits(behind sheet: SheetRoute?, and covers: [ShellCover]) -> Bool {
+        // Another meeting on show holds nothing to lose.
+        if case .meeting = sheet { return false }
+        return sheet != nil || covers.contains(.sheet)
     }
 }
 
-/// The window a view is in, and whether something is presented over it,
-/// whichever screen presented it.
-@MainActor
-private final class ShellWindow {
-    #if os(macOS)
-    private weak var view: NSView?
-    var hasSheet: Bool { view?.window?.attachedSheet != nil }
+/// Something presented over a window of the app, by whichever screen.
+enum ShellCover {
+    case sheet
+    /// A phone's call, which makes way for the shell's sheets by itself
+    /// (`CallCover`).
+    case call
 
-    struct Reader: NSViewRepresentable {
-        let window: ShellWindow
-
-        func makeNSView(context: Context) -> NSView {
-            let view = NSView()
-            window.view = view
-            return view
-        }
-
-        func updateNSView(_ view: NSView, context: Context) { window.view = view }
+    /// Over all of the app's windows, as they share the shell's sheet.
+    @MainActor static var open: [ShellCover] {
+        #if os(macOS)
+        // A closed window stays listed, with the sheet it was closed with.
+        NSApp.windows.filter { ($0.isVisible || $0.isMiniaturized) && $0.attachedSheet != nil }.map { _ in .sheet }
+        #else
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }.flatMap(\.windows).compactMap(\.rootViewController)
+            .flatMap { (root: UIViewController) in
+                sequence(first: root, next: \.presentedViewController).dropFirst()
+            }
+            .map { CallCoverMark.isIn($0.view) ? .call : .sheet }
+        #endif
     }
-    #else
-    private weak var view: UIView?
-    var hasSheet: Bool { view?.window?.rootViewController?.presentedViewController != nil }
-
-    struct Reader: UIViewRepresentable {
-        let window: ShellWindow
-
-        func makeUIView(context: Context) -> UIView {
-            let view = UIView()
-            view.isUserInteractionEnabled = false
-            window.view = view
-            return view
-        }
-
-        func updateUIView(_ view: UIView, context: Context) { window.view = view }
-    }
-    #endif
 }
 
 extension View {

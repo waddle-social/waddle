@@ -19,7 +19,7 @@ public struct MeetingLink: Hashable, Sendable {
         guard let link = URLComponents(url: url, resolvingAgainstBaseURL: true),
               link.scheme?.lowercased() == "https", link.host?.lowercased() == "waddle.chat",
               link.port == nil, link.user == nil, link.password == nil,
-              let path = link.percentEncodedPath.wholeMatch(of: /(?:\/a\/(.+))?\/meet\/(.*)/)
+              let path = link.percentEncodedPath.wholeMatch(of: /(?:\/a\/([^\/]+))?\/meet\/(.*)/)
         else { return nil }
         let isAccountKey = path.1.map { $0.wholeMatch(of: /[0-9a-f]{16}/) != nil } ?? true
         let segments = path.2.split(separator: "/")

@@ -12,6 +12,19 @@ final class InboundBridgeTests: XCTestCase {
             errorCondition: nil, errorType: nil, errorText: nil, handRaised: false, muted: false, muji: nil)
     }
 
+    /// The core fills `muc` in with a conventional name when it found none.
+    func testTheRoomServiceIsTheOneTheServerListed() {
+        var services = WaddleAccountServices(
+            muc: "rooms.waddle.test", spaces: "spaces.waddle.test", push: nil, community: nil, calls: nil,
+            discoveredMuc: "rooms.waddle.test")
+        XCTAssertEqual(FFIInbound.roomService(services), BareJID(parsing: "rooms.waddle.test"))
+        services.muc = "muc.waddle.test"
+        services.discoveredMuc = nil
+        XCTAssertNil(FFIInbound.roomService(services))
+        services.discoveredMuc = "someone@rooms.waddle.test"
+        XCTAssertNil(FFIInbound.roomService(services), "A room or a person is no service")
+    }
+
     func testOnlyItemNotFoundSaysThereIsNoSuchRoom() async throws {
         let found = try await FFIInbound.isFound {}
         XCTAssertTrue(found)

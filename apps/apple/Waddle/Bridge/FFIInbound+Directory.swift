@@ -2,6 +2,12 @@ import Foundation
 import WaddleKit
 
 extension FFIInbound {
+    /// The room service the server lists; nil when none was found, which
+    /// the core's `muc` does not tell: that is a conventional name then.
+    static func roomService(_ services: WaddleAccountServices) -> BareJID? {
+        bareJID(services.discoveredMuc).flatMap { $0.localpart == nil ? $0 : nil }
+    }
+
     /// False for `item-not-found`, the one error that says there is
     /// nothing (to see); any other says nothing about it.
     static func isFound(_ lookup: () async throws -> Void) async throws -> Bool {

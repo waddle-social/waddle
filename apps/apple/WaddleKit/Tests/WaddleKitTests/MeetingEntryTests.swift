@@ -178,6 +178,16 @@ struct MeetingEntryTests {
         #expect(port.joined.isEmpty)
     }
 
+    /// Whose room it is cannot be told, so it is not called another server's.
+    @Test func aRoomServiceThatWasNotFoundIsAFailureToTryAgain() async {
+        list()
+        port.roomServiceResult = .failure(.failed)
+        let (visit, _) = await enter(.joiningCall)
+        #expect(visit.problem == .failed)
+        #expect(port.roomVisibilityRequests.isEmpty)
+        #expect(port.joined.isEmpty)
+    }
+
     @Test func nothingIsSentToARoomOnAnotherServerOrToAGroupChat() async {
         let elsewhere = BareJID(parsing: "room@muc.example.org")!
         let (visit, shown) = await enter(.joiningCall, room: elsewhere)

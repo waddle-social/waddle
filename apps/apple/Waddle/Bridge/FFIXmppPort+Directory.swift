@@ -44,7 +44,7 @@ extension FFIXmppPort {
 
     func roomService() async throws -> BareJID {
         let services = try await mappingPortErrors { try await client.accountServices() }
-        guard let service = FFIInbound.bareJID(services.muc) else { throw PortError.failed }
+        guard let service = FFIInbound.roomService(services) else { throw PortError.failed }
         return service
     }
 

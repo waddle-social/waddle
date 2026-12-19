@@ -170,6 +170,7 @@ public protocol DirectoryPort: AnyObject, Sendable {
     /// may not know of. Throws `PortError` when it could not say.
     func showsRoom(_ room: BareJID) async throws -> Bool
     /// The service that hosts the rooms of the account's own server.
+    /// Throws `PortError` when the server named none.
     func roomService() async throws -> BareJID
     /// Updates only the fields included in the patch.
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws

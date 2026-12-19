@@ -23,9 +23,7 @@ final class MeetingLinkPresentationTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        window = NSWindow(
-            contentRect: CGRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        window = titledWindow(width: 600, height: 500)
         window.contentViewController = NSHostingController(
             rootView: Host(screen: screen, app: sample.app, navigation: sample.navigation))
         placeOffScreen(window)
@@ -74,6 +72,48 @@ final class MeetingLinkPresentationTests: XCTestCase {
         try await settle()
         XCTAssertEqual(screen.shown, ["shell", "meeting critique"])
         XCTAssertEqual(window.sheets.count, 1)
+    }
+
+    /// The shell's sheet is shared by all of the app's windows.
+    func testALinkWaitsForASheetInAnotherWindow() async throws {
+        let (other, sheet) = otherWindowWithASheet()
+        defer { other.close() }
+        try await settle()
+
+        sample.app.openMeeting(at: link)
+        try await settle()
+        XCTAssertNil(sample.navigation.sheet)
+        XCTAssertEqual(screen.shown, [])
+
+        other.endSheet(sheet)
+        try await settle()
+        XCTAssertEqual(screen.shown, ["meeting critique"])
+    }
+
+    /// Nobody could close that sheet, so the link would wait for ever.
+    func testALinkDoesNotWaitForASheetInAClosedWindow() async throws {
+        let (other, _) = otherWindowWithASheet()
+        try await settle()
+        other.close()
+        XCTAssertNotNil(other.attachedSheet)
+
+        sample.app.openMeeting(at: link)
+        try await settle()
+        XCTAssertEqual(screen.shown, ["meeting critique"])
+    }
+
+    private func otherWindowWithASheet() -> (window: NSWindow, sheet: NSWindow) {
+        let (other, sheet) = (titledWindow(width: 600, height: 500), titledWindow(width: 200, height: 100))
+        placeOffScreen(other)
+        other.beginSheet(sheet, completionHandler: nil)
+        return (other, sheet)
+    }
+
+    private func titledWindow(width: CGFloat, height: CGFloat) -> NSWindow {
+        let window = NSWindow(
+            contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
     }
 
     /// A meeting on show holds nothing typed: the newer link takes over.
