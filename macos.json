@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29959743,
+    "build": 29961129,
     "version": "0.1.0",
-    "length": 56974035,
-    "edSignature": "W3mg+nAAN34dRcPlkuqxP1jgUDoCyz50EnvddzEoJ+HH4hkbkvo0ZadPdBUzwTciJa3usQAIKlg3AVMxxpOUBA==",
+    "length": 56976090,
+    "edSignature": "ZR00Mr8X4dChtVExY+CYgK8a3KellDMfdez++MeCuc8f2S4ckPCYlAuddVct9d9j5WZUYH6jYUTKPm/LLBHSDg==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29959743-2bf1d2d/waddle-macos.dmg",
-    "notes": "feat(server): one room for a recurring meeting and cancel on the last date (#3727)",
-    "publishedAt": "2026-12-18T09:14:16.574Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29961129-d010fed/waddle-macos.dmg",
+    "notes": "fix(chat): rejoin a 1:1 call after a reload with a fresh token (#3738)",
+    "publishedAt": "2026-12-19T08:21:37.979Z"
   }
 }
