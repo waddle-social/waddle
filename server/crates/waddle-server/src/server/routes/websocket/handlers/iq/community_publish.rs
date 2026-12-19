@@ -416,6 +416,10 @@ fn meeting_refusal(iq: &xmpp_parsers::iq::Iq, refusal: PublishRefusal) -> Vec<St
         PublishRefusal::ForeignRoom => {
             vec![iq_to_xml(build_pubsub_error(iq, PubSubError::NotAcceptable))]
         }
+        PublishRefusal::VisitorsDisabled => vec![iq_to_xml(build_pubsub_error(
+            iq,
+            PubSubError::VisitorsDisabled,
+        ))],
         PublishRefusal::TooManyRooms => vec![build_xmpp_error_response(
             iq,
             waddle_xmpp::XmppError::Stanza {

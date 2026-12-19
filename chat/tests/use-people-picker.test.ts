@@ -28,6 +28,32 @@ describe("usePeoplePicker", () => {
     expect(own.candidates.value).toEqual([{ jid: "bob@example.com", label: "Bob" }]);
   });
 
+  test("typed text is never an address, unless the picker is told which addresses to take", () => {
+    const typed = picker();
+    typed.search("gus@second.example");
+    expect(typed.candidates.value).toEqual([]);
+  });
+
+  test("an address the picker takes is offered as typed, and Enter picks it without waiting for the directory", () => {
+    const own = usePeoplePicker({
+      searchRecipients: async () => [],
+      contacts: () => contacts,
+      exclude: () => ["ada@second.example"],
+      only: (jid) => jid.endsWith("@example.com"),
+      typedAddress: (text) => (text.endsWith("@second.example") ? text : null),
+      active: () => true,
+    });
+    own.search("gus");
+    expect(own.candidates.value).toEqual([]);
+    own.search("gus@second.example");
+    expect(own.candidates.value).toEqual([{ jid: "gus@second.example", label: "gus@second.example" }]);
+    own.onSearchEnter(new Event("keydown") as KeyboardEvent);
+    expect(own.picked.value).toEqual([{ jid: "gus@second.example", label: "gus@second.example" }]);
+    expect(own.query.value).toBe("");
+    own.search("ada@second.example");
+    expect(own.candidates.value).toEqual([]);
+  });
+
   test("a person picked under one spelling of their address is picked under any", () => {
     const picked = ref([{ jid: "bob@example.com", label: "bob" }]);
     const own = usePeoplePicker({

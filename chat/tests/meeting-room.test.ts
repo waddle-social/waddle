@@ -3,6 +3,7 @@ import type { CalendarMaster } from "../src/lib/xmpp/event-expansion";
 import type { CommunityEvent } from "../src/lib/xmpp/event-types";
 import {
   ARCHIVED_ROOM_REASON,
+  accountElsewhere,
   archivedOr,
   eventInputForSave,
   eventPublishProblem,
@@ -50,6 +51,7 @@ describe("meetingCondition", () => {
   test("reads the condition of a rejected request", () => {
     expect(meetingCondition(iqRejection("not-allowed", [NS, "archived"]))).toBe("archived");
     expect(meetingCondition(iqRejection("not-acceptable", [NS, "last-occurrence"]))).toBe("last-occurrence");
+    expect(meetingCondition(iqRejection("not-acceptable", [NS, "visitors-disabled"]))).toBe("visitors-disabled");
   });
 
   test("reads the condition of a rejected message", () => {
@@ -91,6 +93,13 @@ describe("eventPublishProblem", () => {
     const problem = eventPublishProblem(iqRejection("not-acceptable", [NS, "last-occurrence"]));
     expect(problem).toContain("last date");
     expect(problem).not.toContain("room");
+  });
+
+  test("people from another server where the community takes no visitors", () => {
+    const problem = eventPublishProblem(iqRejection("not-acceptable", [NS, "visitors-disabled"]));
+    expect(problem).toBe(
+      "This community doesn't let people from other servers into its meeting rooms. Take the ones you added off the list, then save again.",
+    );
   });
 
   test("someone who may not change the event", () => {
@@ -237,6 +246,16 @@ describe("invitations", () => {
     expect(invitedPeople(undefined)).toEqual([]);
   });
 
+  test("someone on another server is shown by their full address", () => {
+    expect(invitedPeople([
+      { uri: "xmpp:bob@example.com", partstat: "ACCEPTED" },
+      { uri: "xmpp:bob@second.example", partstat: "NEEDS-ACTION" },
+    ], "ada@example.com/web")).toEqual([
+      { jid: "bob@example.com", label: "bob" },
+      { jid: "bob@second.example", label: "bob@second.example" },
+    ]);
+  });
+
   test("someone new has not answered; someone invited before keeps their entry", () => {
     const stored = [{ uri: "xmpp:bob@example.com", partstat: "ACCEPTED" as const, role: "CHAIR" }];
     expect(invitedAttendees(
@@ -264,6 +283,27 @@ describe("onAccountServer", () => {
   test("nobody, without an account to compare with", () => {
     expect(onAccountServer("bob@example.com", null)).toBe(false);
     expect(onAccountServer("bob@example.com", "")).toBe(false);
+  });
+});
+
+describe("accountElsewhere", () => {
+  test("a full address on another server is taken as typed", () => {
+    expect(accountElsewhere("gus@second.example", "ada@example.com/web")).toBe("gus@second.example");
+    expect(accountElsewhere(" Gus@Second.Example ", "ada@example.com")).toBe("gus@second.example");
+  });
+
+  test("someone on the inviter's own server is looked up, not typed", () => {
+    expect(accountElsewhere("bob@Example.com", "ada@example.com")).toBeNull();
+  });
+
+  test("a name, half an address or anything else that is no account address is not", () => {
+    for (const text of ["", "gus", "gus@", "@second.example", "gus@second", "gus@second.", "gus@a@b.example", "gus s@second.example", "gus@second.example/phone", "gus@sec_ond.example", "xmpp:gus@second.example"]) {
+      expect(accountElsewhere(text, "ada@example.com")).toBeNull();
+    }
+  });
+
+  test("nobody, without an account to compare with", () => {
+    expect(accountElsewhere("gus@second.example", null)).toBeNull();
   });
 });
 

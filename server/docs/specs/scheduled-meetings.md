@@ -66,11 +66,15 @@ either. It does not count towards the tenant's `maxRooms`.
 - The event's **attendees** that are accounts of the tenant become members.
   Membership is additive: a publish grants the attendees the event did not
   list before it, and never removes anyone, so a member the owner removed is
-  not put back by the next edit. Attendees on other domains get nothing
-  (co-hosted attendees: #3349; guests: #1574).
+  not put back by the next edit.
+- **Attendees of a co-hosted tenant**, one the same server process runs,
+  become members by the same rule. See
+  [Attendees of another tenant](#attendees-of-another-tenant).
+- Attendees on any other domain get nothing (guests: #1574).
 - The **community's owners** are admitted as owners when they join, without a
   permission tuple. This outranks any affiliation the room records for them.
-- Owners and members get an XEP-0402 bookmark for the room.
+- Owners and members that are accounts of the tenant get an XEP-0402 bookmark
+  for the room.
 
 Provisioning writes the channel row, the permission tuples and the bookmarks.
 The room itself is opened like any dormant managed channel, by the first
@@ -120,6 +124,62 @@ The room's planning workspace (`urn:waddle:event-planning:0`) is stored under
 the room's own identity rather than the room actor's incarnation, so it
 survives the room going dormant and a restart.
 
+## Attendees of another tenant
+
+An attendee whose address is at the account domain of another tenant of the
+same server process is a member of the room like any other, never an owner or
+a moderator. The room stays members-only and hidden: being invited is what
+opens it. An account of that tenant that was not invited is refused, and reads
+`<item-not-found/>` from the room's disco#info, as a local non-member does.
+
+The address's domain decides, against the tenants the server runs now. The
+other tenant's accounts are never looked up (ADR-0021), so an address without
+an account gets a membership nobody can use, and nobody is told that the
+account does not exist.
+
+**The switch.** The event's own tenant decides with
+`calls.visitorsEnabled`. While it is off, a publish that adds such an attendee
+to an event that has or asks for a dedicated room is refused and nothing is
+stored:
+
+```xml
+<iq type='error' …>
+  <error type='modify'>
+    <not-acceptable xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+    <visitors-disabled xmlns='urn:waddle:meeting:0'/>
+  </error>
+</iq>
+```
+
+- Added means not listed by the stored event while that event already had the
+  marker. Any edit that adds no such attendee succeeds.
+- Turning the switch off removes nobody who was invited before. They stay
+  members until an owner removes them or the event is cancelled.
+- An attendee already listed who is not a member when the switch is off (the
+  provisioning had not finished, or their tenant was not co-hosted when they
+  were listed) is not admitted, and the event counts as provisioned. Turning
+  the switch on later does not admit them either: take them off the event and
+  add them again.
+- Settings that cannot be read count as off.
+
+**How they learn of the room.** They cannot read the calendar, which serves
+its own tenant's accounts, and their bookmarks are in their own tenant's PEP
+service, which this one neither writes to nor reads. A bookmark they make
+themself is theirs, and outlives the room. When they are made a member, the
+room sends them the mediated invitation of XEP-0045 §7.8.2, from the room's
+bare JID and on behalf of the organiser, without a reason or the event's
+title. It is account traffic of the receiving tenant: a blocked room or
+organiser, and a nonexistent account, get it dropped silently; an account
+that is offline finds it at its next session.
+
+The invitation travels on the in-process route between tenants, which runs
+only with the server's S2S support (`WADDLE_S2S_ENABLED`). Without it they are
+a member and can join, but somebody has to give them the room's address. It is
+sent once and is best effort, as a bookmark is: one that could not be sent is
+not sent again.
+
+**What they cannot do yet.** Join the room's call (#3349).
+
 ## Lifecycle
 
 | Row column                | Meaning                                              |
@@ -137,7 +197,7 @@ is neither cancelled nor archived.
 **Cancel rule.** When the event is retracted:
 
 - a room that was never used is removed: its row, the room, its permission
-  tuples and bookmarks, its planning workspace;
+  tuples and its own accounts' bookmarks, its planning workspace;
 - a used room is kept and marked cancelled, and is due to be archived 30 days
   after the event's last occurrence that had ended by then, or 30 days after
   the cancellation when none had.
@@ -206,7 +266,15 @@ archives a room.
   racing) keeps the marker and has no room until one is free; the sweep
   retries.
 - Dedicated rooms are outside the tenant's `maxRooms`.
-- A room bookmark whose publish failed is not published again.
+- A room bookmark whose publish failed is not published again, and neither is
+  an invitation that could not be sent. At most 32 invitations from one room
+  to one other tenant wait to be sent at once; more than that in one publish
+  may be dropped.
+- An attendee who was listed before their tenant became co-hosted, or before
+  the server admitted co-hosted attendees, is not admitted to a room that is
+  already provisioned: take them off the event and add them again.
+- The web client does not show a mediated invitation yet, so a person who uses
+  it needs the room's address from the organiser.
 
 ## Audit
 
@@ -296,8 +364,9 @@ It is about cancelling dates and nothing else:
 
 ## Not in this slice
 
-Guest invitations and their per-occurrence windows (#1574), members from
-co-hosted tenants (#3349).
+Guest invitations and their per-occurrence windows (#1574), and joining the
+room's call from a co-hosted tenant (#3349).
 
 Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`,
+`crates/waddle-server/tests/it/proto_calendar_cohosted_meeting_ws.rs`,
 `crates/waddle-server/tests/it/proto_calendar_recurring_meeting_ws.rs`.

@@ -1105,7 +1105,16 @@ JID needs a presence subscription, a bare-JID request is answered only for
 the reviewed profile reads, blocks are honoured in both directions, and the
 account side's quotas and bounds apply per sending domain.
 
-Not carried over the loopback: a room's or Space's traffic (reached
+A room has one message for an account of another tenant: the mediated
+invitation of XEP-0045 §7.8.2, which a meeting room sends an attendee it has
+just made a member (`docs/specs/scheduled-meetings.md`). It leaves from the
+room's bare JID and is account traffic for the invitee, so the checks above
+decide it; an invitee who blocks the inviter it names, rather than the room,
+does not get it either. The router takes it only from a served MUC service
+and only between tenants of the process: no room invites an account of
+another server.
+
+Not carried over the loopback: a room's other traffic and a Space's (reached
 in-process, `co_hosted`), seats, Spaces events and deletions. With S2S
 disabled there is no router, and one tenant's accounts cannot reach
 another's.

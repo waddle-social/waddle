@@ -102,6 +102,13 @@ impl ServedTenants {
             .any(|tenant| *tenant.local() == *domain)
     }
 
+    /// Whether `domain` is the MUC service domain of some active tenant.
+    pub fn is_muc_domain(&self, domain: &DomainRef) -> bool {
+        self.tenants()
+            .iter()
+            .any(|tenant| tenant.service(domain) == Some(ServedService::Muc))
+    }
+
     /// The domains of the service `service` at the tenant that serves
     /// `domain`, as its account domain or one of its services. None for a
     /// domain no tenant serves: another tenant's services are not listed

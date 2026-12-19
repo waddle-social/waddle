@@ -932,7 +932,7 @@ function startEdit(event: CommunityEvent) {
   location.value = master.location ?? "";
   editingMaster.value = master;
   wantsMeetingRoom.value = !!master.dedicatedRoom;
-  invited.value = invitedPeople(master.invited);
+  invited.value = invitedPeople(master.invited, props.selfJid);
   if (master.dtstart?.kind === "date") {
     allDay.value = true;
     allDayStart.value = master.dtstart.date;

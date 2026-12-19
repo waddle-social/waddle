@@ -17,6 +17,12 @@ interface PeoplePickerOptions {
   exclude: () => readonly (string | null | undefined)[];
   /** When given, only the accounts it lets through are offered. */
   only?: (jid: string) => boolean;
+  /**
+   * The account address `text` is, when it is one the picker takes as typed:
+   * someone neither the contacts nor the directory would find. `only` does
+   * not apply to it. Without this, typed text is never an address.
+   */
+  typedAddress?: (text: string) => string | null;
   /** Whether the picker is on screen. Leaving it forgets the search and the picks. */
   active: () => boolean;
   /** The picks. The picker makes its own list unless given one to write to. */
@@ -25,8 +31,8 @@ interface PeoplePickerOptions {
 
 /**
  * Picking people: your contacts before you type, the account directory
- * (XEP-0055) once you do. People only come from those two; typed text is
- * never turned into an address.
+ * (XEP-0055) once you do. People only come from those two, unless the caller
+ * says which typed addresses it takes.
  */
 export function usePeoplePicker(options: PeoplePickerOptions) {
   const query = ref("");
@@ -63,19 +69,26 @@ export function usePeoplePicker(options: PeoplePickerOptions) {
     });
   }, { flush: "sync" });
 
-  /** Contacts before you type, directory results once you do. */
+  const skipped = computed(() => new Set(options.exclude().map((jid) => barePeerJid(jid ?? "").toLowerCase())));
+
+  const typed = computed<Person | null>(() => {
+    const jid = options.typedAddress?.(query.value.trim()) ?? null;
+    return jid && !skipped.value.has(jid.toLowerCase()) ? { jid, label: jid } : null;
+  });
+
+  /** Contacts before you type; once you do, the address you typed, then directory results. */
   const candidates = computed<Person[]>(() => {
-    const skip = new Set(options.exclude().map((jid) => barePeerJid(jid ?? "").toLowerCase()));
     const people = query.value.trim()
       ? results.value.map((user) => ({ jid: user.jid, label: user.display_name || user.username }))
       : (options.contacts() ?? []).map((contact) => ({
           jid: contact.jid,
           label: contact.name?.trim() || contact.username?.trim() || jidLocalpart(contact.jid) || contact.jid,
         }));
-    return people.filter((person) => {
+    const offered = people.filter((person) => {
       const bare = barePeerJid(person.jid).toLowerCase();
-      return !skip.has(bare) && !isBotJid(bare) && (options.only?.(bare) ?? true);
+      return !skipped.value.has(bare) && !isBotJid(bare) && (options.only?.(bare) ?? true);
     });
+    return typed.value ? [typed.value, ...offered] : offered;
   });
 
   // One account however its address is written: a contact's or a search
@@ -102,8 +115,8 @@ export function usePeoplePicker(options: PeoplePickerOptions) {
   function onSearchEnter(event: KeyboardEvent) {
     if (!query.value.trim()) return;
     event.preventDefault();
-    const first = candidates.value[0];
-    if (!first || isSearching.value) return;
+    const first = typed.value ?? (isSearching.value ? undefined : candidates.value[0]);
+    if (!first) return;
     if (!isPicked(first.jid)) toggle(first);
     query.value = "";
   }

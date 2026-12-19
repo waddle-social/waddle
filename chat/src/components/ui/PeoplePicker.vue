@@ -95,7 +95,7 @@ const chipRemove = css({
       Searching…
     </template>
     <span v-else-if="picker.searchError.value">{{ picker.searchError.value }}</span>
-    <span v-else-if="picker.query.value.trim() && !picker.results.value.length">No accounts found in the directory.</span>
+    <span v-else-if="picker.query.value.trim() && !picker.results.value.length && !picker.candidates.value.length">No accounts found in the directory.</span>
     <span v-else-if="picker.query.value.trim() && !picker.candidates.value.length">{{ noneOffered ?? "Nobody you can add here matched." }}</span>
     <span v-else-if="!picker.picked.value.length && hint">{{ hint }}</span>
   </div>

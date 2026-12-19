@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use jid::BareJid;
-use tracing::warn;
+use tracing::{info, warn};
 use waddle_xmpp::muc::room_actor::MarkArchived;
 use waddle_xmpp::pubsub::{PubSubItem, PubSubStorage, StoredItem};
 use waddle_xmpp::Affiliation;
@@ -21,6 +21,8 @@ use super::lifecycle::{archive_due_ms, cancelled_archive_due_ms};
 use super::store::{MeetingRoom, MeetingRoomStore, MeetingStoreError, NewMeetingRoom, Settled};
 use crate::audit_trail::{AuditTrailStore, MeetingActor, MeetingAuditEvent, MeetingAuditRecord};
 use crate::permissions::{DeleteTuple, ListSubjects, Object, ObjectType, Relation, Tuple};
+use crate::server::routes::websocket::handlers::message::muc_invite::room_invitation;
+use crate::server::routes::websocket::handlers::presence::offer_message;
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::tenant_routing::ResolvedTenant;
@@ -45,6 +47,10 @@ pub(crate) enum PublishRefusal {
     /// The organiser already has [`ROOMS_PER_ORGANISER`] dedicated rooms that
     /// are neither cancelled nor archived.
     TooManyRooms,
+    /// The event would gain an attendee at another tenant of this server
+    /// process, and the tenant does not let visitors in
+    /// (`calls.visitorsEnabled`).
+    VisitorsDisabled,
     /// The meeting records could not be read.
     Unavailable,
 }
@@ -64,11 +70,7 @@ impl Invited {
     /// The attendees `event` lists that `previous`, the item it replaces,
     /// did not.
     pub(crate) fn since(previous: Option<&StoredItem>) -> Self {
-        let listed = previous.and_then(|stored| {
-            let item = stored.to_pubsub_item();
-            parse_vcalendar_item(&stored.id, item.payload.as_ref()?)
-        });
-        match listed {
+        match previous.and_then(event_of) {
             Some(item) => Self::Since(attendees(&item)),
             None => Self::Everyone,
         }
@@ -152,6 +154,9 @@ impl<'a> MeetingRooms<'a> {
     /// keeps the marker and loses any room the client named: the room is the
     /// server's to name. Any other event may name only a room at the
     /// tenant's own MUC service.
+    ///
+    /// An event that has or asks for a dedicated room may not gain an
+    /// attendee of a co-hosted tenant while this one lets no visitors in.
     pub(crate) async fn prepare(
         &self,
         item: &mut PubSubItem,
@@ -171,17 +176,15 @@ impl<'a> MeetingRooms<'a> {
             warn!(event = item_id, %error, "Failed to read the event's meeting room");
             PublishRefusal::Unavailable
         })?;
+        let before = previous.and_then(event_of);
         if let Some(room) = live {
             let publisher = previous.and_then(|stored| stored.publisher.as_ref());
             if publisher.is_some() && publisher == room.organizer.as_ref() {
+                self.check_new_visitors(&event, before.as_ref())?;
                 // An event whose provisioning never finished is not stamped
                 // yet, and stays so until the room step finishes it.
-                let finished = previous
-                    .and_then(|stored| {
-                        let item = stored.to_pubsub_item();
-                        parse_vcalendar_item(&stored.id, item.payload.as_ref()?)
-                    })
-                    .is_some_and(|event| event.master.workspace_room.as_ref() == Some(&room.jid));
+                let finished =
+                    before.is_some_and(|it| it.master.workspace_room.as_ref() == Some(&room.jid));
                 item.payload = Some(stamp_dedicated_room(payload, finished.then_some(&room.jid)));
                 return Ok(());
             }
@@ -193,6 +196,7 @@ impl<'a> MeetingRooms<'a> {
             }
         }
         if event.master.dedicated_room {
+            self.check_new_visitors(&event, before.as_ref())?;
             if let Some(organiser) = organiser {
                 let rooms = self.store.open_count_of(organiser).await.map_err(|error| {
                     warn!(event = item_id, %error, "Failed to count the organiser's meeting rooms");
@@ -214,6 +218,41 @@ impl<'a> MeetingRooms<'a> {
         }
         item.payload = Some(without_occurrence_rooms(payload));
         Ok(())
+    }
+
+    /// Refuse `event`, which has or asks for a dedicated room, if it lists
+    /// an attendee of a co-hosted tenant that the event it replaces did not
+    /// already invite to such a room, while visitors are not let in.
+    fn check_new_visitors(
+        &self,
+        event: &CalendarItem,
+        before: Option<&CalendarItem>,
+    ) -> Result<(), PublishRefusal> {
+        if self.lets_visitors_in() {
+            return Ok(());
+        }
+        let invited = before
+            .filter(|before| before.master.dedicated_room)
+            .map(attendees)
+            .unwrap_or_default();
+        if attendees(event)
+            .difference(&invited)
+            .any(|account| self.is_co_hosted(account))
+        {
+            return Err(PublishRefusal::VisitorsDisabled);
+        }
+        Ok(())
+    }
+
+    /// Whether the tenant lets accounts of co-hosted tenants in now. No when
+    /// its settings cannot be read.
+    fn lets_visitors_in(&self) -> bool {
+        self.state
+            .deps
+            .app_state
+            .tenant_resolver
+            .call_settings(&self.tenant.tenant_id)
+            .is_some_and(|settings| settings.visitors_enabled)
     }
 
     /// A calendar event was stored: record it, and bring its dedicated room
@@ -257,10 +296,7 @@ impl<'a> MeetingRooms<'a> {
             now,
         )
         .await;
-        let event = cancelled.and_then(|stored| {
-            let item = stored.to_pubsub_item();
-            parse_vcalendar_item(&stored.id, item.payload.as_ref()?)
-        });
+        let event = cancelled.and_then(event_of);
         match self.store.live_for_event(event_id).await {
             Ok(Some(room)) => {
                 // An unsettled room is left to the sweep.
@@ -557,20 +593,30 @@ impl<'a> MeetingRooms<'a> {
         })
     }
 
-    /// Make each of `accounts` that is a local account of the tenant a
-    /// member of the room, unless it holds a standing there already. `false`
-    /// when an account could not be looked up or granted.
+    /// Make each of `accounts` that is a local account of the tenant, or is
+    /// at a co-hosted one while visitors are let in, a member of the room,
+    /// unless it holds a standing there already. `false` when an account
+    /// could not be looked up or granted.
+    ///
+    /// A co-hosted attendee left out by the switch leaves nothing to finish:
+    /// the event would otherwise never be stamped with its room.
     async fn invite(&self, room: &MeetingRoom, accounts: BTreeSet<BareJid>, name: &str) -> bool {
         let mut complete = true;
-        let mut local = Vec::new();
+        let mut invited = Vec::new();
         for account in accounts {
+            if self.is_co_hosted(&account) {
+                if self.lets_visitors_in() {
+                    invited.push(account);
+                }
+                continue;
+            }
             match self.is_local_account(&account).await {
-                Ok(true) => local.push(account),
+                Ok(true) => invited.push(account),
                 Ok(false) => {}
                 Err(()) => complete = false,
             }
         }
-        self.admit(room, local, Affiliation::Member, name).await && complete
+        self.admit(room, invited, Affiliation::Member, name).await && complete
     }
 
     /// Give each of `accounts` that holds no standing in the room (no
@@ -613,6 +659,9 @@ impl<'a> MeetingRooms<'a> {
     /// creation does for its members. `false` when either failed. A retry
     /// finds the tuple of a grant whose bookmark failed and leaves it at
     /// that: such a bookmark is not published again.
+    ///
+    /// An account of a co-hosted tenant gets an invitation from the room in
+    /// place of a bookmark.
     async fn grant(
         &self,
         room: &MeetingRoom,
@@ -620,7 +669,7 @@ impl<'a> MeetingRooms<'a> {
         affiliation: Affiliation,
         name: &str,
     ) -> bool {
-        crate::admin::channels::grant_room_membership(
+        let granted = crate::admin::channels::grant_room_membership(
             &self.state.deps.app_state,
             &room.jid,
             account,
@@ -631,11 +680,47 @@ impl<'a> MeetingRooms<'a> {
         .inspect_err(|error| {
             warn!(room = %room.jid, %account, %error, "Failed to grant a meeting room membership");
         })
-        .is_ok()
+        .is_ok();
+        if granted && self.is_co_hosted(account) {
+            self.send_invitation(room, account).await;
+        }
+        granted
     }
 
-    /// Whether `account` is an account of this tenant. An account of another
-    /// tenant or another server is not given membership (#3349).
+    /// Tell `account`, at a co-hosted tenant, about the room it is now a
+    /// member of, with the room's own mediated invitation (XEP-0045 §7.8.2)
+    /// for the organiser: it can read neither the calendar nor a bookmark of
+    /// this tenant. Best effort, and once: a server without the route
+    /// between its tenants sends none.
+    async fn send_invitation(&self, room: &MeetingRoom, account: &BareJid) {
+        let Some(organiser) = room.organizer.as_ref() else {
+            return;
+        };
+        let invitation = room_invitation(
+            &room.jid,
+            organiser,
+            account,
+            None,
+            &self.state.deps.occupant_id_secret,
+        );
+        if !offer_message(self.state, invitation).await {
+            info!(room = %room.jid, "A meeting room's invitation to a co-hosted account was not sent");
+        }
+    }
+
+    /// Whether `account` is an account address of another tenant of this
+    /// server process. Its domain decides: the other tenant's accounts are
+    /// not this tenant's to read (ADR-0021), so nothing here tells whether
+    /// the account exists.
+    fn is_co_hosted(&self, account: &BareJid) -> bool {
+        let resolver = &self.state.deps.app_state.tenant_resolver;
+        account.node().is_some()
+            && resolver
+                .tenant_for_account_domain(account.domain().as_str())
+                .is_some_and(|home| resolver.co_hosted(&self.tenant.tenant_id, &home.tenant_id))
+    }
+
+    /// Whether `account` is an account of this tenant.
     async fn is_local_account(&self, account: &BareJid) -> Result<bool, ()> {
         let Some(localpart) = account.node() else {
             return Ok(false);
@@ -732,6 +817,12 @@ fn actor_of(sender: Option<&BareJid>) -> MeetingActor {
     sender.map_or(MeetingActor::LifecycleService, |account| {
         MeetingActor::Account(account.clone())
     })
+}
+
+/// The calendar event `stored` holds, if it can be read as one.
+fn event_of(stored: &StoredItem) -> Option<CalendarItem> {
+    let item = stored.to_pubsub_item();
+    parse_vcalendar_item(&stored.id, item.payload.as_ref()?)
 }
 
 /// The accounts the event's master lists as attendees by `xmpp:` URI.
