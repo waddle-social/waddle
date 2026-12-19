@@ -56,7 +56,7 @@ public final class MeetingVisit {
             now = clock()
             readCalendarIfNeeded()
             if state.isOpen, let room = event?.workspaceRoom { session.lookUpMeetingCalls(in: room) }
-            let pause = event == nil && !hasAnswer
+            let pause = event == nil && needsCalendar
                 ? 0.25
                 : min(Self.longestPause, state.nextChange(in: timeZone)?.timeIntervalSince(now) ?? Self.longestPause)
             try? await Task.sleep(for: .seconds(max(pause, 0.02)))
@@ -125,10 +125,12 @@ public final class MeetingVisit {
         session.events.loadedAt.map { $0 >= askedAt } ?? false
     }
 
+    private var needsCalendar: Bool { !hasAnswer || session.events.failed }
+
     /// Once per connection, so a failure is tried again after a reconnect
     /// and not over and over.
     private func readCalendarIfNeeded() {
-        guard !hasAnswer || session.events.failed, event == nil || session.events.needsRefresh(at: now), session.connection == .online,
+        guard needsCalendar, event == nil || session.events.needsRefresh(at: now), session.connection == .online,
               askedOnConnection != session.connectionEpoch else { return }
         askedOnConnection = session.connectionEpoch
         // Not awaited: the time goes on, and the wait has an end.

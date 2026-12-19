@@ -93,6 +93,9 @@ struct MeetingVisitTests {
         let following = Task { await visit.follow() }
         defer { following.cancel() }
         await eventually { visit.state == .unavailable }
+        // Long enough for it to have settled on the failure.
+        try? await Task.sleep(for: .milliseconds(600))
+        #expect(port.calendar.fetchRequests == 1)
         port.calendar.list = .success([meeting(at: now)])
         session.connectionEpoch += 1
         await eventually { visit.state != .unavailable }
