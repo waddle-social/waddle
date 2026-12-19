@@ -16,6 +16,7 @@
 use async_trait::async_trait;
 use jid::{BareJid, FullJid, Jid};
 use tokio_util::sync::CancellationToken;
+use waddle_xmpp::muc::presence::NS_MUC_USER;
 use waddle_xmpp::xep::xep_waddle_pin::NS_WADDLE_PIN_V0;
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
@@ -156,6 +157,16 @@ pub fn is_account_presence(presence: &Presence) -> bool {
             | PresenceType::Unsubscribed
             | PresenceType::Probe
     )
+}
+
+/// Whether `message` is the mediated invitation a room sends the invitee
+/// (XEP-0045 §7.8.2).
+pub fn is_room_invitation(message: &Message) -> bool {
+    message.type_ == MessageType::Normal
+        && message
+            .payloads
+            .iter()
+            .any(|payload| payload.is("x", NS_MUC_USER) && payload.has_child("invite", NS_MUC_USER))
 }
 
 /// Whether `message` carries the DM pin marker, which only this server

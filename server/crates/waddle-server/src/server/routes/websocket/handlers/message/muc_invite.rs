@@ -969,13 +969,27 @@ pub(crate) fn mediated_invite_message(
     inbound_invite: &minidom::Element,
     occupant_id_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
 ) -> Message {
-    let mut message = Message::new(Some(invitee.clone().into()));
+    let reason = inbound_invite.get_child("reason", waddle_xmpp::muc::presence::NS_MUC_USER);
+    let mut message = room_invitation(room, inviter, invitee, reason, occupant_id_secret);
     message.id = incoming.id.clone();
+    message
+}
+
+/// The invitation `room` sends `invitee` on behalf of `inviter` (§7.8.2),
+/// from the room's bare JID.
+pub(crate) fn room_invitation(
+    room: &jid::BareJid,
+    inviter: &jid::BareJid,
+    invitee: &jid::BareJid,
+    reason: Option<&minidom::Element>,
+    occupant_id_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+) -> Message {
+    let mut message = Message::new(Some(invitee.clone().into()));
     message.from = Some(room.clone().into());
     message.type_ = MessageType::Normal;
     message
         .payloads
-        .push(build_mediated_invite_payload(inviter, inbound_invite));
+        .push(build_mediated_invite_payload(inviter, reason));
     // XEP-0421 §Business Rules: "The <occupant-id> element MUST be attached
     // to every message ... sent by a MUC." The invitation is sent by the room
     // itself, so it carries the room's own id, as room system messages do.
@@ -988,16 +1002,14 @@ pub(crate) fn mediated_invite_message(
 
 fn build_mediated_invite_payload(
     inviter: &jid::BareJid,
-    inbound_invite: &minidom::Element,
+    reason: Option<&minidom::Element>,
 ) -> minidom::Element {
     let mut invite = minidom::Element::builder("invite", waddle_xmpp::muc::presence::NS_MUC_USER)
         .attr(
             minidom::rxml::xml_ncname!("from").to_owned(),
             inviter.to_string(),
         );
-    if let Some(reason) =
-        inbound_invite.get_child("reason", waddle_xmpp::muc::presence::NS_MUC_USER)
-    {
+    if let Some(reason) = reason {
         invite = invite.append(reason.clone());
     }
     minidom::Element::builder("x", waddle_xmpp::muc::presence::NS_MUC_USER)

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use jid::BareJid;
-use tracing::warn;
+use tracing::{info, warn};
 use waddle_xmpp::muc::room_actor::MarkArchived;
 use waddle_xmpp::pubsub::{PubSubItem, PubSubStorage, StoredItem};
 use waddle_xmpp::Affiliation;
@@ -21,6 +21,8 @@ use super::lifecycle::{archive_due_ms, cancelled_archive_due_ms};
 use super::store::{MeetingRoom, MeetingRoomStore, MeetingStoreError, NewMeetingRoom, Settled};
 use crate::audit_trail::{AuditTrailStore, MeetingActor, MeetingAuditEvent, MeetingAuditRecord};
 use crate::permissions::{DeleteTuple, ListSubjects, Object, ObjectType, Relation, Tuple};
+use crate::server::routes::websocket::handlers::message::muc_invite::room_invitation;
+use crate::server::routes::websocket::handlers::presence::offer_message;
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::WebSocketState;
 use crate::server::tenant_routing::ResolvedTenant;
@@ -657,6 +659,9 @@ impl<'a> MeetingRooms<'a> {
     /// creation does for its members. `false` when either failed. A retry
     /// finds the tuple of a grant whose bookmark failed and leaves it at
     /// that: such a bookmark is not published again.
+    ///
+    /// An account of a co-hosted tenant gets an invitation from the room in
+    /// place of a bookmark.
     async fn grant(
         &self,
         room: &MeetingRoom,
@@ -664,7 +669,7 @@ impl<'a> MeetingRooms<'a> {
         affiliation: Affiliation,
         name: &str,
     ) -> bool {
-        crate::admin::channels::grant_room_membership(
+        let granted = crate::admin::channels::grant_room_membership(
             &self.state.deps.app_state,
             &room.jid,
             account,
@@ -675,7 +680,32 @@ impl<'a> MeetingRooms<'a> {
         .inspect_err(|error| {
             warn!(room = %room.jid, %account, %error, "Failed to grant a meeting room membership");
         })
-        .is_ok()
+        .is_ok();
+        if granted && self.is_co_hosted(account) {
+            self.send_invitation(room, account).await;
+        }
+        granted
+    }
+
+    /// Tell `account`, at a co-hosted tenant, about the room it is now a
+    /// member of, with the room's own mediated invitation (XEP-0045 §7.8.2)
+    /// for the organiser: it can read neither the calendar nor a bookmark of
+    /// this tenant. Best effort, and once: a server without the route
+    /// between its tenants sends none.
+    async fn send_invitation(&self, room: &MeetingRoom, account: &BareJid) {
+        let Some(organiser) = room.organizer.as_ref() else {
+            return;
+        };
+        let invitation = room_invitation(
+            &room.jid,
+            organiser,
+            account,
+            None,
+            &self.state.deps.occupant_id_secret,
+        );
+        if !offer_message(self.state, invitation).await {
+            info!(room = %room.jid, "A meeting room's invitation to a co-hosted account was not sent");
+        }
     }
 
     /// Whether `account` is an account address of another tenant of this

@@ -17,13 +17,15 @@ use super::proto_calendar_meeting_ws::{
 use tokio::sync::Mutex;
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::stanza::{
-    is_result, own_get, own_set, pubsub_items, pubsub_publish, result_payload, set, NS_PUBSUB,
+    get, is_error, is_result, own_get, own_set, pubsub_items, pubsub_publish, result_payload, set,
+    NS_PUBSUB,
 };
 use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
 use waddle_xmpp_core::meeting::NS_MEETING;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::minidom::Element;
+use xmpp_parsers::ns;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
 
 const NS_BOOKMARKS: &str = "urn:xmpp:bookmarks:1";
@@ -132,11 +134,22 @@ async fn an_attendee_of_a_co_hosted_tenant_is_a_member_of_the_room() {
     let archive = archive_of(&mut gus, &room).await;
     assert!(archive.contains("hello from next door"), "{archive}");
 
-    // Nobody else of either tenant gets in.
+    // Nobody else of either tenant gets in, or learns that the room exists.
+    let info = disco_info(&mut gus, &room).await;
+    assert!(is_result(&info), "{info:?}");
+    for outsider in [&mut gil, &mut carol] {
+        let info = disco_info(outsider, &room).await;
+        assert!(is_error(&info, DefinedCondition::ItemNotFound), "{info:?}");
+    }
     let uninvited = enter(&mut gil, &room, GIL).await;
     assert!(refused(&uninvited), "{uninvited:?}");
     let uninvited = enter(&mut carol, &room, "carol").await;
     assert!(refused(&uninvited), "{uninvited:?}");
+}
+
+async fn disco_info(client: &mut WsXmppClient, room: &str) -> Iq {
+    let query = Element::builder("query", ns::DISCO_INFO).build();
+    round_trip(client, get(&request_id("info"), room, query)).await
 }
 
 /// The rooms `client`'s account has bookmarked (XEP-0402).

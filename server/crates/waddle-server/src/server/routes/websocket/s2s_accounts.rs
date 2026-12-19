@@ -312,14 +312,22 @@ pub(crate) async fn answer_profile_read(
     answer_profile(state, principal, account, iq, request).await
 }
 
-/// Whether `principal`'s domain is admitted now under the tenant `account`
-/// is at.
+/// Whether `principal` is admitted now under the tenant `account` is at: by
+/// its domain, or as a room of another tenant of this process.
 pub(crate) fn admits_at(
     state: &WebSocketState,
     account: &BareJid,
     principal: &RemotePrincipal,
 ) -> bool {
     let evidence = PrincipalEvidence::of(principal);
+    // The loopback carries nothing from a co-hosted tenant's room to an
+    // account but the room's own invitation, and a tenant of this process
+    // needs no snapshot admission.
+    if matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
+        && is_co_hosted_room(state, account, principal.account().as_bare_jid())
+    {
+        return true;
+    }
     let Some(witness) = super::handlers::presence::principal_witness(
         state,
         account,
@@ -335,6 +343,19 @@ pub(crate) fn admits_at(
             matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
         }
         PrincipalWitness::Remote(remote) => remote.admission().is_ok(),
+    }
+}
+
+/// Whether `room` is at the MUC service of another tenant of this process
+/// than the one `account` is at.
+fn is_co_hosted_room(state: &WebSocketState, account: &BareJid, room: &BareJid) -> bool {
+    let resolver = &state.deps.app_state.tenant_resolver;
+    match (
+        resolver.tenant_for_muc_domain(room.domain().as_str()),
+        resolver.tenant_for_account_domain(account.domain().as_str()),
+    ) {
+        (Some(host), Some(home)) => resolver.co_hosted(&host.tenant_id, &home.tenant_id),
+        _ => false,
     }
 }
 
@@ -480,6 +501,16 @@ fn is_stray_room_traffic(stanza: &Stanza) -> bool {
                 && (payload.has_child("invite", NS_MUC_USER)
                     || payload.has_child("decline", NS_MUC_USER)))
     })
+}
+
+/// Who a mediated invitation (XEP-0045 §7.8.2) says it invites for.
+fn inviter_of(message: &Message) -> Option<Jid> {
+    message
+        .payloads
+        .iter()
+        .filter(|payload| payload.is("x", NS_MUC_USER))
+        .find_map(|payload| payload.get_child("invite", NS_MUC_USER)?.attr("from"))
+        .and_then(|from| from.parse().ok())
 }
 
 /// Whether S2S is enabled on this replica: it runs an S2S snapshot.
@@ -793,6 +824,13 @@ async fn receive_message(
     if !account_exists(state, &account).await || blocks(state, &account, principal.address()).await
     {
         return Vec::new();
+    }
+    // An invitation is from the room; who it invites for may be blocked too,
+    // as when a local room relays one.
+    if let Some(inviter) = inviter_of(&message) {
+        if blocks(state, &account, &inviter).await {
+            return Vec::new();
+        }
     }
     let sender = principal.account().as_bare_jid().clone();
     let full = to.clone().try_into_full().ok();
