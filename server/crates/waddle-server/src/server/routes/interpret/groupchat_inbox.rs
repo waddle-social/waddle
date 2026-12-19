@@ -52,8 +52,11 @@ pub(super) struct ProjectGroupchatInboxEvent<'a, 'deps> {
 
 pub(super) async fn project_groupchat_inbox_event(input: ProjectGroupchatInboxEvent<'_, '_>) {
     // The room names its sender and its durable members; one at another
-    // server has no inbox and no device here (ADR-0020 D10).
-    if !input.deps.serves(&input.owner) {
+    // server has no inbox and no device here (ADR-0020 D10). An account of
+    // another tenant of this process is as remote to the room: the room's
+    // tenant writes nothing to its inbox, its clients or its devices, or
+    // listing a stranger as a member would be a way to message them.
+    if !input.deps.room_tenant_serves(&input.room, &input.owner) {
         return;
     }
     // A correction, retraction or moderation revises an earlier message: it

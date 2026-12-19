@@ -324,7 +324,12 @@ pub(crate) fn admits_at(
     // account but the room's own invitation, and a tenant of this process
     // needs no snapshot admission.
     if matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
-        && is_co_hosted_room(state, account, principal.account().as_bare_jid())
+        && state
+            .deps
+            .app_state
+            .tenant_resolver
+            .host_of_visitor(principal.account().as_bare_jid(), account)
+            .is_some()
     {
         return true;
     }
@@ -343,19 +348,6 @@ pub(crate) fn admits_at(
             matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
         }
         PrincipalWitness::Remote(remote) => remote.admission().is_ok(),
-    }
-}
-
-/// Whether `room` is at the MUC service of another tenant of this process
-/// than the one `account` is at.
-fn is_co_hosted_room(state: &WebSocketState, account: &BareJid, room: &BareJid) -> bool {
-    let resolver = &state.deps.app_state.tenant_resolver;
-    match (
-        resolver.tenant_for_muc_domain(room.domain().as_str()),
-        resolver.tenant_for_account_domain(account.domain().as_str()),
-    ) {
-        (Some(host), Some(home)) => resolver.co_hosted(&host.tenant_id, &home.tenant_id),
-        _ => false,
     }
 }
 

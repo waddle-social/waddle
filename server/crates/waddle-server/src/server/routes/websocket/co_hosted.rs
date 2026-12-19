@@ -187,6 +187,18 @@ pub(crate) fn federates(state: &WebSocketState, domain: &str) -> bool {
         .is_some_and(|tenant| !resolver.co_hosted_tenants_of(&tenant.tenant_id).is_empty())
 }
 
+/// Whether the tenant of `domain` runs rooms, lets visitors into its
+/// meeting rooms, and shares this process with a tenant they can come from.
+pub(crate) fn takes_visitors(state: &WebSocketState, domain: &str) -> bool {
+    let resolver = &state.deps.app_state.tenant_resolver;
+    federates(state, domain)
+        && resolver
+            .tenant_for_account_domain(domain)
+            .is_some_and(|tenant| {
+                !tenant.identity_only && resolver.lets_visitors_in(&tenant.tenant_id)
+            })
+}
+
 /// Hand `stanza`, which the bound resource `sender` addressed to the
 /// server domain or a service of another tenant of this process
 /// ([`co_hosted_target`]), to what answers it for a remote principal, and

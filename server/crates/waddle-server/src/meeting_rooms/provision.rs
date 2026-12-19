@@ -25,12 +25,17 @@ use crate::server::routes::websocket::handlers::message::muc_invite::room_invita
 use crate::server::routes::websocket::handlers::presence::offer_message;
 use crate::server::routes::websocket::handlers::pubsub_fanout;
 use crate::server::routes::websocket::WebSocketState;
-use crate::server::tenant_routing::ResolvedTenant;
+use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
 use crate::server::tenant_runtime::TenantRuntime;
 
 /// The dedicated rooms, neither cancelled nor archived, that one organiser's
 /// events may have in a tenant.
 pub(crate) const ROOMS_PER_ORGANISER: u64 = 50;
+
+/// The attendees at other tenants of this process that one event may list.
+/// Not more than the route between the tenants queues for one sender, so
+/// that one publish can send every invitation.
+const VISITORS_PER_EVENT: usize = 32;
 
 /// How often a stamp that lost to a concurrent change of the event is tried
 /// again on the event as it then stands.
@@ -51,6 +56,9 @@ pub(crate) enum PublishRefusal {
     /// process, and the tenant does not let visitors in
     /// (`calls.visitorsEnabled`).
     VisitorsDisabled,
+    /// The event would gain an attendee at another tenant of this server
+    /// process and list more than [`VISITORS_PER_EVENT`] of them.
+    TooManyVisitors,
     /// The meeting records could not be read.
     Unavailable,
 }
@@ -156,7 +164,8 @@ impl<'a> MeetingRooms<'a> {
     /// tenant's own MUC service.
     ///
     /// An event that has or asks for a dedicated room may not gain an
-    /// attendee of a co-hosted tenant while this one lets no visitors in.
+    /// attendee of a co-hosted tenant while this one lets no visitors in,
+    /// nor past [`VISITORS_PER_EVENT`] of them.
     pub(crate) async fn prepare(
         &self,
         item: &mut PubSubItem,
@@ -222,37 +231,43 @@ impl<'a> MeetingRooms<'a> {
 
     /// Refuse `event`, which has or asks for a dedicated room, if it lists
     /// an attendee of a co-hosted tenant that the event it replaces did not
-    /// already invite to such a room, while visitors are not let in.
+    /// already invite to such a room, while visitors are not let in or when
+    /// that makes too many.
     fn check_new_visitors(
         &self,
         event: &CalendarItem,
         before: Option<&CalendarItem>,
     ) -> Result<(), PublishRefusal> {
-        if self.lets_visitors_in() {
-            return Ok(());
-        }
         let invited = before
             .filter(|before| before.master.dedicated_room)
             .map(attendees)
             .unwrap_or_default();
-        if attendees(event)
-            .difference(&invited)
-            .any(|account| self.is_co_hosted(account))
-        {
+        let visitors: BTreeSet<BareJid> = attendees(event)
+            .into_iter()
+            .filter(|account| self.is_visitor(account))
+            .collect();
+        if visitors.is_subset(&invited) {
+            return Ok(());
+        }
+        if !self.lets_visitors_in() {
             return Err(PublishRefusal::VisitorsDisabled);
+        }
+        if visitors.len() > VISITORS_PER_EVENT {
+            return Err(PublishRefusal::TooManyVisitors);
         }
         Ok(())
     }
 
-    /// Whether the tenant lets accounts of co-hosted tenants in now. No when
-    /// its settings cannot be read.
+    fn resolver(&self) -> &TenantHostResolver {
+        &self.state.deps.app_state.tenant_resolver
+    }
+
     fn lets_visitors_in(&self) -> bool {
-        self.state
-            .deps
-            .app_state
-            .tenant_resolver
-            .call_settings(&self.tenant.tenant_id)
-            .is_some_and(|settings| settings.visitors_enabled)
+        self.resolver().lets_visitors_in(&self.tenant.tenant_id)
+    }
+
+    fn is_visitor(&self, account: &BareJid) -> bool {
+        self.resolver().is_visitor(&self.tenant.tenant_id, account)
     }
 
     /// A calendar event was stored: record it, and bring its dedicated room
@@ -604,7 +619,7 @@ impl<'a> MeetingRooms<'a> {
         let mut complete = true;
         let mut invited = Vec::new();
         for account in accounts {
-            if self.is_co_hosted(&account) {
+            if self.is_visitor(&account) {
                 if self.lets_visitors_in() {
                     invited.push(account);
                 }
@@ -681,7 +696,7 @@ impl<'a> MeetingRooms<'a> {
             warn!(room = %room.jid, %account, %error, "Failed to grant a meeting room membership");
         })
         .is_ok();
-        if granted && self.is_co_hosted(account) {
+        if granted && self.is_visitor(account) {
             self.send_invitation(room, account).await;
         }
         granted
@@ -691,9 +706,16 @@ impl<'a> MeetingRooms<'a> {
     /// member of, with the room's own mediated invitation (XEP-0045 §7.8.2)
     /// for the organiser: it can read neither the calendar nor a bookmark of
     /// this tenant. Best effort, and once: a server without the route
-    /// between its tenants sends none.
+    /// between its tenants sends none, and an organiser over the invitation
+    /// limit sends no more until it frees up, however many events they
+    /// cancel and schedule again. The membership stands either way.
     async fn send_invitation(&self, room: &MeetingRoom, account: &BareJid) {
         let Some(organiser) = room.organizer.as_ref() else {
+            return;
+        };
+        let limit = &self.state.deps.protocol.meeting_invitation_rate_limit;
+        let Ok(charge) = limit.check_and_record(organiser) else {
+            info!(room = %room.jid, "The organiser has sent as many meeting invitations as they may for now");
             return;
         };
         let invitation = room_invitation(
@@ -704,20 +726,9 @@ impl<'a> MeetingRooms<'a> {
             &self.state.deps.occupant_id_secret,
         );
         if !offer_message(self.state, invitation).await {
+            limit.refund(organiser, charge);
             info!(room = %room.jid, "A meeting room's invitation to a co-hosted account was not sent");
         }
-    }
-
-    /// Whether `account` is an account address of another tenant of this
-    /// server process. Its domain decides: the other tenant's accounts are
-    /// not this tenant's to read (ADR-0021), so nothing here tells whether
-    /// the account exists.
-    fn is_co_hosted(&self, account: &BareJid) -> bool {
-        let resolver = &self.state.deps.app_state.tenant_resolver;
-        account.node().is_some()
-            && resolver
-                .tenant_for_account_domain(account.domain().as_str())
-                .is_some_and(|home| resolver.co_hosted(&self.tenant.tenant_id, &home.tenant_id))
     }
 
     /// Whether `account` is an account of this tenant.

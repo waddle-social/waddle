@@ -16,7 +16,9 @@
 //! A publish that adds an attendee of another tenant of the same server to
 //! an event with a dedicated room, where the calendar's tenant takes no
 //! visitors, is refused with `<not-acceptable/>` and
-//! [`visitors_disabled_condition`].
+//! [`visitors_disabled_condition`]; one that would list more of them than an
+//! event may, with [`too_many_visitors_condition`]. An account's own server
+//! lists [`VISITORS_FEATURE`] while such attendees can be invited.
 
 use jid::{BareJid, DomainPart};
 use minidom::Element;
@@ -41,6 +43,15 @@ pub const LAST_OCCURRENCE: &str = "last-occurrence";
 /// Name of the application error condition of a publish that invites an
 /// account of another tenant where visitors are not let in.
 pub const VISITORS_DISABLED: &str = "visitors-disabled";
+
+/// Name of the application error condition of a publish that invites more
+/// accounts of other tenants than one event may.
+pub const TOO_MANY_VISITORS: &str = "too-many-visitors";
+
+/// Service discovery feature of an account's own server: a calendar event's
+/// dedicated room can be opened to accounts of other communities the server
+/// runs. Which communities those are is not said.
+pub const VISITORS_FEATURE: &str = "urn:waddle:meeting:0#visitors";
 
 /// Field of the Waddle room metadata form in a room's disco#info that says
 /// whether the room is archived (`0` or `1`). Read-only: no configuration
@@ -101,6 +112,21 @@ pub fn visitors_disabled_condition() -> Element {
 #[must_use]
 pub fn is_visitors_disabled_condition(element: &Element) -> bool {
     element.is(VISITORS_DISABLED, NS_MEETING)
+}
+
+/// `<too-many-visitors xmlns='urn:waddle:meeting:0'/>`, the application
+/// condition that accompanies `<not-acceptable/>` when a publish would
+/// invite more accounts of other tenants into an event's dedicated room than
+/// one event may.
+#[must_use]
+pub fn too_many_visitors_condition() -> Element {
+    Element::builder(TOO_MANY_VISITORS, NS_MEETING).build()
+}
+
+/// Whether `element` is [`too_many_visitors_condition`].
+#[must_use]
+pub fn is_too_many_visitors_condition(element: &Element) -> bool {
+    element.is(TOO_MANY_VISITORS, NS_MEETING)
 }
 
 /// The identity of one dedicated meeting room: minted by the service when
@@ -203,5 +229,21 @@ mod tests {
     fn the_last_occurrence_condition_is_recognised() {
         assert!(is_last_occurrence_condition(&last_occurrence_condition()));
         assert!(!is_last_occurrence_condition(&archived_condition()));
+    }
+
+    #[test]
+    fn the_visitor_conditions_are_told_apart() {
+        assert!(is_visitors_disabled_condition(
+            &visitors_disabled_condition()
+        ));
+        assert!(!is_visitors_disabled_condition(
+            &too_many_visitors_condition()
+        ));
+        assert!(is_too_many_visitors_condition(
+            &too_many_visitors_condition()
+        ));
+        assert!(!is_too_many_visitors_condition(
+            &visitors_disabled_condition()
+        ));
     }
 }

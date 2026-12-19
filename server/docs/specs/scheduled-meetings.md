@@ -97,6 +97,9 @@ attendee it lists is invited, not only those a publish added. A bookmark that
 could not be published is the exception: the membership is on record, so the
 retry leaves it at that and the account finds the room through the event.
 
+That covers a write that fails, not a process that dies. See
+[limits](#limits) for an edit whose room step never ran.
+
 **Whose room.** A live room under an item id is the event's only if the item
 was stored before the publish and its publisher is the room's organiser. A
 publish of a new item, or of one with another organiser, that finds a live
@@ -151,6 +154,11 @@ stored:
 </iq>
 ```
 
+- The switch holds for hand-written affiliations too. In a dedicated room, a
+  room owner's `muc#admin` set that raises such an account to member or above
+  gets the same error. Keeping, lowering or removing a standing, and banning,
+  always work. The admin console's commands refuse every account of another
+  tenant, switch on or off.
 - Added means not listed by the stored event while that event already had the
   marker. Any edit that adds no such attendee succeeds.
 - Turning the switch off removes nobody who was invited before. They stay
@@ -158,9 +166,29 @@ stored:
 - An attendee already listed who is not a member when the switch is off (the
   provisioning had not finished, or their tenant was not co-hosted when they
   were listed) is not admitted, and the event counts as provisioned. Turning
-  the switch on later does not admit them either: take them off the event and
-  add them again.
+  the switch on later does not admit them either: take them off the event,
+  save it, then add them again and save.
 - Settings that cannot be read count as off.
+
+**The number.** An event lists at most 32 such attendees. A publish that adds
+one and leaves more than 32 listed is refused in the same way, with
+`<too-many-visitors xmlns='urn:waddle:meeting:0'/>`; an edit that adds none
+succeeds however many are listed. Attendees of the tenant, and those on
+servers this process does not run, are not counted.
+
+**What clients offer.** A server lists the feature
+`urn:waddle:meeting:0#visitors` in its own disco#info, to its own tenant's
+accounts, while it hosts another tenant and the switch is on. A client offers
+to invite someone by address only then. The feature does not say which other
+tenants there are. An attendee on a server this process does not run can
+always be listed on an event, for information; they get no access.
+
+**What the room sends them before they join.** Nothing but the invitation
+below. A member of the room's own tenant has an inbox row for the room, and
+hears of new messages and gets mobile notifications without having joined. A
+co-hosted member has none of that, joined or not: the room's tenant writes to
+no other tenant's inbox, clients or devices. In the room they get its
+messages and its history as any occupant does.
 
 **How they learn of the room.** They cannot read the calendar, which serves
 its own tenant's accounts, and their bookmarks are in their own tenant's PEP
@@ -248,6 +276,8 @@ seconds). Per tenant it:
 4. finishes the provisioning of a marked event that is not stamped with its
    live room (it has none, or the room step stopped or failed before it
    finished): room, owner, the full attendee list as members, then the stamp.
+   An event that is stamped is taken to be finished, whatever an edit since
+   then added.
    An account with a recorded affiliation, an outcast included, is never
    re-invited. Subscribers are notified of the stamped item.
 
@@ -267,14 +297,25 @@ archives a room.
   retries.
 - Dedicated rooms are outside the tenant's `maxRooms`.
 - A room bookmark whose publish failed is not published again, and neither is
-  an invitation that could not be sent. At most 32 invitations from one room
-  to one other tenant wait to be sent at once; more than that in one publish
-  may be dropped.
+  an invitation that could not be sent.
+- If the server stops between storing an edit and writing the membership of
+  an attendee the edit added, and the event was already stamped with its
+  room, that attendee never becomes a member: the stamp says the event is
+  finished, so the sweep passes it by. This holds for attendees of the tenant
+  too. Take them off the event, save it, then add them again and save.
+- 32 co-hosted attendees per event, and 64 invitations to co-hosted accounts
+  per organiser in 24 hours, whatever the events and rooms. Past that an
+  attendee still becomes a member, but is sent no invitation, then or later.
+  The count is kept in memory: each replica has its own, and a restart clears
+  it.
 - An attendee who was listed before their tenant became co-hosted, or before
   the server admitted co-hosted attendees, is not admitted to a room that is
-  already provisioned: take them off the event and add them again.
-- The web client does not show a mediated invitation yet, so a person who uses
-  it needs the room's address from the organiser.
+  already provisioned: take them off the event, save it, then add them again
+  and save.
+- No Waddle client shows a room's mediated invitation: not the web, Apple,
+  Android or Linux app. Meeting links open for the event's own tenant alone.
+  Whoever uses one of those apps is not notified, and needs the room's address
+  from the organiser; the web app has "Copy room address" on the event.
 
 ## Audit
 
@@ -369,4 +410,5 @@ room's call from a co-hosted tenant (#3349).
 
 Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`,
 `crates/waddle-server/tests/it/proto_calendar_cohosted_meeting_ws.rs`,
+`crates/waddle-server/tests/it/proto_calendar_cohosted_invitation_ws.rs`,
 `crates/waddle-server/tests/it/proto_calendar_recurring_meeting_ws.rs`.

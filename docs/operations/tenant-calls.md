@@ -343,11 +343,16 @@ A visitor is an account of another tenant that the same server process runs.
 own tenant has no say.
 
 - **On:** an event's organiser can invite visitors to the event's meeting
-  room. They can enter it, read and write. They cannot join its call yet
-  (#3349).
+  room, at most 32 per event. They can enter it, read and write. They cannot
+  join its call yet (#3349). The Waddle apps do not show them the invitation:
+  the organiser sends them the room's address.
 - **Off:** the organiser's publish that would add a visitor is refused, and
-  the event is left as it was. Turning it off removes nobody who was invited
-  before: a room owner removes them, or the event is cancelled.
+  the event is left as it was. Nobody can make a visitor a member of a meeting
+  room by hand either. Turning it off removes nobody who was invited before:
+  a room owner removes them, or the event is cancelled.
+- **On again:** admits nobody who was skipped or refused while it was off. The
+  organiser takes the person off the event if they are listed, saves, then
+  adds them again and saves.
 
 It does not govern a room that is open to visitors by its own XEP-0045 rules,
 nor accounts of other servers. The wire behaviour is in

@@ -8,11 +8,15 @@
 //! and reads and writes nothing of `second.test`. The owning tenant's
 //! `calls.visitorsEnabled` decides whether such an attendee may be added.
 
-use super::proto_calendar_authorship_ws::{attribute, event_id, request_id, retract, ACCOUNTS};
+use super::proto_calendar_authorship_ws::{
+    admin_command, attribute, event_id, request_id, retract, ACCOUNTS,
+};
 use super::proto_calendar_meeting_ws::{
     affiliation, archive_of, body, enter, localpart, meeting_room, meeting_row, now_ms,
     permission_tuples, publish, refused, room_of, say, schedule, store_item, stored, sweep, Draft,
 };
+
+use std::time::Duration;
 
 use tokio::sync::Mutex;
 use waddle_ws_test_support::iq::round_trip;
@@ -22,7 +26,7 @@ use waddle_ws_test_support::stanza::{
 };
 use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
 use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
-use waddle_xmpp_core::meeting::NS_MEETING;
+use waddle_xmpp_core::meeting::{is_visitors_disabled_condition, NS_MEETING};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::minidom::Element;
 use xmpp_parsers::ns;
@@ -170,6 +174,77 @@ async fn bookmarks(client: &mut WsXmppClient) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The next message `client` is sent within `budget`.
+async fn next_message(client: &mut WsXmppClient, budget: Duration) -> Option<String> {
+    client
+        .recv_matching_within(budget, |frame| frame.starts_with("<message"))
+        .await
+        .ok()
+}
+
+/// How many notifications are waiting to be pushed to `account`'s devices.
+async fn push_candidates(server: &TestServer, account: &str) -> i64 {
+    server
+        .sql_query(
+            "SELECT COUNT(*) FROM notification_candidates WHERE recipient_bare_jid = ?",
+            &sql_params![account],
+        )
+        .await[0]
+        .get_i64(0)
+}
+
+/// Being listed on an event is not joining its room: until a co-hosted
+/// attendee enters, what is said there reaches neither their clients nor
+/// their devices, whatever the room's tenant does for its own accounts.
+#[tokio::test]
+async fn a_co_hosted_member_who_never_joined_is_sent_nothing_from_the_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(true);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut carol = sign_in(&server, HOST, "carol").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let block = Element::builder("block", ns::BLOCKING)
+        .append(
+            Element::builder("item", ns::BLOCKING)
+                .attr(attribute("jid"), "bob@localhost")
+                .build(),
+        )
+        .build();
+    let answer = round_trip(&mut gus, own_set(&request_id("block"), block)).await;
+    assert!(is_result(&answer), "{answer:?}");
+
+    let id = event_id();
+    let answer = schedule(&mut bob, &id, &["carol@localhost", GUS]).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut bob, &id).await;
+    enter(&mut bob, &room, "bob").await;
+    let sent = say(&mut bob, &room, vec![body("buy my thing")]).await;
+    assert_ne!(sent.attr("type"), Some("error"), "{sent:?}");
+
+    // The control: a member of the room's own tenant hears of it.
+    let heard = carol
+        .recv_matching_within(Duration::from_secs(10), |frame| {
+            frame.contains("buy my thing")
+        })
+        .await;
+    assert!(heard.is_ok(), "{heard:?}");
+    assert_eq!(push_candidates(&server, "carol@localhost").await, 1);
+
+    assert_eq!(next_message(&mut gus, Duration::from_secs(2)).await, None);
+    assert_eq!(push_candidates(&server, GUS).await, 0);
+
+    // In the room they read along like anyone else.
+    enter(&mut gus, &room, GUS).await;
+    say(&mut bob, &room, vec![body("welcome")]).await;
+    let heard = gus
+        .recv_matching_within(Duration::from_secs(10), |frame| {
+            frame.contains("welcome") && frame.contains("groupchat")
+        })
+        .await;
+    assert!(heard.is_ok(), "{heard:?}");
+}
+
 /// Bookmarks are in the account's own PEP service, which for an account of
 /// another tenant is that tenant's: the room neither writes nor removes one.
 #[tokio::test]
@@ -209,8 +284,8 @@ async fn nothing_is_written_to_the_other_tenant() {
     assert!(refused(&gone), "{gone:?}");
 }
 
-/// Sets `account`'s affiliation in `room`, as its owner does.
-async fn set_affiliation(owner: &mut WsXmppClient, room: &str, account: &str, to: &str) {
+/// Asks, as the room's owner, for `account` to have the affiliation `to`.
+async fn ask_affiliation(owner: &mut WsXmppClient, room: &str, account: &str, to: &str) -> Iq {
     let query = Element::builder("query", NS_MUC_ADMIN)
         .append(
             Element::builder("item", NS_MUC_ADMIN)
@@ -219,7 +294,12 @@ async fn set_affiliation(owner: &mut WsXmppClient, room: &str, account: &str, to
                 .build(),
         )
         .build();
-    let answer = round_trip(owner, set(&request_id("aff"), room, query)).await;
+    round_trip(owner, set(&request_id("aff"), room, query)).await
+}
+
+/// Sets `account`'s affiliation in `room`, as its owner does.
+async fn set_affiliation(owner: &mut WsXmppClient, room: &str, account: &str, to: &str) {
+    let answer = ask_affiliation(owner, room, account, to).await;
     assert!(is_result(&answer), "{answer:?}");
 }
 
@@ -307,7 +387,7 @@ fn refused_for_visitors(answer: &Iq) -> bool {
                 && error
                     .other
                     .as_ref()
-                    .is_some_and(|other| other.is("visitors-disabled", NS_MEETING))
+                    .is_some_and(is_visitors_disabled_condition)
         }
         _ => false,
     }
@@ -409,4 +489,149 @@ async fn the_sweep_admits_no_visitor_while_they_are_off() {
     assert_eq!(meeting_room(&mut bob, &id).await, room);
     let presence = enter(&mut gus, &room, GUS).await;
     assert!(refused(&presence), "{presence:?}");
+}
+
+/// The switch holds for the room's owners and the community's admins too:
+/// what the calendar refuses they cannot do by hand. Taking a standing away,
+/// and banning, always work.
+#[tokio::test]
+async fn without_visitors_nobody_lets_a_co_hosted_account_into_the_room() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let id = event_id();
+    {
+        let server = deployment.start(true);
+        let mut bob = sign_in(&server, HOST, "bob").await;
+        assert!(is_result(&schedule(&mut bob, &id, &[GUS]).await));
+    }
+    let server = deployment.start(false);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let mut gil = sign_in(&server, OTHER, "gil").await;
+    let mut admin = WsXmppClient::connect_and_auth_with_host(
+        &server.ws_url(),
+        HOST,
+        HOST,
+        "admin",
+        server.fixed_account_password(),
+        &format!("admin-{}", uuid::Uuid::new_v4()),
+    )
+    .await
+    .expect("connect");
+    let room = meeting_room(&mut bob, &id).await;
+    enter(&mut bob, &room, "bob").await;
+
+    let answer = ask_affiliation(&mut bob, &room, GIL, "member").await;
+    assert!(refused_for_visitors(&answer), "{answer:?}");
+    // The admin console takes no account of another tenant, on or off.
+    let answer = admin_command(
+        &mut admin,
+        "urn:waddle:admin:channels:set-affiliation:0",
+        &[
+            ("channel_jid", &room),
+            ("member_jid", GIL),
+            ("affiliation", "member"),
+        ],
+    )
+    .await;
+    assert!(
+        is_error(&answer, DefinedCondition::BadRequest),
+        "{answer:?}"
+    );
+    let presence = enter(&mut gil, &room, GIL).await;
+    assert!(refused(&presence), "{presence:?}");
+
+    // Banning and lifting the ban; and an account of the tenant itself.
+    set_affiliation(&mut bob, &room, GIL, "outcast").await;
+    let answer = ask_affiliation(&mut bob, &room, GIL, "member").await;
+    assert!(refused_for_visitors(&answer), "{answer:?}");
+    set_affiliation(&mut bob, &room, GIL, "none").await;
+    set_affiliation(&mut bob, &room, "dave@localhost", "member").await;
+
+    // Gus was invited before and keeps that standing, until it is taken.
+    set_affiliation(&mut bob, &room, GUS, "member").await;
+    let entered = enter(&mut gus, &room, GUS).await;
+    assert_eq!(affiliation(&entered), Some("member"), "{entered:?}");
+    set_affiliation(&mut bob, &room, GUS, "none").await;
+    let answer = ask_affiliation(&mut bob, &room, GUS, "member").await;
+    assert!(refused_for_visitors(&answer), "{answer:?}");
+}
+
+/// Whether a publish was refused because it lists too many co-hosted
+/// attendees.
+fn refused_for_too_many(answer: &Iq) -> bool {
+    matches!(answer, Iq::Error { error, .. }
+        if error.defined_condition == DefinedCondition::NotAcceptable
+            && error.type_ == ErrorType::Modify
+            && error.other.as_ref().is_some_and(|other| other.is("too-many-visitors", NS_MEETING)))
+}
+
+#[tokio::test]
+async fn an_event_invites_at_most_thirty_two_co_hosted_attendees() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let server = deployment.start(true);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let addresses: Vec<String> = (0..33).map(|n| format!("guest-{n}@{OTHER}")).collect();
+    let all: Vec<&str> = addresses.iter().map(String::as_str).collect();
+
+    let id = event_id();
+    let answer = schedule(&mut bob, &id, &all).await;
+    assert!(refused_for_too_many(&answer), "{answer:?}");
+    assert!(stored(&mut bob, &id).await.is_none());
+
+    // People of the tenant, and of servers this one does not run, are not
+    // counted.
+    let mut listed = all[..32].to_vec();
+    listed.extend(["carol@localhost", "eve@elsewhere.example"]);
+    let answer = schedule(&mut bob, &id, &listed).await;
+    assert!(is_result(&answer), "{answer:?}");
+    let room = meeting_room(&mut bob, &id).await;
+    assert_eq!(permission_tuples(&server, &room).await, 34);
+    listed.push(all[32]);
+    let answer = schedule(&mut bob, &id, &listed).await;
+    assert!(refused_for_too_many(&answer), "{answer:?}");
+
+    // An event that lists more already can still be edited, and shortened.
+    store_item(
+        &server,
+        &id,
+        Some("bob@localhost"),
+        &titled("Planning", &all),
+    )
+    .await;
+    let answer = publish(&mut bob, &id, &titled("Moved", &all)).await;
+    assert!(is_result(&answer), "{answer:?}");
+}
+
+/// The feature a tenant's own accounts read from their server before they
+/// offer to invite someone by address.
+const VISITORS_FEATURE: &str = "urn:waddle:meeting:0#visitors";
+
+fn offers_visitors(info: &Iq) -> bool {
+    result_payload(info).is_some_and(|query| {
+        query
+            .children()
+            .any(|child| child.name() == "feature" && child.attr("var") == Some(VISITORS_FEATURE))
+    })
+}
+
+#[tokio::test]
+async fn the_server_tells_its_own_accounts_whether_they_can_invite_visitors() {
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    {
+        let server = deployment.start(true);
+        let mut bob = sign_in(&server, HOST, "bob").await;
+        let mut gus = sign_in(&server, OTHER, "gus").await;
+        assert!(offers_visitors(&disco_info(&mut bob, HOST).await));
+        // Another tenant's accounts are told nothing about this one.
+        let info = disco_info(&mut gus, HOST).await;
+        assert!(!offers_visitors(&info), "{info:?}");
+    }
+    let server = deployment.start(false);
+    let mut bob = sign_in(&server, HOST, "bob").await;
+    let info = disco_info(&mut bob, HOST).await;
+    assert!(is_result(&info), "{info:?}");
+    assert!(!offers_visitors(&info), "{info:?}");
 }

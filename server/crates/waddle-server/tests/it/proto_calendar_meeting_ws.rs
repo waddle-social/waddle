@@ -98,8 +98,14 @@ fn vevent(uid: &str, draft: &Draft<'_>) -> Element {
 }
 
 pub(super) async fn publish(client: &mut WsXmppClient, item_id: &str, draft: &Draft<'_>) -> Iq {
+    round_trip(client, publish_request(item_id, draft)).await
+}
+
+/// The request [`publish`] makes, for a case that reads what else arrives
+/// before the answer.
+pub(super) fn publish_request(item_id: &str, draft: &Draft<'_>) -> Iq {
     let payload = pubsub_publish(EVENTS_NODE, item_id, vcalendar([vevent(item_id, draft)]));
-    round_trip(client, set(&request_id("pub"), COMMUNITY_JID, payload)).await
+    set(&request_id("pub"), COMMUNITY_JID, payload)
 }
 
 /// Publishes a meeting: an event that asks for a room of its own.

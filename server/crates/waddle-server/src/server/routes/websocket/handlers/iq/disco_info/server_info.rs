@@ -7,6 +7,7 @@ use super::{
     DATA_FORMS_NS, NODE_COMMANDS,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
+use waddle_xmpp_core::meeting::VISITORS_FEATURE;
 
 pub(super) async fn handle_command_disco_info<'a>(
     req: &'a DiscoInfoRequest<'a>,
@@ -99,6 +100,12 @@ pub(super) async fn handle_server_disco_info<'a>(
             || crate::server::routes::websocket::co_hosted::federates(state, req.domain))
     {
         features.push(Feature::new(HOME_FEDERATION_FEATURE));
+    }
+    // Whether an event's dedicated room can take someone by address: this
+    // process hosts another tenant and this one lets visitors in. Which
+    // tenants those are is theirs to tell.
+    if crate::server::routes::websocket::co_hosted::takes_visitors(state, req.domain) {
+        features.push(Feature::new(VISITORS_FEATURE));
     }
     features.extend(extension_features_for_disco(state, req.domain));
     // Advertise XMPP-native A/V calling only when this tenant offers calls:

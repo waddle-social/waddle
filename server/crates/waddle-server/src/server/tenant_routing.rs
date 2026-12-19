@@ -1604,6 +1604,31 @@ impl TenantHostResolver {
             .filter(|other| self.co_hosted(tenant, &other.tenant_id))
             .collect()
     }
+
+    /// Whether `account` is a visitor to `host`: an account address of
+    /// another tenant of this process. Its domain decides; the other
+    /// tenant's accounts are not `host`'s to read (ADR-0021), so this does
+    /// not tell whether the account exists.
+    pub fn is_visitor(&self, host: &TenantId, account: &BareJid) -> bool {
+        account.node().is_some()
+            && self
+                .tenant_for_account_domain(account.domain().as_str())
+                .is_some_and(|home| self.co_hosted(host, &home.tenant_id))
+    }
+
+    /// The tenant that runs the MUC service of `room`, when `account` is a
+    /// visitor to it ([`Self::is_visitor`]).
+    pub fn host_of_visitor(&self, room: &BareJid, account: &BareJid) -> Option<ResolvedTenant> {
+        self.tenant_for_muc_domain(room.domain().as_str())
+            .filter(|host| self.is_visitor(&host.tenant_id, account))
+    }
+
+    /// Whether `host` lets visitors in now (`calls.visitorsEnabled`). No
+    /// when its settings cannot be read.
+    pub fn lets_visitors_in(&self, host: &TenantId) -> bool {
+        self.call_settings(host)
+            .is_some_and(|settings| settings.visitors_enabled)
+    }
 }
 
 pub use waddle_permissions::TenantTrustedHomes;

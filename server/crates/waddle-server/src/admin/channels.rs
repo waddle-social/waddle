@@ -705,7 +705,7 @@ fn is_at_tenant_of_room(state: &AppState, account: &BareJid, room_jid: &BareJid)
     state
         .tenant_resolver
         .tenant_for_muc_domain(room_jid.domain().as_str())
-        .is_some_and(|tenant| tenant.xmpp_domain.as_str() == account.domain().as_str())
+        .is_some_and(|tenant| tenant.owns_jid(account))
 }
 
 /// Record `affiliation` for `account` in the managed room `room_jid`, on the

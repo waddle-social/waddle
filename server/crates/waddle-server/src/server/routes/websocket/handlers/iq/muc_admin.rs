@@ -12,14 +12,18 @@ use crate::admin::channels::{
     acquire_room_config_lock_within, explicit_channel_affiliations_for_jids,
     reacquire_config_actor, ROOM_CONFIG_LOCK_WAIT,
 };
+use crate::meeting_rooms::refuses_visitor;
 use crate::permissions::host_grant::PrincipalEvidence;
 use crate::permissions::{
     AuthzUserJid, ExclusiveRelationSwap, ReplaceExclusiveRelation, SwapExclusiveRelation,
 };
 use crate::room_effect_outbox::drain::InlineRoomEffectDrainSummary;
 use crate::room_effect_outbox::RoomEffectOutboxError;
-use crate::server::routes::websocket::handlers::iq::errors::resource_constraint_iq_error;
+use crate::server::routes::websocket::handlers::iq::errors::{
+    not_acceptable_iq_error, resource_constraint_iq_error,
+};
 use std::collections::BTreeMap;
+use waddle_xmpp_core::meeting::visitors_disabled_condition;
 
 /// Upper bound on the mutating room-actor asks below. The room actor
 /// awaits the durable-membership source inside its affiliation
@@ -1814,6 +1818,32 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     } else {
         Vec::new()
     };
+    let lets_a_visitor_in = affiliation_updates.iter().any(|(account, affiliation)| {
+        let held = durable_previous_affiliations
+            .iter()
+            .find(|(jid, _)| jid == account)
+            .map_or(Affiliation::None, |(_, held)| *held);
+        refuses_visitor(
+            &state.deps.app_state.tenant_resolver,
+            &room_jid,
+            account,
+            held,
+            *affiliation,
+        )
+    });
+    if lets_a_visitor_in {
+        let mut refusal = not_acceptable_iq_error(
+            "This community does not let accounts of other communities into its meeting rooms.",
+        );
+        refusal.other = Some(visitors_disabled_condition());
+        return vec![build_iq_error_xml_typed(
+            iq.id(),
+            response_from,
+            response_to,
+            refusal,
+        )]
+        .into();
+    }
     if managed_room.is_some() {
         for (index, (jid, affiliation)) in affiliation_updates.iter().enumerate() {
             if let Err(error) =

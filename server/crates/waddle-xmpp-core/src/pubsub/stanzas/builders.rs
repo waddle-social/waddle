@@ -162,7 +162,8 @@ pub fn build_pubsub_error(original_iq: &Iq, error: PubSubError) -> Iq {
         PubSubError::InvalidSubscriptionId
         | PubSubError::NotAcceptable
         | PubSubError::LastOccurrence
-        | PubSubError::VisitorsDisabled => (ErrorType::Modify, DefinedCondition::NotAcceptable),
+        | PubSubError::VisitorsDisabled
+        | PubSubError::TooManyVisitors => (ErrorType::Modify, DefinedCondition::NotAcceptable),
         PubSubError::UnsupportedAccessModel => (ErrorType::Cancel, DefinedCondition::NotAcceptable),
         PubSubError::InstantNodesUnsupported => {
             (ErrorType::Modify, DefinedCondition::NotAcceptable)
@@ -203,6 +204,8 @@ pub fn build_pubsub_error(original_iq: &Iq, error: PubSubError) -> Iq {
         stanza_error.other = Some(crate::meeting::last_occurrence_condition());
     } else if let PubSubError::VisitorsDisabled = error {
         stanza_error.other = Some(crate::meeting::visitors_disabled_condition());
+    } else if let PubSubError::TooManyVisitors = error {
+        stanza_error.other = Some(crate::meeting::too_many_visitors_condition());
     } else if let PubSubError::NotSubscribed = error {
         stanza_error.other = Some(Element::builder("not-subscribed", NS_PUBSUB_ERRORS).build());
     } else if let PubSubError::InvalidSubscriptionId = error {
