@@ -1,6 +1,7 @@
 package social.waddle.android.feature.meeting
 
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +21,8 @@ import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import social.waddle.android.AppGraph
+import social.waddle.android.DEFAULT_NICK
 import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.RemoteRoomFailure
 import social.waddle.android.client.RoomEntryResult
@@ -30,6 +33,7 @@ import social.waddle.android.feature.call.busyElsewhere
 import social.waddle.android.feature.call.localCallInRoom
 import social.waddle.android.feature.call.startOrJoinRoomCall
 import social.waddle.android.jid.domainOf
+import social.waddle.android.viewModelFactoryOf
 import social.waddle.client.ffi.WaddleChannel
 import social.waddle.client.ffi.WaddleEvent
 import kotlin.time.Duration.Companion.milliseconds
@@ -108,7 +112,10 @@ internal class MeetingViewModel(
         .combine(manager.callStore.state) { seen, call -> seen.copy(call = seen.meeting.callOf(call)) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(), MeetingUiState(Meeting.Loading, now()))
 
-    fun retry() = retries.update { it + 1 }
+    fun retry() {
+        manager.requestReconnect()
+        retries.update { it + 1 }
+    }
 
     /**
      * Enter the meeting's room through the ordinary join and, with
@@ -236,6 +243,17 @@ internal class MeetingViewModel(
         data object Failed : Calendar
 
         data class Loaded(val events: List<WaddleEvent>) : Calendar
+    }
+
+    companion object {
+        fun factory(graph: AppGraph, eventId: String): ViewModelProvider.Factory = viewModelFactoryOf {
+            MeetingViewModel(
+                manager = graph.sessionManager,
+                eventId = eventId,
+                nick = graph.currentSession.value?.xmppLocalpart ?: DEFAULT_NICK,
+                callScope = graph.applicationScope,
+            )
+        }
     }
 }
 

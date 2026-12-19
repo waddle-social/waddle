@@ -992,6 +992,7 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     override suspend fun spaceImages(service: String, node: String) =
         WaddleSpaceImages(avatarUrl = null, bannerUrl = null)
     override suspend fun setStoryReactions(authorJid: String, storyId: String, emojis: List<String>) = Unit
+
     /** What [fetchCommunityEvents] answers; may throw (the request failed) or suspend. */
     @Volatile
     var communityEvents: suspend () -> List<WaddleEvent> = { emptyList() }

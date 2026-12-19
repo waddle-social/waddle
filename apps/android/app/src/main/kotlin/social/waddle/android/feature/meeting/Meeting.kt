@@ -16,6 +16,8 @@ internal data class MeetingDate(
     val startMs: Long,
     val endMs: Long,
     val isAllDay: Boolean,
+    /** Whether the event says when it ends; [endMs] is an assumption when it does not. */
+    val isEndStated: Boolean,
     /** This date's own details: a moved date of a series may have others. */
     val title: String,
     val location: String?,
@@ -109,7 +111,8 @@ internal class MeetingSchedule(
     private fun dateOf(occurrence: WaddleEventOccurrence): MeetingDate {
         val start = occurrence.start
         val startMs = start.localMs()
-        val endMs = occurrence.end?.localMs()?.takeIf { it > startMs } ?: when (start) {
+        val statedEndMs = occurrence.end?.localMs()?.takeIf { it > startMs }
+        val endMs = statedEndMs ?: when (start) {
             is WaddleCalendarDate.Date -> LocalDate.parse(start.date).plusDays(1).startMs()
             is WaddleCalendarDate.DateTime -> startMs + UNSTATED_LENGTH_MS
         }
@@ -117,6 +120,7 @@ internal class MeetingSchedule(
             startMs = startMs,
             endMs = endMs,
             isAllDay = start is WaddleCalendarDate.Date,
+            isEndStated = statedEndMs != null,
             title = occurrence.summary,
             location = occurrence.location,
             description = occurrence.description,

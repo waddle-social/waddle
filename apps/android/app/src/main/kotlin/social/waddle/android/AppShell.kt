@@ -51,6 +51,7 @@ import social.waddle.android.feature.call.CallOverlayHost
 import social.waddle.android.feature.login.LoginScreen
 import social.waddle.android.navigation.WaddleNavDisplay
 import social.waddle.android.navigation.WaddleNavKey
+import social.waddle.android.navigation.bringToTop
 import social.waddle.android.navigation.conversationNavKeyFor
 import social.waddle.android.theme.Waddle
 import social.waddle.android.ui.EmptyState
@@ -70,6 +71,8 @@ fun AppShell(
     onConversationConsumed: () -> Unit,
     pendingCallAnswer: StateFlow<Boolean> = MutableStateFlow(false),
     onCallAnswerConsumed: () -> Unit = {},
+    pendingMeetingId: StateFlow<String?> = MutableStateFlow(null),
+    onMeetingConsumed: (eventId: String) -> Unit = {},
 ) {
     val graph = LocalAppGraph.current
     val appState by graph.appState.collectAsStateWithLifecycle()
@@ -93,6 +96,8 @@ fun AppShell(
                     onConversationConsumed = onConversationConsumed,
                     pendingCallAnswer = pendingCallAnswer,
                     onCallAnswerConsumed = onCallAnswerConsumed,
+                    pendingMeetingId = pendingMeetingId,
+                    onMeetingConsumed = onMeetingConsumed,
                 )
             }
         }
@@ -240,6 +245,8 @@ private fun ReadyShell(
     onConversationConsumed: () -> Unit,
     pendingCallAnswer: StateFlow<Boolean>,
     onCallAnswerConsumed: () -> Unit,
+    pendingMeetingId: StateFlow<String?>,
+    onMeetingConsumed: (eventId: String) -> Unit,
 ) {
     val graph = LocalAppGraph.current
     RequestNotificationPermissionOnce()
@@ -280,6 +287,12 @@ private fun ReadyShell(
                     )
                 }
                 onConversationConsumed()
+            }
+            val meetingId by pendingMeetingId.collectAsStateWithLifecycle()
+            LaunchedEffect(meetingId) {
+                val eventId = meetingId ?: return@LaunchedEffect
+                backStack.bringToTop(WaddleNavKey.Meeting(eventId))
+                onMeetingConsumed(eventId)
             }
         }
     }

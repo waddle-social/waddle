@@ -396,11 +396,11 @@ class MeetingViewModelTest {
     }
 
     /** The room lets us in, as `waddle.test` names us there. */
-    private fun Harness.admit(room: String = ROOM, vararg codes: UShort = ushortArrayOf(110u)) = presence(
+    private fun Harness.admit(room: String = ROOM, codes: List<UShort> = listOf(110u)) = presence(
         testPresence(
             from = "$room/icepuma",
             mucJid = "icepuma@waddle.test/android",
-            mucStatusCodes = codes.toList(),
+            mucStatusCodes = codes,
         ),
     )
 
@@ -510,7 +510,7 @@ class MeetingViewModelTest {
         harness.showRunning()
         harness.viewModel.open(OpenMode.ROOM_ONLY)
         runCurrent()
-        harness.admit(ROOM, 110u, 201u)
+        harness.admit(codes = listOf(110u, 201u))
         assertEquals(MeetingProblem.ROOM_GONE, harness.state.problem)
         assertEquals(listOf(ROOM to "icepuma"), harness.client.leaveRoomCalls.toList())
         assertEquals(null, harness.state.opened)
