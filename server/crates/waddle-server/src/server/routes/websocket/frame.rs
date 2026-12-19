@@ -271,19 +271,44 @@ impl From<StreamErrorFrame> for ResponseFrame {
 struct RefusalContext {
     payload_ns: String,
     to: Option<String>,
+    /// The request is a Jingle `session-terminate`.
+    hang_up: bool,
 }
 
 impl RefusalContext {
     fn of(iq: &xmpp_parsers::iq::Iq) -> Self {
-        let payload_ns = match iq {
+        let payload = match iq {
             xmpp_parsers::iq::Iq::Get { payload, .. }
-            | xmpp_parsers::iq::Iq::Set { payload, .. } => payload.ns(),
-            _ => String::new(),
+            | xmpp_parsers::iq::Iq::Set { payload, .. } => Some(payload),
+            _ => None,
         };
         Self {
-            payload_ns,
+            payload_ns: payload.map(Element::ns).unwrap_or_default(),
             to: iq.to().map(ToString::to_string),
+            // A Jingle action is always an IQ set (XEP-0166).
+            hang_up: matches!(iq, xmpp_parsers::iq::Iq::Set { .. })
+                && payload.is_some_and(|payload| {
+                    payload.ns() == waddle_xmpp::xep::xep0166::NS_JINGLE
+                        && xmpp_parsers::jingle::Jingle::try_from(payload.clone()).is_ok_and(
+                            |jingle| {
+                                jingle.action == xmpp_parsers::jingle::Action::SessionTerminate
+                            },
+                        )
+                }),
         }
+    }
+
+    /// A hang-up answered XEP-0166 `unknown-session` changed nothing: the
+    /// session had already ended. Every group-call hang-up meets it, since
+    /// the client clears its Muji presence, which ends the session, before
+    /// it sends the terminate (#3720). It is not worth a warning.
+    fn ended_already(&self, error: &xmpp_parsers::stanza_error::StanzaError) -> bool {
+        self.hang_up
+            && error.defined_condition == xmpp_parsers::stanza_error::DefinedCondition::ItemNotFound
+            && error
+                .other
+                .as_ref()
+                .is_some_and(waddle_xmpp::xep::xep0166::is_unknown_session_condition)
     }
 
     /// Record the condition of every IQ error the request was answered with
@@ -305,13 +330,13 @@ impl RefusalContext {
             };
             let condition = format!("{:?}", error.defined_condition);
             tracing::Span::current().record("condition", condition.as_str());
-            tracing::warn!(
-                payload_ns = %self.payload_ns,
-                to = self.to.as_deref().unwrap_or(""),
-                condition = %condition,
-                text = error.texts.values().next().map_or("", String::as_str),
-                "IQ request refused"
-            );
+            let to = self.to.as_deref().unwrap_or("");
+            let text = error.texts.values().next().map_or("", String::as_str);
+            if self.ended_already(error) {
+                tracing::debug!(payload_ns = %self.payload_ns, to, condition = %condition, text, "IQ request refused");
+            } else {
+                tracing::warn!(payload_ns = %self.payload_ns, to, condition = %condition, text, "IQ request refused");
+            }
         }
     }
 }
@@ -2089,6 +2114,10 @@ fn reject_resource_message(
 #[cfg(test)]
 #[path = "tests/ingress_frame_limits.rs"]
 mod ingress_frame_limits;
+
+#[cfg(test)]
+#[path = "tests/refusal_log.rs"]
+mod refusal_log;
 
 #[cfg(test)]
 mod provenance_tests {

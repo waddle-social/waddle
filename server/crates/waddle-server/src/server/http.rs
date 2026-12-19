@@ -1917,6 +1917,9 @@ async fn create_websocket_state(
                 extensions,
                 bot_avatars,
                 dispatcher: stanza_dispatcher,
+                direct_unregistered_terminate_rate_limit: Arc::new(
+                    waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit::with_defaults(),
+                ),
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(
                     waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit::with_defaults(),
                 ),

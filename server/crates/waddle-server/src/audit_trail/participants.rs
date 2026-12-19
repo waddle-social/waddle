@@ -254,6 +254,25 @@ impl ParticipantSnapshot {
             .iter()
             .any(|admission| &admission.identity == identity)
     }
+
+    /// Whether the provider reported this exact identity joined to the
+    /// binding's media and not yet departed.
+    pub fn is_in_call(&self, identity: &Identity) -> bool {
+        self.participants.iter().any(|participant| {
+            &participant.identity == identity
+                && !participant.departed
+                && participant.pending.is_none()
+        })
+    }
+
+    /// Whether the provider ever reported this exact identity joined to the
+    /// binding's media. An identity a superseding invite replaced before it
+    /// answered never did.
+    pub fn has_joined(&self, identity: &Identity) -> bool {
+        self.participants
+            .iter()
+            .any(|participant| &participant.identity == identity && participant.pending.is_none())
+    }
 }
 
 const ACTIVE_BINDING_SQL: &str =

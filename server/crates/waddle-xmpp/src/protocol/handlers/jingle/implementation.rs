@@ -2048,20 +2048,7 @@ impl JingleHandler {
         peer: Jid,
         ctx: &StanzaContext<'_>,
     ) -> Vec<OutboundEvent> {
-        let (header, payload) = iq.clone().split();
-        let forwarded = xmpp_parsers::iq::Iq::assemble(
-            xmpp_parsers::iq::IqHeader {
-                from: Some(ctx.full_jid.clone().into()),
-                to: Some(peer.clone()),
-                id: header.id,
-            },
-            payload,
-        );
-        vec![OutboundEvent::RouteToConnection {
-            jid: peer,
-            stanza: Box::new(Stanza::Iq(Box::new(forwarded))),
-            call_setup: None,
-        }]
+        forward_to_peer(iq, peer, ctx.full_jid)
     }
 
     pub(in crate::protocol::handlers::jingle) fn lock_pending_dm_invites(
@@ -2576,6 +2563,25 @@ pub(in crate::protocol::handlers::jingle) fn terminate_ack(original: &Iq) -> Vec
     vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(
         ack,
     ))))]
+}
+
+/// Forward a Jingle request to `peer` unchanged, with `sender`, the
+/// authenticated session, as its `from`: the peer's client answers it.
+pub fn forward_to_peer(iq: &Iq, peer: Jid, sender: &jid::FullJid) -> Vec<OutboundEvent> {
+    let (header, payload) = iq.clone().split();
+    let forwarded = xmpp_parsers::iq::Iq::assemble(
+        xmpp_parsers::iq::IqHeader {
+            from: Some(sender.clone().into()),
+            to: Some(peer.clone()),
+            id: header.id,
+        },
+        payload,
+    );
+    vec![OutboundEvent::RouteToConnection {
+        jid: peer,
+        stanza: Box::new(Stanza::Iq(Box::new(forwarded))),
+        call_setup: None,
+    }]
 }
 
 /// `<item-not-found/>` + `<unknown-session xmlns='urn:xmpp:jingle:errors:1'/>`
