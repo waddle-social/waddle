@@ -16,23 +16,31 @@ use super::proto_calendar_meeting_ws::{
 
 use std::time::Duration;
 
-use jid::BareJid;
+use jid::{BareJid, FullJid, Jid};
 use waddle_broker_core::identity::TenantId;
 use waddle_s2s::destination::{
     offer_stanza, RemoteDestination, StanzaOffer, UnroutableReason, REMOTE_ROUTE_OFFER_TIMEOUT,
 };
+use waddle_s2s::s2s::route::{
+    AccountWork, CarriedPrincipal, LocalAccounts, ProfileRequest, RemotePrincipal, StreamEvidence,
+};
+use waddle_server::test_support::WebSocketLocalAccounts;
 use waddle_ws_test_support::iq::{round_trip, send_iq, send_stanza};
-use waddle_ws_test_support::stanza::{get, is_result, own_set, result_payload};
+use waddle_ws_test_support::stanza::{get, is_result, own_set, pubsub_items, result_payload};
 use waddle_xmpp::pubsub::NodeConfig;
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::xcal::PUBSUB_NODE_EVENTS;
-use xmpp_parsers::message::{Message, MessageType};
+use xmpp_parsers::iq::Iq;
+use xmpp_parsers::message::{Lang, Message, MessageType};
 use xmpp_parsers::minidom::Element;
 use xmpp_parsers::ns;
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
 
 const BOB: &str = "bob@localhost";
 const GUS: &str = "gus@second.test";
+/// A room of `localhost`, and an occupant of it.
+const ROOM: &str = "event-1@muc.localhost";
+const OCCUPANT: &str = "event-1@muc.localhost/bob";
 /// How long a case waits before concluding that nothing arrives.
 const QUIET: Duration = Duration::from_secs(2);
 
@@ -295,6 +303,109 @@ async fn the_route_takes_an_invitation_from_a_room_alone() {
         Some(("event-1@muc.localhost".to_owned(), BOB.to_owned()))
     );
     assert_eq!(invitation(&mut gus, QUIET).await, None);
+}
+
+/// What a room of `localhost` sends, as the route between the tenants hands
+/// it to Gus's side.
+fn room_principal(from: &str) -> RemotePrincipal {
+    let own = StreamEvidence::co_hosted();
+    let principal = RemotePrincipal::carried(CarriedPrincipal {
+        address: from.parse().expect("address"),
+        strength: own.strength(),
+        trust_profile: own.trust_profile(),
+        generation: uuid::Uuid::nil(),
+    });
+    principal.expect("a canonical address")
+}
+
+/// The receiving side does not rely on the sending one: of all that could
+/// come from a co-hosted room's address, it takes the bare room's invitation.
+#[tokio::test]
+async fn the_invitee_s_side_takes_no_other_stanza_from_a_co_hosted_room() {
+    let server = hosting().await;
+    let mut gus_client = gus(&server).await;
+    let accounts = WebSocketLocalAccounts::new(&server.state);
+    let gus: Jid = GUS.parse().expect("address");
+
+    let message = |from: &str, type_: MessageType, text: &str| {
+        let mut message = Message::new(Some(gus.clone()));
+        message.from = Some(from.parse().expect("address"));
+        message.type_ = type_;
+        message.bodies.insert(Lang::new(), text.to_owned());
+        Stanza::Message(message)
+    };
+    let mut subscribe = Presence::new(PresenceType::Subscribe);
+    subscribe.from = Some(ROOM.parse().expect("address"));
+    subscribe.to = Some(gus.clone());
+    let refused = [
+        (ROOM, message(ROOM, MessageType::Chat, "chat")),
+        (ROOM, message(ROOM, MessageType::Normal, "normal")),
+        (ROOM, message(ROOM, MessageType::Headline, "headline")),
+        (OCCUPANT, message(OCCUPANT, MessageType::Chat, "private")),
+        (OCCUPANT, Stanza::Message(invite_from(OCCUPANT, BOB))),
+        (ROOM, Stanza::Presence(subscribe)),
+    ];
+    let mut taken = Vec::new();
+    for (from, stanza) in refused {
+        let principal = room_principal(from);
+        let case = format!("{stanza:?}");
+        let answers = accounts
+            .receive(&principal, &gus, stanza, &AccountWork::new())
+            .await;
+        let arrived = gus_client
+            .receives(Duration::from_millis(500), |stanza| {
+                stanza
+                    .attr("from")
+                    .is_some_and(|from| from.starts_with(ROOM))
+            })
+            .await;
+        if arrived.is_some() || !answers.is_empty() {
+            taken.push(case);
+        }
+    }
+    assert!(taken.is_empty(), "{taken:#?}");
+
+    let invite = Stanza::Message(invite_from(ROOM, BOB));
+    accounts
+        .receive(&room_principal(ROOM), &gus, invite, &AccountWork::new())
+        .await;
+    let arrived = invitation(&mut gus_client, ARRIVES).await;
+    assert_eq!(arrived, Some((ROOM.to_owned(), BOB.to_owned())));
+}
+
+/// A room asks an account of another tenant nothing: neither a resource,
+/// whatever room it is in, nor the account's profile.
+#[tokio::test]
+async fn the_invitee_s_side_answers_no_request_of_a_co_hosted_room() {
+    let server = hosting().await;
+    let _gus = gus(&server).await;
+    let accounts = WebSocketLocalAccounts::new(&server.state);
+    let phone: FullJid = "gus@second.test/phone".parse().expect("address");
+    let gus = phone.to_bare();
+
+    let mut taken = Vec::new();
+    for from in [ROOM, OCCUPANT] {
+        let principal = room_principal(from);
+        if accounts.admits(&principal, &gus) {
+            taken.push(format!("{from} is admitted"));
+        }
+        for occupies in [true, false] {
+            if accounts.admits_request(&principal, &phone, occupies).await {
+                taken.push(format!("{from} asks a resource ({occupies})"));
+            }
+        }
+        let mut read = get("nick", GUS, pubsub_items(ns::NICK));
+        if let Iq::Get { from: sender, .. } = &mut read {
+            *sender = Some(from.parse().expect("address"));
+        }
+        let answer = accounts
+            .answer_bare_request(&principal, &gus, read, ProfileRequest::NickItems)
+            .await;
+        if let Some(answer) = answer {
+            taken.push(format!("{from} reads a profile: {answer:?}"));
+        }
+    }
+    assert!(taken.is_empty(), "{taken:#?}");
 }
 
 /// A server with one tenant has no visitors to invite, and does not say it

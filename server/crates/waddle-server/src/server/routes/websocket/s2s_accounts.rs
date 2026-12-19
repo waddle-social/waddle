@@ -80,7 +80,9 @@ use crate::db::Database;
 use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness};
 use crate::pubsub_authz::{denied_read_error, pep_read_decision, ContactDirectory, ReadDecision};
 use crate::s2s::remote_content::{sanitize_message, RemoteSource};
-use crate::s2s::route::{AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal};
+use crate::s2s::route::{
+    is_room_invitation, AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal,
+};
 use crate::server::routes::interpret::{
     deliver_peer_to_full_with_registered_remote, FullJidDeliveryOutcome,
 };
@@ -141,7 +143,10 @@ impl LocalAccounts for WebSocketLocalAccounts {
         let Some(state) = self.state.upgrade() else {
             return Vec::new();
         };
-        if !admits_at(&state, &to.to_bare(), principal) {
+        let account = to.to_bare();
+        if !is_visitor_invitation(&state, &account, principal, &stanza)
+            && !admits_at(&state, &account, principal)
+        {
             telemetry::not_admitted();
             return Vec::new();
         }
@@ -312,27 +317,14 @@ pub(crate) async fn answer_profile_read(
     answer_profile(state, principal, account, iq, request).await
 }
 
-/// Whether `principal` is admitted now under the tenant `account` is at: by
-/// its domain, or as a room of another tenant of this process.
+/// Whether `principal`'s domain is admitted now under the tenant `account`
+/// is at.
 pub(crate) fn admits_at(
     state: &WebSocketState,
     account: &BareJid,
     principal: &RemotePrincipal,
 ) -> bool {
     let evidence = PrincipalEvidence::of(principal);
-    // The loopback carries nothing from a co-hosted tenant's room to an
-    // account but the room's own invitation, and a tenant of this process
-    // needs no snapshot admission.
-    if matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
-        && state
-            .deps
-            .app_state
-            .tenant_resolver
-            .host_of_visitor(principal.account().as_bare_jid(), account)
-            .is_some()
-    {
-        return true;
-    }
     let Some(witness) = super::handlers::presence::principal_witness(
         state,
         account,
@@ -349,6 +341,36 @@ pub(crate) fn admits_at(
         }
         PrincipalWitness::Remote(remote) => remote.admission().is_ok(),
     }
+}
+
+/// Whether `stanza` is the mediated invitation (XEP-0045 §7.8.2) a room of
+/// another tenant of this process sends `account` from its bare address:
+/// the one thing such a room sends an account. The tenants of one process
+/// need no snapshot admission, but `principal`'s domain is a room service
+/// and no account's, so [`admits_at`] does not admit it.
+fn is_visitor_invitation(
+    state: &WebSocketState,
+    account: &BareJid,
+    principal: &RemotePrincipal,
+    stanza: &Stanza,
+) -> bool {
+    let Stanza::Message(message) = stanza else {
+        return false;
+    };
+    let room = principal.account().as_bare_jid();
+    is_room_invitation(message)
+        && principal.address().resource().is_none()
+        && room.node().is_some()
+        && matches!(
+            PrincipalEvidence::of(principal),
+            PrincipalEvidence::Stream(stream) if stream.is_co_hosted()
+        )
+        && state
+            .deps
+            .app_state
+            .tenant_resolver
+            .host_of_visitor(room, account)
+            .is_some()
 }
 
 /// Whether `account` is an account of the tenant it is at that has not been
