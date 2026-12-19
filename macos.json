@@ -1,13 +1,13 @@
 {
   "release": null,
   "unstable": {
-    "build": 29961129,
+    "build": 29962059,
     "version": "0.1.0",
-    "length": 56976090,
-    "edSignature": "ZR00Mr8X4dChtVExY+CYgK8a3KellDMfdez++MeCuc8f2S4ckPCYlAuddVct9d9j5WZUYH6jYUTKPm/LLBHSDg==",
+    "length": 56976608,
+    "edSignature": "u0R+Eptqu4ZJU0ZsJTA07abrf05IEQL3P2RhpPZcBBM/8PNKKejm8NU+uXPS43Jo7uqCdBi8TxIQYPoHtrGYAw==",
     "minimumSystemVersion": "14.0",
-    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29961129-d010fed/waddle-macos.dmg",
-    "notes": "fix(chat): rejoin a 1:1 call after a reload with a fresh token (#3738)",
-    "publishedAt": "2026-12-19T08:21:37.979Z"
+    "url": "https://github.com/waddle-social/waddle/releases/download/macos-b29962059-29a09bf/waddle-macos.dmg",
+    "notes": "feat(server): admit attendees of co-hosted tenants to meeting rooms (#3741)",
+    "publishedAt": "2026-12-19T23:53:39.129Z"
   }
 }
