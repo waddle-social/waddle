@@ -131,8 +131,10 @@
     "infrastructure/waddle.cloud/rules/**",
     "infrastructure/waddle.cloud/scripts/check_livekit_chart.sh",
     "infrastructure/waddle.cloud/scripts/check_published_substitutions.py",
+    "infrastructure/waddle.cloud/scripts/publish_gitops.py",
     "infrastructure/waddle.cloud/scripts/publish_livekit_chart.py",
     "infrastructure/waddle.cloud/scripts/test_check_published_substitutions.py",
+    "infrastructure/waddle.cloud/scripts/test_publish_gitops.py",
     "infrastructure/waddle.cloud/scripts/test_publish_livekit_chart.py",
     "infrastructure/waddle.cloud/scripts/validate-dashboards.sh"
   ],
