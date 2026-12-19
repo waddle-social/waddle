@@ -270,6 +270,9 @@ archives a room.
   an invitation that could not be sent. At most 32 invitations from one room
   to one other tenant wait to be sent at once; more than that in one publish
   may be dropped.
+- An attendee who was listed before their tenant became co-hosted, or before
+  the server admitted co-hosted attendees, is not admitted to a room that is
+  already provisioned: take them off the event and add them again.
 - The web client does not show a mediated invitation yet, so a person who uses
   it needs the room's address from the organiser.
 
