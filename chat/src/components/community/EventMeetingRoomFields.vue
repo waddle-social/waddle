@@ -1,11 +1,17 @@
 <script setup lang="ts">
-import { useId } from "vue";
+import { computed, useId } from "vue";
 import { css } from "styled-system/css";
 import { formClasses as f } from "@/components/modals/form-classes";
 import { usePeoplePicker } from "@/components/modals/use-people-picker";
 import PeoplePicker from "@/components/ui/PeoplePicker.vue";
 import type { UserSearchResult } from "@/lib/chat-types";
-import { MEETING_ROOM_ACCESS_NOTE, onAccountServer, type InvitedPerson } from "@/lib/xmpp/meeting-room";
+import {
+  accountElsewhere,
+  INVITED_ELSEWHERE_NOTE,
+  MEETING_ROOM_ACCESS_NOTE,
+  onAccountServer,
+  type InvitedPerson,
+} from "@/lib/xmpp/meeting-room";
 import type { RosterContact } from "@/lib/xmpp/types";
 
 /**
@@ -25,8 +31,8 @@ const props = defineProps<{
   /** Never offered: the organiser is in the room already. */
   exclude?: readonly (string | null | undefined)[];
   /**
-   * The account inviting. Only people on its server are offered: the
-   * server gives nobody else the room.
+   * The account inviting. Only people on its server are offered; someone on
+   * another server is added by typing their full address.
    */
   accountJid?: string | null;
 }>();
@@ -38,9 +44,13 @@ const picker = usePeoplePicker({
   contacts: () => props.contacts,
   exclude: () => props.exclude ?? [],
   only: (jid) => onAccountServer(jid, props.accountJid),
+  typedAddress: (text) => accountElsewhere(text, props.accountJid),
   active: () => enabled.value,
   picked: invited,
 });
+/** Someone on another server is on the list, or about to be. */
+const invitesElsewhere = computed(() =>
+  [...invited.value, ...picker.candidates.value].some((person) => !!accountElsewhere(person.jid, props.accountJid)));
 
 const ui = {
   root: css({ display: "flex", flexDirection: "column", gap: "3", pt: "3", borderTop: "1px solid {colors.border.soft}" }),
@@ -70,9 +80,10 @@ const ui = {
         :input-id="inputId"
         label="Invite people"
         picked-label="People invited"
-        hint="Search for people on this server, or pick from your contacts here."
-        none-offered="Nobody you can invite matched. Only other people on this server can be invited."
+        hint="Search for people on this server, or type the full address of someone on another server."
+        none-offered="Nobody you can invite matched. To invite someone on another server, type their full address."
       />
+      <p v-if="invitesElsewhere" :class="f.caption">{{ INVITED_ELSEWHERE_NOTE }}</p>
       <p v-if="hasRoom" :class="f.caption">Someone you take off this list stays in the room until an owner removes them there.</p>
     </template>
   </div>

@@ -58,7 +58,16 @@ describe("EventMeetingRoomFields", () => {
     expect(html).not.toContain("Invite people");
   });
 
-  test("only people on the inviter's own server are offered: the server gives nobody else the room", async () => {
+  test("inviting someone on another server says what they can and cannot do", async () => {
+    const note = "People on another server only get in if this server also runs their community. They can enter the room and chat, but not join its call yet.";
+    const here = { jid: "bob@example.com", label: "bob" };
+    const elsewhere = { jid: "gus@second.example", label: "gus@second.example" };
+    const html = await render({ enabled: true, invited: [here, elsewhere], accountJid: "ada@example.com/web" });
+    expect(html).toContain(note);
+    expect(await render({ enabled: true, invited: [here], accountJid: "ada@example.com/web" })).not.toContain(note);
+  });
+
+  test("only people on the inviter's own server are offered unasked; anyone else is added by full address", async () => {
     const contacts = [
       { jid: "bob@example.com", name: "Bob", subscription: "both" },
       { jid: "eve@elsewhere.example", name: "Eve", subscription: "both" },
@@ -66,6 +75,6 @@ describe("EventMeetingRoomFields", () => {
     const html = await render({ enabled: true, contacts, accountJid: "ada@example.com/web" });
     expect(html).toContain("Bob");
     expect(html).not.toContain("Eve");
-    expect(html).toContain("Search for people on this server");
+    expect(html).toContain("Search for people on this server, or type the full address of someone on another server.");
   });
 });
