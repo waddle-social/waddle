@@ -10,13 +10,14 @@ Render the bundle locally before publishing:
 kubectl kustomize infrastructure/waddle.cloud/gitops
 ```
 
-Publish it manually:
+Publish it manually, together with the SFU bundle it pins (needs `flux` and
+`yq`):
 
 ```bash
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USERNAME --password-stdin
 
-flux push artifact oci://ghcr.io/waddle-social/waddle/gitops:latest \
-  --path="./infrastructure/waddle.cloud/gitops" \
+python3 infrastructure/waddle.cloud/scripts/publish_gitops.py \
+  infrastructure/waddle.cloud/gitops \
   --source="$(git config --get remote.origin.url)" \
   --revision="$(git rev-parse --short HEAD)"
 ```
@@ -29,6 +30,17 @@ flux pull artifact oci://ghcr.io/waddle-social/waddle/gitops:latest \
 
 find /tmp/waddle-gitops-artifact -maxdepth 2 -type f | sort
 ```
+
+## The SFU bundle
+
+`livekit-sfu/` is a bundle of its own, `gitops-livekit-sfu`. `gitopsPush`
+publishes it first and writes its digest into `livekit-sfu-source.yaml` of the
+root bundle it publishes next, so the cluster changes SFU bundle only when it
+applies a new root bundle. Pushing `gitops-livekit-sfu:latest` on its own
+changes nothing in production. The file in Git has no digest.
+
+This keeps the two bundles in step. It is not a defence against stolen
+registry credentials: the root bundle itself is followed by its `latest` tag.
 
 ## Image rollouts
 
