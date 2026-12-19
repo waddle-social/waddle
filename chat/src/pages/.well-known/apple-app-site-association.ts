@@ -1,0 +1,17 @@
+import type { APIRoute } from "astro";
+
+/**
+ * Lets the Waddle app for Mac, iPad and iPhone open meeting links itself
+ * (Apple's universal links). The app names this domain in its Associated
+ * Domains entitlement (`apps/apple/project.yml`); the system then asks here
+ * whether the domain agrees, and for which paths. It follows no redirect.
+ */
+export const GET = (() =>
+  Response.json(
+    {
+      applinks: {
+        details: [{ appIDs: ["F469T889XJ.social.waddle.app"], components: [{ "/": "/meet/*" }] }],
+      },
+    },
+    { headers: { "content-type": "application/json" } },
+  )) satisfies APIRoute;
