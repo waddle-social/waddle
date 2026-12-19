@@ -18,6 +18,10 @@ public enum MeetingState: Equatable, Sendable {
 }
 
 extension MeetingState {
+    var isOpen: Bool {
+        if case .open = self { true } else { false }
+    }
+
     /// How long before its start a meeting can be joined.
     static let opensAhead: TimeInterval = 15 * 60
     /// How far ahead the next date is looked for.
@@ -49,6 +53,25 @@ extension MeetingState {
         let starts = ([event.start] + event.changed.map(\.start)).compactMap { $0?.date(in: timeZone) }
         let first = starts.min().flatMap { $0 < now ? $0 : nil }
         self = .ended(event, first.flatMap { dates($0..<now).last })
+    }
+
+    /// "Starts in 45 minutes", "Starts tomorrow". Minutes and hours round
+    /// up, so a meeting never reads as starting sooner than it does; days
+    /// are calendar days in `timeZone`.
+    public static func countdown(to start: Date, at now: Date, timeZone: TimeZone) -> String {
+        let away = max(0, start.timeIntervalSince(now))
+        if away <= 90 * 60 { return "Starts in \(count(max(1, Int((away / 60).rounded(.up))), "minute"))" }
+        if away <= 12 * 3_600 { return "Starts in \(count(Int((away / 3_600).rounded(.up)), "hour"))" }
+        let days = CalendarDay(now, in: timeZone).distance(to: CalendarDay(start, in: timeZone))
+        return switch days {
+        case 0: "Starts today"
+        case 1: "Starts tomorrow"
+        default: "Starts in \(count(days, "day"))"
+        }
+    }
+
+    private static func count(_ count: Int, _ unit: String) -> String {
+        "\(count) \(unit)\(count == 1 ? "" : "s")"
     }
 
     /// When time alone next changes this; nil when it never does.

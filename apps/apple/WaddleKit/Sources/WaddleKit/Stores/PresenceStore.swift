@@ -77,7 +77,7 @@ public final class PresenceStore {
     private typealias Roster = ObservedDictionary<String, Occupant>
     @ObservationIgnored private var rosters: [BareJID: Roster] = [:]
     @ObservationIgnored private var resources: [BareJID: [String: ContactPresence]] = [:]
-    @ObservationIgnored private var roomJoinWaiters: [BareJID: GroupCallWaiter<Bool>] = [:]
+    @ObservationIgnored private var roomJoinWaiters: [BareJID: GroupCallWaiter<RoomJoinAnswer>] = [:]
     /// Counts changes to `activities`, so a lookup can tell whether one
     /// came after it began.
     @ObservationIgnored private var activityClock = 0
@@ -195,13 +195,30 @@ public final class PresenceStore {
         activityChangedAt.removeAll()
     }
 
+    /// What a room answered to our join.
+    enum RoomJoinAnswer: Equatable, Sendable {
+        case joined
+        case refused(condition: String?)
+    }
+
+    /// The room's answer to the join on its way, waited for from now on:
+    /// ask for it before sending the join, or a quick refusal is missed.
+    func nextJoinAnswer(of room: BareJID) -> GroupCallWaiter<RoomJoinAnswer> {
+        let waiter = roomJoinWaiters[room] ?? GroupCallWaiter()
+        roomJoinWaiters[room] = waiter
+        return waiter
+    }
+
+    /// Nil without an answer: in ten seconds, or before the stream ended.
+    func wait(for waiter: GroupCallWaiter<RoomJoinAnswer>, of room: BareJID) async -> RoomJoinAnswer? {
+        let answer = await waiter.wait(timeout: .seconds(10))
+        if roomJoinWaiters[room] === waiter { roomJoinWaiters[room] = nil }
+        return answer
+    }
+
     func waitForRoomJoin(_ room: BareJID) async -> Bool {
         if joinedRooms.contains(room) { return true }
-        let waiter = roomJoinWaiters[room] ?? GroupCallWaiter<Bool>()
-        roomJoinWaiters[room] = waiter
-        let joined = await waiter.wait(timeout: .seconds(10)) == true
-        if roomJoinWaiters[room] === waiter { roomJoinWaiters[room] = nil }
-        return joined && !Task.isCancelled
+        return await wait(for: nextJoinAnswer(of: room), of: room) == .joined && !Task.isCancelled
     }
 
     private func roster(of room: BareJID) -> Roster {
@@ -214,6 +231,7 @@ public final class PresenceStore {
     private func applyOccupant(_ presence: WirePresence, room: BareJID) -> Update {
         if case let .error(condition) = presence.kind {
             guard !joinedRooms.contains(room) else { return .updateRejected }
+            roomJoinWaiters.removeValue(forKey: room)?.resolve(.refused(condition: condition))
             markLeft(room)
             return .joinFailed(room: room, condition: condition)
         }
@@ -237,7 +255,7 @@ public final class PresenceStore {
             }
             if isSelf, !joinedRooms.contains(room) {
                 joinedRooms.insert(room)
-                roomJoinWaiters.removeValue(forKey: room)?.resolve(true)
+                roomJoinWaiters.removeValue(forKey: room)?.resolve(.joined)
                 return .joined(room: room)
             }
             return .occupant(room: room)

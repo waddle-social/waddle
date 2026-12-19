@@ -126,3 +126,21 @@ struct MeetingStateTests {
             title: event.title)
     }
 }
+
+struct MeetingCountdownTests {
+    /// Monday 1 March 2027, 22:00 in Oslo.
+    private let start = Date(timeIntervalSince1970: 1_803_934_800)
+    private let zone = TimeZone(identifier: "Europe/Oslo")!
+
+    /// Minutes and hours round up, so a meeting never reads as starting
+    /// sooner than it does.
+    @Test(arguments: [
+        (20, "Starts in 1 minute"), (60, "Starts in 1 minute"), (61, "Starts in 2 minutes"),
+        (45 * 60, "Starts in 45 minutes"), (90 * 60, "Starts in 90 minutes"), (90 * 60 + 1, "Starts in 2 hours"),
+        (12 * 3_600, "Starts in 12 hours"), (21 * 3_600, "Starts today"), (23 * 3_600, "Starts tomorrow"),
+        (46.5 * 3_600, "Starts in 2 days"),
+    ] as [(TimeInterval, String)])
+    func saysHowFarOffAMeetingIs(_ ahead: TimeInterval, _ text: String) {
+        #expect(MeetingState.countdown(to: start, at: start - ahead, timeZone: zone) == text)
+    }
+}
