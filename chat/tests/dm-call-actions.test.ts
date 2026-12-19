@@ -327,6 +327,29 @@ describe("startDmCallAction", () => {
       .toBeNull();
   });
 
+  test("an ended session's refusal keeps the peer's new call", async () => {
+    acceptedCall("ended-away");
+    const sender = refreshingSender(() => {
+      // Bob hung up while alice was away and calls again meanwhile.
+      applyDmCallEvent({
+        event: { kind: "propose", from: "bob@waddle.test/phone", sid: "call-back", media: { audio: true, video: false } },
+        selfBareJid: "alice@waddle.test",
+        to: "alice@waddle.test/web",
+        timestamp: "2026-05-26T12:00:01.000Z",
+        now: new Date("2026-05-26T12:00:01.000Z"),
+      });
+      return Promise.reject(Object.assign(new Error("No live call"), { condition: "item-not-found" }));
+    });
+    expect(await resumeDmCallActivity({
+      peerBareJid: "bob@waddle.test",
+      getSender: () => sender,
+      getSelfFullJid: () => "alice@waddle.test/web",
+      now: new Date("2026-05-26T12:00:01.000Z"),
+    })).toBe(false);
+    expect(readDmCallActivity("bob@waddle.test", new Date("2026-05-26T12:00:01.000Z"), "alice@waddle.test/web")?.sid)
+      .toBe("call-back");
+  });
+
   test("keeps the activity when the refresh fails for another reason", async () => {
     acceptedCall("retry-later");
     const sender = refreshingSender(() =>

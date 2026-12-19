@@ -157,7 +157,13 @@ media, so the session cannot be rejoined after it. The
 request must come from the connection that owns the requester's resource,
 the tenant's calls policy must allow the mint, and each bare JID has its
 own refresh budget, sized as the session-terminate one. The new token has its own hash, so the
-rejoin is not matched against the revoked one. The server advertises the
+rejoin is not matched against the revoked one.
+
+The refresh answers `service-unavailable`, to be retried, while the
+requester's previous connection is still in the media. A departure revokes every token minted before
+LiveKit observed it, and a lingering connection (a crash, a dropped network,
+a duplicate identity evicted on rejoin) is observed after the mint, so a
+token minted then would be revoked with it. The server advertises the
 namespace with its other call features.
 
 ## Drain operation

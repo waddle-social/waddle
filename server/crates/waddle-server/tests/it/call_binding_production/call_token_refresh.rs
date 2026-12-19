@@ -353,6 +353,35 @@ async fn a_rejoin_with_the_token_held_before_leaving_is_ejected() {
 }
 
 #[tokio::test]
+async fn a_refresh_waits_while_the_previous_connection_is_in_the_call() {
+    // LiveKit would report that connection's departure after the mint, and
+    // a departure revokes every token minted before it.
+    let call = a_call_bob_left().await;
+    let fresh =
+        reply(&dispatch_bound_iq(&call.state, &call.bob, refresh_request(SID, &call.alice)).await)
+            .expect("bob gets a fresh token");
+    // The rejoin comes after the reload's leave, not in the same second.
+    let mut rejoin = media_event(
+        "participant_joined",
+        "EV_bob_back",
+        &call.call,
+        &call.bob,
+        "PA_bob_back",
+        &claims(&fresh).attributes,
+    );
+    rejoin["createdAt"] = (chrono::Utc::now().timestamp() + 2).to_string().into();
+    assert_eq!(
+        deliver_audit_webhook(&call.app, rejoin).await,
+        axum::http::StatusCode::OK
+    );
+    // Bob reloads again while that connection lingers in LiveKit.
+    assert_eq!(
+        reply(&dispatch_bound_iq(&call.state, &call.bob, refresh_request(SID, &call.alice)).await),
+        Err("service-unavailable".to_owned())
+    );
+}
+
+#[tokio::test]
 async fn only_a_party_of_a_live_session_gets_a_token() {
     let call = a_call_bob_left().await;
     let carol: FullJid = "carol@example.com/web".parse().expect("carol");
@@ -361,6 +390,8 @@ async fn only_a_party_of_a_live_session_gets_a_token() {
         (&carol, &call.alice, SID),
         (&call.bob, &alice_phone, SID),
         (&call.bob, &call.alice, "another-session"),
+        // Alice, who is in the call, cannot name herself as the peer.
+        (&call.alice, &call.alice, SID),
     ] {
         assert_eq!(
             reply(&dispatch_bound_iq(&call.state, from, refresh_request(sid, peer)).await),

@@ -112,7 +112,8 @@ async fn issue(
             "No live call with that peer and session.",
         ))
     };
-    if request.peer.domain() != sender.domain() {
+    // A party's peer is another full JID on its own domain.
+    if request.peer.domain() != sender.domain() || request.peer == *sender {
         return Err(no_call());
     }
     // Each request costs durable reads and a mint; charge it first.
@@ -175,6 +176,12 @@ async fn issue(
 /// The live binding of the session `request` names that admitted both
 /// parties and still has the peer in its media. The session's call id is
 /// scoped by its initiator, either party.
+///
+/// While the requester's previous connection is still in the media, the
+/// refresh waits: LiveKit reports that connection's departure after the
+/// mint when it lingers (a crash, a dropped network, or a duplicate
+/// identity evicted on rejoin), and a departure revokes every token minted
+/// before it, the fresh one too.
 async fn admitted_binding(
     manager: &CallBindingManager,
     request: &CallTokenRefresh,
@@ -202,13 +209,21 @@ async fn admitted_binding(
             .participant_snapshot_for_call(&call, binding.id)
             .await
             .map_err(|_| provider_unavailable())?;
-        if snapshot.is_some_and(|snapshot| {
-            snapshot.has_admission_for(sender_identity)
-                && snapshot.has_admission_for(peer_identity)
-                && snapshot.is_in_call(peer_identity)
-        }) {
-            return Ok(Some((call, binding)));
+        let Some(snapshot) = snapshot else {
+            continue;
+        };
+        if !(snapshot.has_admission_for(sender_identity)
+            && snapshot.has_admission_for(peer_identity)
+            && snapshot.is_in_call(peer_identity))
+        {
+            continue;
         }
+        if snapshot.is_in_call(sender_identity) {
+            return Err(Box::new(service_unavailable_iq_error(
+                "the previous connection is still in the call; please retry once it leaves",
+            )));
+        }
+        return Ok(Some((call, binding)));
     }
     Ok(None)
 }

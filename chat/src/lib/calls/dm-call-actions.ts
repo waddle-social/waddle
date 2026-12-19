@@ -158,7 +158,7 @@ export async function resumeDmCallActivity(options: {
     join = await outboundCalls.refreshToken(sender, activity.remoteFullJid, activity.sid);
   } catch (error) {
     // The server knows no live call for this session: it ended while away.
-    if (stanzaErrorContext(error).condition === "item-not-found") clearDmCallActivity(peer);
+    if (stanzaErrorContext(error).condition === "item-not-found") clearDmCallActivity(peer, activity.sid);
     return false;
   }
   // The peer may have hung up, or another call begun, while the token came.

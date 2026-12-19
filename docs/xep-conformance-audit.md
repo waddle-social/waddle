@@ -210,7 +210,8 @@ applies and what the wire commitment is.
   `forbidden` when the requester's
   connection no longer owns its resource or the tenant refuses calls;
   `service-unavailable` while the provider or a departure write is not
-  ready; `policy-violation` (`wait`) past its own per-bare-JID budget, sized
+  ready, or while the requester's previous connection is still in the
+  media; `policy-violation` (`wait`) past its own per-bare-JID budget, sized
   as the session-terminate one.
 - **Advert**: `Feature::waddle_call_token()` in `call_features()`.
 - **Why a Waddle namespace?** XEP-0166 carries a transport credential only
