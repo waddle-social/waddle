@@ -230,8 +230,9 @@ rollback, use Git:
 
    ```sh
    flux reconcile source oci bootstrap -n flux-system
-   # Wait until this prints the digest at the end of the gitopsPush log.
-   kubectl -n flux-system get ocirepository livekit-sfu -o jsonpath='{.spec.ref.digest}{"\n"}'
+   # Wait until this prints the digest at the end of the gitopsPush log, twice.
+   kubectl -n flux-system get ocirepository livekit-sfu \
+     -o jsonpath='{.spec.ref.digest}{"\n"}{.status.artifact.revision}{"\n"}'
    flux reconcile kustomization infra-livekit-sfu -n flux-system
    flux reconcile helmrelease livekit-sfu -n livekit --with-source
    ```

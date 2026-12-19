@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Tests for publish_gitops.py, run as a program against a fake flux."""
 
-import filecmp
 import json
 import os
 from pathlib import Path
@@ -32,6 +31,10 @@ if os.environ.get("FAKE_FLUX_FAIL") in sys.argv[3]:
 if flags.get("output") == "json":
     print(os.environ["FAKE_FLUX_REPORT"])
 """
+
+
+def contents(tree):
+    return {path.relative_to(tree): path.read_bytes() for path in tree.rglob("*") if path.is_file()}
 
 
 class PublishGitopsTest(unittest.TestCase):
@@ -87,11 +90,11 @@ class PublishGitopsTest(unittest.TestCase):
     def test_only_the_published_copy_is_changed(self):
         self.publish()
 
-        compare = filecmp.dircmp(self.root / "pushed-1", GITOPS)
-        self.assertEqual(["livekit-sfu-source.yaml"], compare.diff_files)
-        self.assertEqual([], compare.left_only + compare.right_only)
-        committed = (GITOPS / "livekit-sfu-source.yaml").read_bytes()
-        self.assertEqual(committed, (self.gitops / "livekit-sfu-source.yaml").read_bytes())
+        published, committed = contents(self.root / "pushed-1"), contents(GITOPS)
+        self.assertEqual(committed.keys(), published.keys())
+        changed = [str(path) for path in committed if published[path] != committed[path]]
+        self.assertEqual(["livekit-sfu-source.yaml"], changed)
+        self.assertEqual(committed, contents(self.gitops))
 
 
 if __name__ == "__main__":
