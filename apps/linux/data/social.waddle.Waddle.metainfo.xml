@@ -39,7 +39,7 @@
   <releases>
     <release version="0.1.0" date="2026-10-18">
       <description>
-        <p>First scaffold: sign-in with your community's provider and an adaptive shell.</p>
+        <p>GPUI and gpui-kit desktop client for Waddle communities.</p>
       </description>
     </release>
   </releases>

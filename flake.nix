@@ -366,7 +366,7 @@
           export PATH="${pkgs.lib.makeBinPath [ pkgs.mold ]}:$PATH"
           exec "$@" -C linker-features=-lld -C link-arg=-fuse-ld=mold
         '';
-      # Waddle for Linux (apps/linux): the GTK4 + libadwaita client, built as
+      # Waddle for Linux (apps/linux): the GPUI + gpui-kit client, built as
       # `packages.<system>.linux` so `nix build .#linux` and `nix run .#linux`
       # work. It is its own Cargo workspace and reaches the shared client
       # crates in server/ by path, so the source is those crates plus the app.
@@ -377,6 +377,34 @@
         pkgs.makeFontsConf {
           fontDirectories = [ ./apps/linux/data/fonts ];
         };
+      waddleLinuxRuntimeLibs =
+        pkgs:
+        with pkgs;
+        [
+          # GPUI / gpui-kit Wayland, X11, Vulkan, and font rendering libraries.
+          wayland
+          vulkan-headers
+          vulkan-loader
+          libxcb
+          libxkbcommon
+          fontconfig
+          freetype
+          libx11
+          libxcursor
+          libxi
+          libxrandr
+          # libwebrtc opens PulseAudio and ALSA at run time, and loads the
+          # screen-capture libraries lazily. webrtc-sys also links glib-2.0.
+          glib
+          libpulseaudio
+          alsa-lib
+          libdrm
+          libgbm
+          libxfixes
+          libxdamage
+          libxcomposite
+          libxext
+        ];
       mkWaddleLinux =
         pkgs:
         let
@@ -420,20 +448,7 @@
                 unzip -q "$src" -d "$TMPDIR/unpacked"
                 mv "$TMPDIR/unpacked/${webrtcArchive.triple}" "$out"
               '';
-          # libwebrtc opens PulseAudio and ALSA at run time, and loads the
-          # screen-capture libraries lazily.
-          runtimeLibs = [
-            pkgs.libpulseaudio
-            pkgs.alsa-lib
-            pkgs.libdrm
-            pkgs.libgbm
-            pkgs.libx11
-            pkgs.libxfixes
-            pkgs.libxdamage
-            pkgs.libxrandr
-            pkgs.libxcomposite
-            pkgs.libxext
-          ];
+          runtimeLibs = waddleLinuxRuntimeLibs pkgs;
         in
         craneLib.buildPackage {
           pname = "waddle-linux";
@@ -459,23 +474,22 @@
           cargoArtifacts = null;
           nativeBuildInputs = [
             pkgs.pkg-config
-            pkgs.blueprint-compiler
-            pkgs.wrapGAppsHook4
+            pkgs.makeWrapper
           ];
-          buildInputs = [
-            pkgs.gtk4
-            pkgs.libadwaita
-            pkgs.gdk-pixbuf
-            pkgs.glib
-          ]
-          ++ runtimeLibs;
+          buildInputs = runtimeLibs ++ [ pkgs.openssl ];
           env.LK_CUSTOM_WEBRTC = "${webrtc}";
-          # The Polar Huddle fonts (SIL OFL): GTK has no @font-face, so the
-          # wrapper points fontconfig at a config that adds them to the
-          # system's. `--set-default` leaves a user's own FONTCONFIG_FILE be.
+          # GPUI loads Wayland/X11/Vulkan and libwebrtc loads PulseAudio/ALSA
+          # via dlopen at run time; `--set-default FONTCONFIG_FILE` adds the
+          # Polar Huddle fonts if the user has not set FONTCONFIG_FILE.
+          # Appending the flake's Mesa Vulkan ICDs via VK_ADD_DRIVER_FILES
+          # keeps `nix run .#linux` working when the host's /run/opengl-driver
+          # Mesa links a newer glibc than the flake, while still allowing host
+          # proprietary ICDs (e.g. NVIDIA) and explicit VK_DRIVER_FILES overrides.
           preFixup = ''
-            gappsWrapperArgs+=(--prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs})
-            gappsWrapperArgs+=(--set-default FONTCONFIG_FILE ${waddleFontsConf pkgs})
+            wrapProgram "$out/bin/waddle-linux" \
+              --prefix LD_LIBRARY_PATH : ${lib.makeLibraryPath runtimeLibs} \
+              --suffix VK_ADD_DRIVER_FILES : ${pkgs.mesa}/share/vulkan/icd.d \
+              --set-default FONTCONFIG_FILE ${waddleFontsConf pkgs}
           '';
           postInstall = ''
             install -Dm644 data/social.waddle.Waddle.desktop \
@@ -484,12 +498,10 @@
               "$out/share/metainfo/social.waddle.Waddle.metainfo.xml"
             install -Dm644 data/icons/hicolor/scalable/apps/social.waddle.Waddle.svg \
               "$out/share/icons/hicolor/scalable/apps/social.waddle.Waddle.svg"
-            install -Dm644 -t "$out/share/icons/hicolor/symbolic/actions" \
-              data/icons/hicolor/symbolic/actions/*.svg
             install -Dm644 -t "$out/share/fonts/truetype/waddle" data/fonts/*.ttf
           '';
           meta = {
-            description = "Waddle for Linux: a GTK4 + libadwaita client";
+            description = "Waddle for Linux: a GPUI + gpui-kit client";
             license = lib.licenses.agpl3Plus;
             mainProgram = "waddle-linux";
             platforms = [
@@ -1959,56 +1971,38 @@
             };
         }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          # Linux desktop client (apps/linux): its own shell so GTK never
-          # enters the server's CI closure.
-          linux = pkgs.mkShell {
-            shellHook =
-              builtins.readFile ./ci/cache/nix-shell-hook.sh
-              # `cargo run` is not wrapped by wrapGAppsHook4 like
-              # `nix run .#linux`, so GTK finds no icon theme or GSettings
-              # schemas unless they are on XDG_DATA_DIRS.
-              + ''
-                export XDG_DATA_DIRS="${pkgs.adwaita-icon-theme}/share:${pkgs.hicolor-icon-theme}/share:${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}:${pkgs.gsettings-desktop-schemas}/share/gsettings-schemas/${pkgs.gsettings-desktop-schemas.name}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-              '';
-            packages = [
-              rustToolchain
-              pkgs.pkg-config
-              pkgs.blueprint-compiler
-              pkgs.desktop-file-utils
-              pkgs.appstream
-              # Call media: libwebrtc's prebuilt archive (fetched by the
-              # livekit crate's build script) is built against Chromium's
-              # libc++, and its C++ bridges need clang 21 or later to
-              # compile against it.
-              pkgs.clang_21
-            ];
-            buildInputs = [
-              pkgs.gtk4
-              pkgs.libadwaita
-              # Decoding shared images within a pixel budget.
-              pkgs.gdk-pixbuf
-            ];
-            env.CXX = "${pkgs.clang_21}/bin/clang++";
-            # The Polar Huddle fonts, added to the system's. Outside nix,
-            # `cargo run` falls back to the system font.
-            env.FONTCONFIG_FILE = waddleFontsConf pkgs;
-            # The toolchain's linker leaves no runtime path to the GTK
-            # stack, so `cargo run` and tests that touch GTK need this to
-            # find the libraries. libwebrtc opens PulseAudio and ALSA at
-            # run time.
-            env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
-              pkgs.libpulseaudio
-              pkgs.alsa-lib
-              pkgs.gtk4
-              pkgs.libadwaita
-              pkgs.gdk-pixbuf
-              pkgs.glib
-              pkgs.graphene
-              pkgs.pango
-              pkgs.cairo
-              pkgs.harfbuzz
-            ];
-          };
+          # Linux desktop client (apps/linux): its own shell so desktop UI libs
+          # never enter the server's CI closure.
+          linux =
+            let
+              linuxToolchain = pkgs.rust-bin.fromRustupToolchainFile ./apps/linux/rust-toolchain.toml;
+              runtimeLibs = waddleLinuxRuntimeLibs pkgs;
+            in
+            pkgs.mkShell {
+              shellHook = builtins.readFile ./ci/cache/nix-shell-hook.sh;
+              packages = [
+                linuxToolchain
+                pkgs.pkg-config
+                pkgs.desktop-file-utils
+                pkgs.appstream
+                # Call media: libwebrtc's prebuilt archive (fetched by the
+                # livekit crate's build script) is built against Chromium's
+                # libc++, and its C++ bridges need clang 21 or later to
+                # compile against it.
+                pkgs.clang_21
+              ];
+              buildInputs = runtimeLibs ++ [ pkgs.openssl ];
+              env.CXX = "${pkgs.clang_21}/bin/clang++";
+              # The Polar Huddle fonts, added to the system's. Outside nix,
+              # embedded fonts are still registered with GPUI's text system.
+              env.FONTCONFIG_FILE = waddleFontsConf pkgs;
+              # Keep Vulkan ICD discovery compatible with the shell's glibc when
+              # the host's /run/opengl-driver Mesa links a newer glibc.
+              env.VK_ADD_DRIVER_FILES = "${pkgs.mesa}/share/vulkan/icd.d";
+              # The toolchain's linker leaves no runtime path to GPUI/libwebrtc
+              # dlopen'd libraries, so `cargo run` and tests need LD_LIBRARY_PATH.
+              env.LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath runtimeLibs;
+            };
         }
       );
     };
