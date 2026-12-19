@@ -182,25 +182,32 @@ private struct EventFacts: View {
             VStack(alignment: .leading, spacing: Theme.Spacing.s) {
                 if let occurrence {
                     let when = copy.when(occurrence)
-                    fact("calendar", when.date, detail: when.time)
+                    EventFactRow(symbol: "calendar", text: when.date, detail: when.time)
                 } else {
-                    fact("calendar", "No date yet")
+                    EventFactRow(symbol: "calendar", text: "No date yet")
                 }
                 if let rule = event.recurrence, let start = event.start {
-                    fact("repeat", copy.repeatSummary(rule, startingAt: start))
+                    EventFactRow(symbol: "repeat", text: copy.repeatSummary(rule, startingAt: start))
                 }
                 if let location = occurrence?.location ?? event.location {
-                    fact("mappin", location)
+                    EventFactRow(symbol: "mappin", text: location)
                 }
                 if let organizer = event.organizer {
-                    fact("person", "Organised by \(CommunityCopy.name(of: organizer, names: names))")
+                    EventFactRow(symbol: "person", text: "Organised by \(CommunityCopy.name(of: organizer, names: names))")
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+}
 
-    private func fact(_ symbol: String, _ text: String, detail: String? = nil) -> some View {
+/// One fact about an event, with its symbol.
+struct EventFactRow: View {
+    let symbol: String
+    let text: String
+    var detail: String?
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Spacing.m) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .medium))
