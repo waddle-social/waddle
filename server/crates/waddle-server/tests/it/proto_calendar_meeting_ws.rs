@@ -60,14 +60,14 @@ static TEST_SERIAL: Mutex<()> = Mutex::const_new(());
 
 /// What a client writes into an event.
 #[derive(Default)]
-struct Draft<'a> {
-    summary: &'a str,
+pub(super) struct Draft<'a> {
+    pub(super) summary: &'a str,
     /// Accounts to invite.
-    attendees: &'a [&'a str],
+    pub(super) attendees: &'a [&'a str],
     /// Whether the event asks for a room of its own.
-    dedicated: bool,
+    pub(super) dedicated: bool,
     /// A room the client names itself.
-    room: Option<&'a str>,
+    pub(super) room: Option<&'a str>,
 }
 
 /// A one-hour event `uid` on 2030-06-05.
@@ -97,13 +97,19 @@ fn vevent(uid: &str, draft: &Draft<'_>) -> Element {
         .build()
 }
 
-async fn publish(client: &mut WsXmppClient, item_id: &str, draft: &Draft<'_>) -> Iq {
+pub(super) async fn publish(client: &mut WsXmppClient, item_id: &str, draft: &Draft<'_>) -> Iq {
+    round_trip(client, publish_request(item_id, draft)).await
+}
+
+/// The request [`publish`] makes, for a case that reads what else arrives
+/// before the answer.
+pub(super) fn publish_request(item_id: &str, draft: &Draft<'_>) -> Iq {
     let payload = pubsub_publish(EVENTS_NODE, item_id, vcalendar([vevent(item_id, draft)]));
-    round_trip(client, set(&request_id("pub"), COMMUNITY_JID, payload)).await
+    set(&request_id("pub"), COMMUNITY_JID, payload)
 }
 
 /// Publishes a meeting: an event that asks for a room of its own.
-async fn schedule(client: &mut WsXmppClient, item_id: &str, attendees: &[&str]) -> Iq {
+pub(super) async fn schedule(client: &mut WsXmppClient, item_id: &str, attendees: &[&str]) -> Iq {
     let draft = Draft {
         summary: "Planning",
         attendees,
@@ -114,7 +120,7 @@ async fn schedule(client: &mut WsXmppClient, item_id: &str, attendees: &[&str]) 
 }
 
 /// The stored `<vevent/>` of the event `item_id`, or `None`.
-async fn stored(client: &mut WsXmppClient, item_id: &str) -> Option<Element> {
+pub(super) async fn stored(client: &mut WsXmppClient, item_id: &str) -> Option<Element> {
     stored_calendar(client, item_id)
         .await?
         .get_child("vevent", NS_XCAL)
@@ -122,7 +128,7 @@ async fn stored(client: &mut WsXmppClient, item_id: &str) -> Option<Element> {
 }
 
 /// The room a `<vevent/>` names.
-fn room_of(vevent: &Element) -> Option<String> {
+pub(super) fn room_of(vevent: &Element) -> Option<String> {
     vevent
         .get_child("workspace", NS_EVENT_PLANNING)?
         .attr("room")
@@ -134,7 +140,7 @@ fn is_marked(vevent: &Element) -> bool {
 }
 
 /// The room the server gave the stored event `item_id`.
-async fn meeting_room(client: &mut WsXmppClient, item_id: &str) -> String {
+pub(super) async fn meeting_room(client: &mut WsXmppClient, item_id: &str) -> String {
     let event = stored(client, item_id).await.expect("stored event");
     assert!(is_marked(&event), "the stored event keeps the marker");
     let room = room_of(&event).expect("the stored event names its room");
@@ -145,13 +151,13 @@ async fn meeting_room(client: &mut WsXmppClient, item_id: &str) -> String {
     room
 }
 
-fn localpart(room: &str) -> &str {
+pub(super) fn localpart(room: &str) -> &str {
     room.split('@').next().expect("room localpart")
 }
 
 /// The meeting columns of the channel row of `room`: event id, organiser,
 /// archive due time, cancelled at, archived at. `None` without a meeting row.
-async fn meeting_row(server: &TestServer, room: &str) -> Option<Row> {
+pub(super) async fn meeting_row(server: &TestServer, room: &str) -> Option<Row> {
     server
         .sql_query(
             "SELECT meeting_event_id, meeting_organizer_jid, meeting_archive_due_ms, \
@@ -177,7 +183,7 @@ async fn audit_count(server: &TestServer, event_type: &str, item_id: &str) -> i6
 }
 
 /// How many permission tuples are recorded for `room`.
-async fn permission_tuples(server: &TestServer, room: &str) -> i64 {
+pub(super) async fn permission_tuples(server: &TestServer, room: &str) -> i64 {
     server
         .sql_query(
             "SELECT COUNT(*) FROM permission_tuples WHERE object_id = ?",
@@ -189,7 +195,7 @@ async fn permission_tuples(server: &TestServer, room: &str) -> i64 {
 
 /// Asks to enter `room` as `nick`: the occupant's own presence, or the
 /// error that refused it.
-async fn enter(client: &mut WsXmppClient, room: &str, nick: &str) -> Element {
+pub(super) async fn enter(client: &mut WsXmppClient, room: &str, nick: &str) -> Element {
     let occupant = format!("{room}/{nick}");
     let presence = Presence::new(PresenceType::None)
         .with_to(occupant.parse::<xmpp_parsers::jid::Jid>().expect("JID"))
@@ -210,7 +216,7 @@ async fn enter(client: &mut WsXmppClient, room: &str, nick: &str) -> Element {
 }
 
 /// The affiliation an occupant's own presence reports.
-fn affiliation(presence: &Element) -> Option<&str> {
+pub(super) fn affiliation(presence: &Element) -> Option<&str> {
     assert_ne!(presence.attr("type"), Some("error"), "{presence:?}");
     presence
         .get_child("x", ns::MUC_USER)?
@@ -218,7 +224,7 @@ fn affiliation(presence: &Element) -> Option<&str> {
         .attr("affiliation")
 }
 
-fn refused(presence: &Element) -> bool {
+pub(super) fn refused(presence: &Element) -> bool {
     presence.attr("type") == Some("error")
 }
 
@@ -232,7 +238,7 @@ fn groupchat(room: &str, id: &str, children: impl IntoIterator<Item = Element>) 
         .build()
 }
 
-fn body(text: &str) -> Element {
+pub(super) fn body(text: &str) -> Element {
     Element::builder("body", ns::DEFAULT_NS)
         .append(text)
         .build()
@@ -240,7 +246,7 @@ fn body(text: &str) -> Element {
 
 /// Sends a groupchat message and returns what came back under its id: its
 /// reflection, or an error.
-async fn say(client: &mut WsXmppClient, room: &str, children: Vec<Element>) -> Element {
+pub(super) async fn say(client: &mut WsXmppClient, room: &str, children: Vec<Element>) -> Element {
     let id = request_id("msg");
     send_stanza(client, groupchat(room, &id, children)).await;
     let frame = client
@@ -336,11 +342,11 @@ async fn planning_items(client: &mut WsXmppClient, room: &str) -> Vec<String> {
 }
 
 /// Runs one sweep at `now_ms`.
-async fn sweep(server: &TestServer, now_ms: i64) -> MeetingSweepReport {
+pub(super) async fn sweep(server: &TestServer, now_ms: i64) -> MeetingSweepReport {
     server.sweep_meeting_rooms(now_ms).await
 }
 
-fn now_ms() -> i64 {
+pub(super) fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
 
@@ -823,7 +829,7 @@ fn join_call(client: &WsXmppClient, room: &str) -> Element {
 }
 
 /// The message bodies `client` reads from the archive of `room`.
-async fn archive_of(client: &mut WsXmppClient, room: &str) -> String {
+pub(super) async fn archive_of(client: &mut WsXmppClient, room: &str) -> String {
     let id = request_id("mam");
     let query = Element::builder("query", NS_MAM)
         .attr(attribute("queryid"), id.as_str())
@@ -1031,7 +1037,7 @@ async fn the_sweep_finishes_what_a_publish_or_cancel_left_undone() {
 
 /// Writes `draft` as the stored payload of the calendar item `item_id`,
 /// published by `publisher`, behind the server's back.
-async fn store_item(
+pub(super) async fn store_item(
     server: &TestServer,
     item_id: &str,
     publisher: Option<&str>,

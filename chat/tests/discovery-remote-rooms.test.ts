@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { discoverTopology, HOME_FEDERATION_FEATURE } from "../src/lib/xmpp/discovery";
+import { discoverTopology, HOME_FEDERATION_FEATURE, HOME_VISITORS_FEATURE } from "../src/lib/xmpp/discovery";
 import { discoInfoXml, discoItemsXml, pubsubItemsXml, withFakeDomParser } from "./helpers/disco-xml";
 
 type Bookmark = { id: string; name?: string; autojoin?: boolean };
@@ -16,6 +16,8 @@ function topologyClient(options: {
   noComponents?: boolean;
   /** The home server lists the federation feature (default: it does). */
   federation?: boolean;
+  /** The home server says meeting rooms can be opened to other communities (default: it does not). */
+  visitors?: boolean;
   /** The home server's own disco#info fails. */
   serverInfoFails?: boolean;
 }) {
@@ -73,7 +75,10 @@ function topologyClient(options: {
         if (options.serverInfoFails) throw new Error("server info unavailable");
         return discoInfoXml({
           identities: [{ category: "server", type: "im" }],
-          features: options.federation === false ? [] : [HOME_FEDERATION_FEATURE],
+          features: [
+            ...(options.federation === false ? [] : [HOME_FEDERATION_FEATURE]),
+            ...(options.visitors ? [HOME_VISITORS_FEATURE] : []),
+          ],
         });
       }
       if (xml.includes('xmlns="http://jabber.org/protocol/pubsub"')) {
@@ -174,6 +179,16 @@ describe("rooms on other servers in the room list", () => {
       expect(topology.rooms.some((room) => room.jid === "general@muc.remote.test")).toBe(false);
       expect(topology.unavailableRemoteRooms).toEqual([{ roomJid: "general@muc.remote.test", name: "Their general" }]);
       expect(topology.rooms.find((room) => room.jid === "general@muc.example.test")).toBeDefined();
+    });
+  });
+
+  test("whether meeting rooms take visitors is read from the home server", async () => {
+    await withFakeDomParser(async () => {
+      const answer = async (options: Parameters<typeof topologyClient>[0]) =>
+        (await discoverTopology(topologyClient(options).client, "alice@example.test")).meetingVisitors;
+      expect(await answer({ visitors: true })).toBe(true);
+      expect(await answer({})).toBe(false);
+      expect(await answer({ serverInfoFails: true })).toBeNull();
     });
   });
 

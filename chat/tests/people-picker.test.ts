@@ -54,6 +54,13 @@ describe("PeoplePicker", () => {
     expect(await render({ picker: picker({ query: "zed" }), hint: "Pick someone." })).toContain("No accounts found in the directory.");
   });
 
+  test("a typed address that is offered is not called missing from the directory", async () => {
+    const gus = { jid: "gus@second.example", label: "gus@second.example" };
+    const html = await render({ picker: picker({ query: gus.jid, candidates: [gus] }) });
+    expect(html).toContain(gus.jid);
+    expect(html).not.toContain("No accounts found in the directory.");
+  });
+
   test("a search that found only accounts that cannot be picked says that nobody matched", async () => {
     const found = [{ jid: "eve@elsewhere.example", username: "eve", display_name: "Eve" }] as UserSearchResult[];
     const state = { query: "eve", results: found, candidates: [] };
@@ -71,6 +78,7 @@ describe("PeoplePicker", () => {
   test("the event form's line is true of someone on this server who cannot be invited too", async () => {
     const { readFileSync } = await import("node:fs");
     const form = readFileSync(new URL("../src/components/community/EventMeetingRoomFields.vue", import.meta.url), "utf8");
-    expect(form).toContain('none-offered="Nobody you can invite matched. Only other people on this server can be invited."');
+    expect(form).toContain("'Nobody you can invite matched. To invite someone on another server, type their full address.'");
+    expect(form).toContain("'Nobody you can invite matched. Only other people on this server can be invited.'");
   });
 });

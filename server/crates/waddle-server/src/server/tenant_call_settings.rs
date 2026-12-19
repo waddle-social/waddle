@@ -91,7 +91,8 @@ pub struct TenantCallSettings {
     pub default_language: LanguageTag,
     /// Guests may join the tenant's calls.
     pub guests_enabled: bool,
-    /// Accounts of other tenants may join the tenant's calls.
+    /// Accounts of other tenants may be invited into the tenant's meeting
+    /// rooms and may join its calls.
     pub visitors_enabled: bool,
     /// Days the tenant's audit trail is kept.
     pub audit_retention_days: u32,

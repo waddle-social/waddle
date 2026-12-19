@@ -677,6 +677,11 @@ export interface DiscoveredTopology {
    * `null` when it could not be read.
    */
   federation?: boolean | null;
+  /**
+   * Whether the home server says a private meeting room can be opened to
+   * people of other communities it runs; `null` when it could not be read.
+   */
+  meetingVisitors?: boolean | null;
   /** Rooms on other servers that home Spaces list. */
   remoteRoomSuggestions?: RemoteRoomSuggestion[];
   /** The user's bookmarks of rooms on other servers, while the home server does not federate. */

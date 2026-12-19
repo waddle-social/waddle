@@ -12,6 +12,8 @@
 //! - TURN credential issuance (`extdisco` requests that actually mint a
 //!   credential-bearing response).
 //! - Client call lifecycle reports, with their own ten-minute window.
+//! - Invitations of other tenants' accounts to meeting rooms, counted for
+//!   the organiser over a day.
 //!
 //! Bucket-style limiter: keep a `VecDeque<Instant>` per bare JID
 //! holding the timestamps of recent events; on each new event, drop
@@ -47,6 +49,10 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_secs(30);
 /// Client reports describe whole calls, so use a separate ten-minute budget.
 pub const DEFAULT_MAX_LIFECYCLE_REPORTS: usize = 12;
 pub const DEFAULT_LIFECYCLE_REPORT_WINDOW: Duration = Duration::from_secs(600);
+/// Invitations to accounts of other tenants that one organiser's events may
+/// send in a day: two events with as many of them as an event may list.
+pub const DEFAULT_MAX_MEETING_INVITATIONS: usize = 64;
+pub const DEFAULT_MEETING_INVITATION_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Opaque receipt for one successful `check_and_record`. Refunds are
 /// keyed on it so a caller can only ever remove ITS OWN recorded
@@ -187,6 +193,11 @@ define_rate_limit!(
     DEFAULT_MAX_LIFECYCLE_REPORTS,
     DEFAULT_LIFECYCLE_REPORT_WINDOW
 );
+define_rate_limit!(
+    MeetingInvitationRateLimit,
+    DEFAULT_MAX_MEETING_INVITATIONS,
+    DEFAULT_MEETING_INVITATION_WINDOW
+);
 
 #[derive(Debug, Clone, Copy)]
 pub struct RateLimitExceeded {
@@ -227,6 +238,21 @@ mod tests {
         assert!(limiter
             .check_and_record_at(&alice, now + Duration::from_secs(601))
             .is_ok());
+    }
+
+    #[test]
+    fn meeting_invitations_are_counted_for_a_day() {
+        let limiter = MeetingInvitationRateLimit::with_defaults();
+        let alice = jid("alice@waddle.test");
+        let now = Instant::now();
+        for _ in 0..64 {
+            limiter.check_and_record_at(&alice, now).unwrap();
+        }
+        let hour = Duration::from_secs(60 * 60);
+        assert!(limiter
+            .check_and_record_at(&alice, now + 23 * hour)
+            .is_err());
+        assert!(limiter.check_and_record_at(&alice, now + 25 * hour).is_ok());
     }
 
     fn jid(s: &str) -> BareJid {

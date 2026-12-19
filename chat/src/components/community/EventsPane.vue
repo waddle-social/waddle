@@ -55,6 +55,7 @@ import {
   archivedOr,
   eventInputForSave,
   invitedPeople,
+  roomInvitesElsewhere,
   type InvitedPerson,
 } from "@/lib/xmpp/meeting-room";
 import { meetingLinkOpens, resolveMeetingLink, type MeetingLinkState } from "@/lib/xmpp/meeting-link";
@@ -115,6 +116,8 @@ interface EventsPaneProps {
   /** Looks people up in the account directory, to invite them to an event. */
   searchPeople?: (query: string) => Promise<UserSearchResult[]>;
   contacts?: readonly RosterContact[];
+  /** Whether the server lets people of other communities into a private meeting room. */
+  allowsVisitors?: boolean;
 }
 
 const props = withDefaults(defineProps<EventsPaneProps>(), { calendar: () => [], canJoinRoom: () => false });
@@ -467,14 +470,23 @@ function canJoinMeeting(event: CommunityEvent): boolean {
 function copyMeetingLink(event: CommunityEvent) {
   // The link names the stored event, not the occurrence the card shows.
   const eventId = props.findMaster(event.uid)?.id ?? event.id;
-  const written = navigator.clipboard?.writeText(meetingLinkUrl(eventId, window.location.origin));
+  copyText(meetingLinkUrl(eventId, window.location.origin), "Meeting link copied", "Couldn't copy the link");
+}
+
+/** The meeting link is for this community's accounts; someone on another server joins the room by its address. */
+function copyRoomAddress(roomJid: string) {
+  copyText(roomJid, "Room address copied", "Couldn't copy the address");
+}
+
+function copyText(text: string, copied: string, failed: string) {
+  const written = navigator.clipboard?.writeText(text);
   if (written === undefined) {
-    toast({ title: "Couldn't copy the link", tone: "danger" });
+    toast({ title: failed, tone: "danger" });
     return;
   }
   void written.then(
-    () => toast({ title: "Meeting link copied" }),
-    () => toast({ title: "Couldn't copy the link", tone: "danger" }),
+    () => toast({ title: copied }),
+    () => toast({ title: failed, tone: "danger" }),
   );
 }
 
@@ -932,7 +944,7 @@ function startEdit(event: CommunityEvent) {
   location.value = master.location ?? "";
   editingMaster.value = master;
   wantsMeetingRoom.value = !!master.dedicatedRoom;
-  invited.value = invitedPeople(master.invited);
+  invited.value = invitedPeople(master.invited, props.selfJid);
   if (master.dtstart?.kind === "date") {
     allDay.value = true;
     allDayStart.value = master.dtstart.date;
@@ -1329,6 +1341,7 @@ function isMine(event: CommunityEvent): boolean {
               :contacts="contacts"
               :exclude="uninvitable"
               :account-jid="selfJid"
+              :allows-visitors="allowsVisitors"
             />
             <p v-if="visibleComposerError" :class="ui.alert" role="alert">
               <Clock3 aria-hidden="true" />
@@ -1461,6 +1474,10 @@ function isMine(event: CommunityEvent): boolean {
                   <button type="button" :class="quietButtonClass" @click="copyMeetingLink(event)">
                     <Copy aria-hidden="true" />
                     Copy meeting link
+                  </button>
+                  <button v-if="roomInvitesElsewhere(findMaster(event.uid) ?? event, selfJid)" type="button" :class="quietButtonClass" @click="copyRoomAddress(event.workspaceRoom)">
+                    <Copy aria-hidden="true" />
+                    Copy room address
                   </button>
                 </div>
                 <div v-else-if="event.dedicatedRoom" :class="ui.cardActions">

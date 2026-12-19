@@ -171,6 +171,8 @@ struct SqlRequest<'a> {
     mode: &'a str,
     sql: &'a str,
     params: &'a [SqlValue],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tenant: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -180,12 +182,39 @@ struct SqlResponse {
     rows_affected: Option<u64>,
 }
 
+/// The hostname of the default tenant's manifest, in a suite that writes
+/// manifests: such a server answers only requests for a tenant's hostname.
+/// A server without manifests answers for any.
+const DEFAULT_TENANT_HOST: &str = "localhost";
+
+fn rows_of(response: SqlResponse) -> Vec<Row> {
+    response
+        .rows
+        .unwrap_or_default()
+        .into_iter()
+        .map(Row)
+        .collect()
+}
+
 impl TestServer {
-    async fn sql_call(&self, mode: &str, sql: &str, params: &[SqlValue]) -> SqlResponse {
+    /// Run `sql` on `tenant`'s database, or the default tenant's.
+    async fn sql_call(
+        &self,
+        tenant: Option<&str>,
+        mode: &str,
+        sql: &str,
+        params: &[SqlValue],
+    ) -> SqlResponse {
         let response = reqwest::Client::new()
             .post(format!("{}/api/test/sql", self.http_base_url()))
+            .header(reqwest::header::HOST, DEFAULT_TENANT_HOST)
             .header("X-Waddle-Test-Token", &self.test_sql_token)
-            .json(&SqlRequest { mode, sql, params })
+            .json(&SqlRequest {
+                mode,
+                sql,
+                params,
+                tenant,
+            })
             .send()
             .await
             .unwrap_or_else(|e| panic!("test sql request failed: {e}"));
@@ -203,19 +232,19 @@ impl TestServer {
     /// Run a read statement on the default tenant's database and return
     /// its rows.
     pub async fn sql_query(&self, sql: &str, params: &[SqlValue]) -> Vec<Row> {
-        self.sql_call("query", sql, params)
-            .await
-            .rows
-            .unwrap_or_default()
-            .into_iter()
-            .map(Row)
-            .collect()
+        rows_of(self.sql_call(None, "query", sql, params).await)
+    }
+
+    /// [`Self::sql_query`] on the database of another tenant of the server,
+    /// by its id.
+    pub async fn sql_query_in(&self, tenant: &str, sql: &str, params: &[SqlValue]) -> Vec<Row> {
+        rows_of(self.sql_call(Some(tenant), "query", sql, params).await)
     }
 
     /// Run a write statement on the default tenant's database, committed
     /// before it returns; yields the rows affected.
     pub async fn sql_execute(&self, sql: &str, params: &[SqlValue]) -> u64 {
-        self.sql_call("execute", sql, params)
+        self.sql_call(None, "execute", sql, params)
             .await
             .rows_affected
             .unwrap_or_default()
@@ -272,6 +301,7 @@ impl TestServer {
                 "{}/api/test/sweep-meeting-rooms",
                 self.http_base_url()
             ))
+            .header(reqwest::header::HOST, DEFAULT_TENANT_HOST)
             .header("X-Waddle-Test-Token", &self.test_sql_token)
             .json(&Request { now_ms })
             .send()

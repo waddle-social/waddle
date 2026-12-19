@@ -948,6 +948,38 @@ fn last_occurrence_error_shape() {
         .is_some_and(crate::meeting::is_last_occurrence_condition));
 }
 
+/// A publish that invites someone of another tenant where no visitors are
+/// let in, or more of them than an event may, is a modify `not-acceptable`
+/// naming which in the meeting namespace.
+#[test]
+fn visitor_refusal_error_shapes() {
+    let names = |refusal, names_it: fn(&Element) -> bool| {
+        let iq = iq_with_payload(
+            "visitors",
+            Some("owner@example.com"),
+            None,
+            TestIqPayload::Set(pubsub_payload(NS_PUBSUB, [])),
+        );
+        let Iq::Error { error, .. } = build_pubsub_error(&iq, refusal) else {
+            panic!("expected error iq");
+        };
+        assert_eq!(
+            error.defined_condition,
+            xmpp_parsers::stanza_error::DefinedCondition::NotAcceptable
+        );
+        assert_eq!(error.type_, xmpp_parsers::stanza_error::ErrorType::Modify);
+        assert!(error.other.as_ref().is_some_and(names_it));
+    };
+    names(
+        PubSubError::VisitorsDisabled,
+        crate::meeting::is_visitors_disabled_condition,
+    );
+    names(
+        PubSubError::TooManyVisitors,
+        crate::meeting::is_too_many_visitors_condition,
+    );
+}
+
 /// XEP-0060 §8.1.3: unsupported access model is `not-acceptable` with the
 /// pubsub-specific `<unsupported-access-model/>`.
 #[test]

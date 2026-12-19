@@ -23,7 +23,7 @@ use waddle_xmpp_core::OccupancySessionGeneration;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
-use super::accounts::{is_account_presence, LocalAccounts};
+use super::accounts::{is_account_presence, is_room_invitation, LocalAccounts};
 use super::correlation::{
     CorrelationDirection, CorrelationError, CorrelationKey, CorrelationOwner, IqCorrelations,
     PendingRequest, RequestKind,
@@ -2686,6 +2686,28 @@ impl Inner {
                 }
                 self.account_purpose(
                     &Jid::from(sender.to_bare()),
+                    &Pair {
+                        local: local.clone(),
+                        remote: remote.clone(),
+                    },
+                )?
+            }
+            // A room's invitation to an account of another tenant of this
+            // process leaves from the room's bare JID (XEP-0045 §7.8.2) and
+            // is account traffic for the invitee. No room invites an account
+            // of another server.
+            Stanza::Message(message)
+                if co_hosted && self.accounts_attached() && is_room_invitation(message) =>
+            {
+                let sender = outbound.sender();
+                if sender.node().is_none()
+                    || sender.resource().is_some()
+                    || !self.served.is_muc_domain(sender.domain())
+                {
+                    return Err(UnroutableReason::RefusedByPolicy);
+                }
+                self.account_purpose(
+                    sender,
                     &Pair {
                         local: local.clone(),
                         remote: remote.clone(),

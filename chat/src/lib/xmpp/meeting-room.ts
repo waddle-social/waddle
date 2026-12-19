@@ -17,9 +17,13 @@ const NS_MEETING = "urn:waddle:meeting:0";
 /**
  * The server's meeting conditions, sent beside the defined stanza error:
  * `archived` from a room closed to new activity, `last-occurrence` from a
- * publish that would cancel an event's last remaining date.
+ * publish that would cancel an event's last remaining date,
+ * `visitors-disabled` from a publish that invites someone of another
+ * community on the same server process while this one takes no visitors,
+ * `too-many-visitors` from one that invites more of them than an event may.
  */
-export type MeetingCondition = "archived" | "last-occurrence";
+const MEETING_CONDITIONS = ["archived", "last-occurrence", "visitors-disabled", "too-many-visitors"] as const;
+export type MeetingCondition = (typeof MEETING_CONDITIONS)[number];
 
 interface ApplicationConditionSource {
   applicationCondition?: unknown;
@@ -40,7 +44,7 @@ export function meetingCondition(error: unknown): MeetingCondition | null {
     ? [nested.namespace, nested.name]
     : [source.applicationConditionNamespace, source.applicationCondition];
   if (namespace !== NS_MEETING) return null;
-  return name === "archived" || name === "last-occurrence" ? name : null;
+  return MEETING_CONDITIONS.find((condition) => condition === name) ?? null;
 }
 
 /** Why nothing can be added to an archived room: one line, wherever it is said. */
@@ -65,12 +69,18 @@ export interface InvitedPerson {
   label: string;
 }
 
-/** The people an event's own attendee list names, for the people picker. */
-export function invitedPeople(invited: readonly Attendee[] | undefined): InvitedPerson[] {
+/**
+ * The people an event's own attendee list names, for the people picker.
+ * Someone on another server than `accountJid` is shown by their full
+ * address: their name alone could be anyone's here.
+ */
+export function invitedPeople(invited: readonly Attendee[] | undefined, accountJid?: string | null): InvitedPerson[] {
   const people = new Map<string, InvitedPerson>();
   for (const attendee of invited ?? []) {
     const jid = mentionUriJid(attendee.uri);
-    if (jid && !people.has(jid)) people.set(jid, { jid, label: jidLocalpart(jid) || jid });
+    if (!jid || people.has(jid)) continue;
+    const elsewhere = !!accountJid && !onAccountServer(jid, accountJid);
+    people.set(jid, { jid, label: elsewhere ? jid : jidLocalpart(jid) || jid });
   }
   return [...people.values()];
 }
@@ -98,13 +108,59 @@ export function invitedAttendees(
 }
 
 /**
- * Whether `jid` is an account on the same server as `accountJid`. Only
- * those can be invited to an event: the server gives its own accounts the
- * room and leaves anyone else out.
+ * Whether `jid` is an account on the same server as `accountJid`. Those are
+ * the people the invitee picker offers: the server gives them the room.
  */
 export function onAccountServer(jid: string, accountJid: string | null | undefined): boolean {
   const own = jidDomainOrEmpty(barePeerJid(accountJid ?? "")).toLowerCase();
   return !!own && jidDomainOrEmpty(barePeerJid(jid)).toLowerCase() === own;
+}
+
+/** A localpart without the characters RFC 7622 forbids, at a domain name of two labels or more. */
+const FULL_ADDRESS = /^[^\s"&'/:<>@]+@(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u;
+
+/**
+ * The account address `text` is, when that account is on another server
+ * than `accountJid`. Such a person is in no directory here, so the invitee
+ * picker takes their address as typed. Whether the server can give them the
+ * room is for the server to know: it can when it also runs their community.
+ */
+export function accountElsewhere(text: string, accountJid: string | null | undefined): string | null {
+  const jid = text.trim().toLowerCase();
+  if (!accountJid || !FULL_ADDRESS.test(jid) || onAccountServer(jid, accountJid)) return null;
+  return jid;
+}
+
+/** What inviting someone on another server does, as far as the app can know. */
+export const INVITED_ELSEWHERE_NOTE =
+  "People on another server aren't notified: once the event is saved, copy the room's address from it and send it to them. They only get in if this server also runs their community. They can enter the room and chat, but not join its call yet.";
+
+/** Said of people on another server where this server lets no more of them in; those invited before may stay. */
+export const ELSEWHERE_REFUSED_NOTE = "People on another server can't get into this meeting room, unless they are in it already.";
+
+/**
+ * The people on another server than the organiser's whom saving `input` over
+ * `previous` invites into the event's private meeting room: those the event
+ * did not list while it had one.
+ */
+export function addedElsewhere(
+  input: Pick<CommunityEventInput, "organizer" | "invited">,
+  previous: Pick<CommunityEvent, "dedicatedRoom" | "invited"> | null,
+): string[] {
+  const organiser = mentionUriJid(input.organizer ?? "");
+  if (!organiser) return [];
+  const before = new Set(invitedPeople(previous?.dedicatedRoom ? previous.invited : []).map((person) => person.jid));
+  return invitedPeople(input.invited)
+    .map((person) => person.jid)
+    .filter((jid) => !before.has(jid) && !onAccountServer(jid, organiser));
+}
+
+/** Whether `event` has a private meeting room that someone on another server than `accountJid` is invited into. */
+export function roomInvitesElsewhere(
+  event: Pick<CommunityEvent, "dedicatedRoom" | "invited">,
+  accountJid: string | null | undefined,
+): boolean {
+  return !!event.dedicatedRoom && invitedPeople(event.invited).some((person) => !!accountElsewhere(person.jid, accountJid));
 }
 
 /** What the event form holds when it is saved. */
@@ -156,14 +212,27 @@ export function publishChangesRoom(saved: Pick<CommunityEvent, "dedicatedRoom" |
 /** Said when an event is saved before the calendar can be reached. */
 export const CALENDAR_NOT_READY = "The calendar isn't connected yet. Wait a moment, then try again.";
 
-/** Why an event could not be saved, in words for the person saving it. */
-export function eventPublishProblem(error: unknown): string {
+const listedPeople = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+
+/**
+ * Why an event could not be saved, in words for the person saving it.
+ * `elsewhere` is who the save adds from other servers ({@link addedElsewhere}).
+ */
+export function eventPublishProblem(error: unknown, elsewhere: readonly string[] = []): string {
   const { condition } = stanzaErrorContext(error);
   if (condition === "resource-constraint") {
     return "You have too many open meeting rooms. Cancel an event you no longer need, then try again.";
   }
-  if (meetingCondition(error) === "last-occurrence") {
+  const refused = meetingCondition(error);
+  if (refused === "last-occurrence") {
     return "That is the last date of this event. Cancel the event instead.";
+  }
+  if (refused === "visitors-disabled") {
+    const added = elsewhere.length > 0 ? listedPeople.format(elsewhere) : "the ones you added";
+    return `This community doesn't let people from other servers into its meeting rooms. Take ${added} off the list, then save again.`;
+  }
+  if (refused === "too-many-visitors") {
+    return "An event can invite at most 32 people from other communities to its meeting room. Take some of them off the list, then save again.";
   }
   if (condition === "not-acceptable") {
     return "An event's room has to be a room in this community.";

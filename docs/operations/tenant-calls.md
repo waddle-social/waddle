@@ -315,7 +315,7 @@ no effect.
 | `captionsEnabled` | `true` | Calls of the tenant may be captioned. | #1524 |
 | `defaultLanguage` | `en` | Language tag (`en`, `nb-NO`) of readable notice text, and the caption language a call starts with. A moderator can change the caption language for a call (#3346). | #3333 (notice text), #1524 (captions) |
 | `guestsEnabled` | `true` | Guests may join the tenant's calls. | #1574 |
-| `visitorsEnabled` | `true` | Accounts of other tenants may join the tenant's calls. | the cross-tenant join gate (#3277) |
+| `visitorsEnabled` | `true` | Accounts of other tenants may be invited to the tenant's meetings, and may join its calls. | enforced now for meeting invitations, see [Visitors](#visitors) (#1571); calls: the cross-tenant join gate (#3277, #3349) |
 | `auditRetentionDays` | 365 | Days the tenant's audit trail is kept. At least 1, never below the deployment's minimum. | enforced now, see [Audit retention](#audit-retention) (#1520, #1569) |
 | `maxGuestInvitationLifetimeSeconds` | 604800 (7 days) | Longest lifetime of an ad hoc guest invitation. At least 60, never above the deployment's value. | #1574 |
 | `maxConcurrentRecordings` | 1 | Most recordings of the tenant running at once. 0 allows none. | #1565 |
@@ -333,8 +333,34 @@ no effect.
 - Turning a feature off deletes no existing data. A shorter retention applies
   to existing data at the next retention pass.
 - Host controls, the waiting room, breakouts and scheduled meetings have no
-  switch here. Transcript retention is not a setting until transcripts exist
+  switch of their own here. Transcript retention is not a setting until transcripts exist
   (#1527).
+
+### Visitors
+
+A visitor is an account of another tenant that the same server process runs.
+`visitorsEnabled` of the tenant that owns the meeting decides; the visitor's
+own tenant has no say.
+
+- **On:** an event's organiser can invite visitors to the event's meeting
+  room, with at most 32 listed on an event at one time. They can enter it,
+  read and write. They cannot join its call yet (#3349). The Waddle apps do
+  not show them the invitation: the organiser sends them the room's address.
+- **Off:** the organiser's publish that would add a visitor is refused, and
+  the event is left as it was. Nobody can make a visitor a member of a meeting
+  room by hand either. Turning it off removes nobody who was invited before.
+  To remove someone from a room that has been used, have an owner of the room
+  remove them: nothing else does so reliably. Taking them off the event does
+  not, and neither does cancelling it. A used room keeps its members, who can
+  join and write until it is archived, 30 days later, and can join and read
+  after that. Only a room nobody used is deleted when its event is cancelled.
+- **On again:** admits nobody who was skipped or refused while it was off. The
+  organiser takes the person off the event if they are listed, saves, then
+  adds them again and saves.
+
+It does not govern a room that is open to visitors by its own XEP-0045 rules,
+nor accounts of other servers. The wire behaviour is in
+[scheduled meetings](../../server/docs/specs/scheduled-meetings.md#attendees-of-another-tenant).
 
 ### Deployment defaults and bounds
 

@@ -698,9 +698,20 @@ pub(crate) async fn destroy_removed_room(
         .map_err(|error| admin_err_text(&error))
 }
 
-/// Record `affiliation` for `account` in the managed room `room_jid` and
-/// bookmark the room for it (XEP-0402), on the server's own behalf: the
-/// organiser and attendees of an event's dedicated room.
+/// Whether `account` is an account of the tenant that runs `room_jid`'s MUC
+/// service. Only its bookmarks are that tenant's to write: another tenant's
+/// PEP service is that tenant's own (ADR-0021).
+fn is_at_tenant_of_room(state: &AppState, account: &BareJid, room_jid: &BareJid) -> bool {
+    state
+        .tenant_resolver
+        .tenant_for_muc_domain(room_jid.domain().as_str())
+        .is_some_and(|tenant| tenant.owns_jid(account))
+}
+
+/// Record `affiliation` for `account` in the managed room `room_jid`, on the
+/// server's own behalf: the organiser and attendees of an event's dedicated
+/// room. An account of the room's tenant also gets a bookmark of the room
+/// (XEP-0402).
 pub(crate) async fn grant_room_membership(
     state: &AppState,
     room_jid: &BareJid,
@@ -711,17 +722,25 @@ pub(crate) async fn grant_room_membership(
     persist_channel_affiliation(state, room_jid, account, affiliation)
         .await
         .map_err(|error| admin_err_text(&error))?;
+    if !is_at_tenant_of_room(state, account, room_jid) {
+        return Ok(());
+    }
     publish_group_dm_bookmark(state, account, room_jid, Some(room_name))
         .await
         .map_err(|error| admin_err_text(&error))
 }
 
-/// Retract `account`'s bookmark of the removed room `room_jid`.
+/// Retract `account`'s bookmark of the removed room `room_jid`, if it is an
+/// account of the room's tenant. One another tenant's account made itself
+/// is its own to remove.
 pub(crate) async fn retract_room_bookmark(
     state: &AppState,
     account: &BareJid,
     room_jid: &BareJid,
 ) -> Result<(), String> {
+    if !is_at_tenant_of_room(state, account, room_jid) {
+        return Ok(());
+    }
     retract_group_dm_bookmark(state, account, room_jid)
         .await
         .map_err(|error| admin_err_text(&error))

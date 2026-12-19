@@ -80,7 +80,9 @@ use crate::db::Database;
 use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness};
 use crate::pubsub_authz::{denied_read_error, pep_read_decision, ContactDirectory, ReadDecision};
 use crate::s2s::remote_content::{sanitize_message, RemoteSource};
-use crate::s2s::route::{AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal};
+use crate::s2s::route::{
+    is_room_invitation, AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal,
+};
 use crate::server::routes::interpret::{
     deliver_peer_to_full_with_registered_remote, FullJidDeliveryOutcome,
 };
@@ -141,7 +143,10 @@ impl LocalAccounts for WebSocketLocalAccounts {
         let Some(state) = self.state.upgrade() else {
             return Vec::new();
         };
-        if !admits_at(&state, &to.to_bare(), principal) {
+        let account = to.to_bare();
+        if !is_visitor_invitation(&state, &account, principal, &stanza)
+            && !admits_at(&state, &account, principal)
+        {
             telemetry::not_admitted();
             return Vec::new();
         }
@@ -338,6 +343,36 @@ pub(crate) fn admits_at(
     }
 }
 
+/// Whether `stanza` is the mediated invitation (XEP-0045 §7.8.2) a room of
+/// another tenant of this process sends `account` from its bare address:
+/// the one thing such a room sends an account. The tenants of one process
+/// need no snapshot admission, but `principal`'s domain is a room service
+/// and no account's, so [`admits_at`] does not admit it.
+fn is_visitor_invitation(
+    state: &WebSocketState,
+    account: &BareJid,
+    principal: &RemotePrincipal,
+    stanza: &Stanza,
+) -> bool {
+    let Stanza::Message(message) = stanza else {
+        return false;
+    };
+    let room = principal.account().as_bare_jid();
+    is_room_invitation(message)
+        && principal.address().resource().is_none()
+        && room.node().is_some()
+        && matches!(
+            PrincipalEvidence::of(principal),
+            PrincipalEvidence::Stream(stream) if stream.is_co_hosted()
+        )
+        && state
+            .deps
+            .app_state
+            .tenant_resolver
+            .host_of_visitor(room, account)
+            .is_some()
+}
+
 /// Whether `account` is an account of the tenant it is at that has not been
 /// retired. Any failure answers `false`, as does an address at no served
 /// tenant: it is no account here.
@@ -480,6 +515,16 @@ fn is_stray_room_traffic(stanza: &Stanza) -> bool {
                 && (payload.has_child("invite", NS_MUC_USER)
                     || payload.has_child("decline", NS_MUC_USER)))
     })
+}
+
+/// Who a mediated invitation (XEP-0045 §7.8.2) says it invites for.
+fn inviter_of(message: &Message) -> Option<Jid> {
+    message
+        .payloads
+        .iter()
+        .filter(|payload| payload.is("x", NS_MUC_USER))
+        .find_map(|payload| payload.get_child("invite", NS_MUC_USER)?.attr("from"))
+        .and_then(|from| from.parse().ok())
 }
 
 /// Whether S2S is enabled on this replica: it runs an S2S snapshot.
@@ -793,6 +838,13 @@ async fn receive_message(
     if !account_exists(state, &account).await || blocks(state, &account, principal.address()).await
     {
         return Vec::new();
+    }
+    // An invitation is from the room; who it invites for may be blocked too,
+    // as when a local room relays one.
+    if let Some(inviter) = inviter_of(&message) {
+        if blocks(state, &account, &inviter).await {
+            return Vec::new();
+        }
     }
     let sender = principal.account().as_bare_jid().clone();
     let full = to.clone().try_into_full().ok();

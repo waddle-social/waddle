@@ -988,6 +988,7 @@ async function joinActiveRoomWithPassword(password: string) {
         :problem="communityEvents.problem.value"
         :search-people="searchDmRecipients"
         :contacts="rosterContacts.contacts.value"
+        :allows-visitors="waddles.meetingVisitorsAllowed.value"
         @rsvp="(event, partstat) => onCommunityRsvp(event, partstat)"
         @open-nav="goBack()"
       />

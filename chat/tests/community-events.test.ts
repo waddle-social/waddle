@@ -447,6 +447,14 @@ describe("useCommunityEvents", () => {
       client.publishCommunityEvent.mockImplementationOnce(() => Promise.reject(rejection("not-acceptable")));
       expect(await events.post({ summary: "Elsewhere", workspaceRoom: "room@muc.other.example" })).toBeNull();
       expect(events.problem.value).toBe("An event's room has to be a room in this community.");
+      client.publishCommunityEvent.mockImplementationOnce(() => Promise.reject(rejection("not-acceptable", "visitors-disabled")));
+      expect(await events.post({
+        summary: "Visitors",
+        dedicatedRoom: true,
+        organizer: "xmpp:ada@example.com",
+        invited: [{ uri: "xmpp:gus@second.example", partstat: "NEEDS-ACTION" }],
+      })).toBeNull();
+      expect(events.problem.value).toContain("Take gus@second.example off the list");
       // The next change that works clears it.
       expect(await events.post({ summary: "Fine" })).not.toBeNull();
       expect(events.problem.value).toBeNull();

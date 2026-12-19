@@ -571,6 +571,9 @@ where
                     call_token_refresh_rate_limit: Arc::new(
                         waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit::with_defaults(),
                     ),
+                    meeting_invitation_rate_limit: Arc::new(
+                        waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MeetingInvitationRateLimit::with_defaults(),
+                    ),
                     pubsub_storage,
                     push_store: test_push_store,
                     push_service,

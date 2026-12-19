@@ -35,6 +35,7 @@ use waddle_s2s::destination::{
 use waddle_s2s::s2s::route::{
     AccountWork, LocalAccounts, ProfileRequest, RemotePrincipal, RouterLimits, MAX_ACCOUNT_REPLIES,
 };
+use waddle_xmpp::muc::presence::NS_MUC_USER;
 use waddle_xmpp::xep::xep0199::NS_PING;
 use waddle_xmpp::Stanza;
 use xmpp_parsers::iq::Iq;
@@ -766,6 +767,51 @@ async fn an_accounts_share_is_per_pair_so_a_silent_domain_holds_back_no_other() 
         .await
         .expect("the message to the other domain leaves");
     drop(silent);
+}
+
+/// A room invites accounts of the other tenants of its process, over the
+/// in-process route, and nobody at another server.
+#[tokio::test]
+async fn a_rooms_invitation_never_leaves_for_another_server() {
+    const MUC_A: &str = "muc.home-a.test";
+    let pki = support::Pki::new();
+    // The room's service has a stream of its own to the peer, as in a
+    // deployment, so that the route alone can refuse the invitation.
+    let (a, _b, captured) = routed_and_capturing(&pki, RouterLimits::default(), |spec| {
+        spec.local.push(MUC_A);
+    })
+    .await;
+    assert!(a
+        .router
+        .attach_accounts(Arc::new(RecordingAccounts::default())));
+    let mut invitation = chat(&format!("event-1@{MUC_A}"), BOB, "invite");
+    invitation.type_ = MessageType::Normal;
+    invitation.bodies.clear();
+    invitation.payloads.push(
+        Element::builder("x", NS_MUC_USER)
+            .append(Element::builder("invite", NS_MUC_USER).build())
+            .build(),
+    );
+    let refused = offer_stanza(
+        &a.router,
+        remote(&a.served, BOB),
+        Stanza::Message(invitation),
+        jid(MUC_A).domain(),
+        REMOTE_ROUTE_OFFER_TIMEOUT,
+    )
+    .await;
+    assert!(
+        matches!(
+            refused,
+            StanzaOffer::Refused {
+                reason: UnroutableReason::RefusedByPolicy,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    tokio::time::sleep(QUIET).await;
+    assert!(captured.with_id("invite").is_empty());
 }
 
 #[tokio::test]

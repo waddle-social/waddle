@@ -194,14 +194,21 @@ protocols = ["XEP-0045", "XEP-0060"]
 advertised_features = ["http://jabber.org/protocol/muc", "http://jabber.org/protocol/pubsub"]
 custom_namespaces = ["urn:waddle:meeting:0"]
 # A calendar event marked <dedicated-room/> is given a room of its own
-# (docs/specs/scheduled-meetings.md). Co-hosted attendees wait for #3349.
+# (docs/specs/scheduled-meetings.md). Attendees of another tenant of the same
+# process become members of the room; they join its call with #3349.
 server_evidence = [
   "crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs",
+  "crates/waddle-server/tests/it/proto_calendar_cohosted_meeting_ws.rs",
+  "crates/waddle-server/tests/it/proto_calendar_cohosted_invitation_ws.rs",
   "crates/waddle-server/tests/it/proto_calendar_recurring_meeting_ws.rs",
 ]
 topologies = { local = "experimental", federated = "unsupported" }
 [capability.protocol_evidence]
-XEP-0045 = ["crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs"]
+XEP-0045 = [
+  "crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs",
+  "crates/waddle-server/tests/it/proto_calendar_cohosted_meeting_ws.rs",
+  "crates/waddle-server/tests/it/proto_calendar_cohosted_invitation_ws.rs",
+]
 XEP-0060 = [
   "crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs",
   "crates/waddle-server/tests/it/proto_calendar_recurring_meeting_ws.rs",

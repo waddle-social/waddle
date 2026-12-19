@@ -127,7 +127,8 @@ pub struct TenantCallsSpec {
     /// Guests may join this tenant's calls.
     #[serde(default)]
     pub guests_enabled: Option<bool>,
-    /// Accounts of other tenants may join this tenant's calls.
+    /// Accounts of other tenants may be invited into this tenant's meeting
+    /// rooms and may join its calls.
     #[serde(default)]
     pub visitors_enabled: Option<bool>,
     /// Longest lifetime of an ad hoc guest invitation, in seconds (at least

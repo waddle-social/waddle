@@ -1614,6 +1614,11 @@ pub struct ProtocolServices {
     /// Budget for `urn:waddle:call-token:0` refreshes, per bare JID (#3721).
     pub call_token_refresh_rate_limit:
         Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit>,
+    /// Budget for the invitations an organiser's events send to accounts of
+    /// other tenants, per bare JID of the organiser and replica (#1571).
+    pub meeting_invitation_rate_limit: Arc<
+        waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MeetingInvitationRateLimit,
+    >,
     /// Shared PubSub/PEP storage (XEP-0060/XEP-0163).
     pub pubsub_storage: Arc<dyn PubSubStorage>,
     /// XEP-0357 push subscription storage.

@@ -84,6 +84,8 @@ export function useWaddleDirectory(
    * from the last discovery that could read it.
    */
   const federationAvailable = ref(false);
+  /** Whether meeting rooms take people of other communities the home server runs, kept the same way. */
+  const meetingVisitorsAllowed = ref(false);
   /** Rooms on other servers that home Spaces list, offered as suggestions only. */
   const remoteRoomSuggestions = ref<RemoteRoomSuggestion[]>([]);
   /** The user's bookmarks of rooms on other servers while the home server does not federate. */
@@ -438,6 +440,7 @@ export function useWaddleDirectory(
       }
       if (topology.services?.components) homeComponents.value = topology.services.components;
       if (typeof topology.federation === "boolean") federationAvailable.value = topology.federation;
+      if (typeof topology.meetingVisitors === "boolean") meetingVisitorsAllowed.value = topology.meetingVisitors;
       remoteRoomSuggestions.value = topology.remoteRoomSuggestions ?? [];
       unavailableRemoteRooms.value = topology.unavailableRemoteRooms ?? [];
       const discoveredSpaces = topology.spaces.map((space) => ({
@@ -1082,6 +1085,7 @@ export function useWaddleDirectory(
     homeMucService.value = null;
     homeComponents.value = null;
     federationAvailable.value = false;
+    meetingVisitorsAllowed.value = false;
     remoteRoomSuggestions.value = [];
     unavailableRemoteRooms.value = [];
     activeChannelId.value = null;
@@ -1109,6 +1113,7 @@ export function useWaddleDirectory(
     homeMucService,
     homeComponents,
     federationAvailable,
+    meetingVisitorsAllowed,
     remoteRoomSuggestions,
     unavailableRemoteRooms,
     activeSpaceId,

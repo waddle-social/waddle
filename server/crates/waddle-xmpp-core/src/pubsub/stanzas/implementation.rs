@@ -298,6 +298,16 @@ pub enum PubSubError {
     /// cancel the last remaining occurrence of a calendar event, which is
     /// done by retracting the event.
     LastOccurrence,
+    /// `<not-acceptable/>` with
+    /// `<visitors-disabled xmlns='urn:waddle:meeting:0'/>`: the publish would
+    /// invite an account of another tenant into an event's dedicated room,
+    /// and this tenant does not let visitors in.
+    VisitorsDisabled,
+    /// `<not-acceptable/>` with
+    /// `<too-many-visitors xmlns='urn:waddle:meeting:0'/>`: the publish would
+    /// invite more accounts of other tenants into an event's dedicated room
+    /// than one event may.
+    TooManyVisitors,
     /// XEP-0060 §7.1.3.3: `<bad-request/>` + pubsub-namespaced
     /// `<payload-required/>` extension. Used when a publish that
     /// requires a payload arrives without one.

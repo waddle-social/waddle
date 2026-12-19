@@ -400,10 +400,8 @@ async fn groupchat_inbox_boundary_records_notification_intent_after_candidate_ac
     deps.web_socket_state = Some(state.as_ref());
 
     let owner: jid::BareJid = "bob@example.com".parse().expect("owner");
-    let room: jid::BareJid = "room@conference.example.com".parse().expect("room");
-    let occupant: jid::FullJid = "room@conference.example.com/alice"
-        .parse()
-        .expect("occupant");
+    let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
+    let occupant: jid::FullJid = "room@muc.example.com/alice".parse().expect("occupant");
     let mut message = xmpp_parsers::message::Message::new(Some(jid::Jid::from(room.clone())));
     message.from = Some(jid::Jid::from(occupant));
     message.type_ = xmpp_parsers::message::MessageType::Groupchat;
@@ -466,7 +464,7 @@ async fn groupchat_inbox_boundary_skips_notification_intent_when_t0_policy_suppr
     deps.web_socket_state = Some(state.as_ref());
 
     let owner: jid::BareJid = "bob@example.com".parse().expect("owner");
-    let room: jid::BareJid = "room@conference.example.com".parse().expect("room");
+    let room: jid::BareJid = "room@muc.example.com".parse().expect("room");
     state
         .deps
         .protocol
@@ -485,9 +483,7 @@ async fn groupchat_inbox_boundary_skips_notification_intent_when_t0_policy_suppr
         })
         .await
         .expect("seed notification settings");
-    let occupant: jid::FullJid = "room@conference.example.com/alice"
-        .parse()
-        .expect("occupant");
+    let occupant: jid::FullJid = "room@muc.example.com/alice".parse().expect("occupant");
     let mut message = xmpp_parsers::message::Message::new(Some(jid::Jid::from(room.clone())));
     message.from = Some(jid::Jid::from(occupant));
     message.type_ = xmpp_parsers::message::MessageType::Groupchat;

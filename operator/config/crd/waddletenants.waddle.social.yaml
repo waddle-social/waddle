@@ -373,7 +373,9 @@ spec:
                     x-kubernetes-validations:
                     - rule: self >= 30 && self <= 3600
                   visitorsEnabled:
-                    description: Accounts of other tenants may join this tenant's calls.
+                    description: |-
+                      Accounts of other tenants may be invited into this tenant's meeting
+                      rooms and may join its calls.
                     nullable: true
                     type: boolean
                 type: object

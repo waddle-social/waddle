@@ -555,7 +555,8 @@ pub(crate) async fn offer_presence(state: &WebSocketState, presence: Presence) -
 }
 
 /// Offer `message`, which the server sends on an account's behalf (a PEP
-/// event notification, XEP-0163 §4.3), to the remote bare JID it names.
+/// event notification, XEP-0163 §4.3) or a room's (an invitation, XEP-0045
+/// §7.8.2), to the remote bare JID it names.
 /// `true` when the route took it; nothing answers a refusal.
 pub(crate) async fn offer_message(state: &WebSocketState, message: Message) -> bool {
     let Some(to) = message.to.clone() else {

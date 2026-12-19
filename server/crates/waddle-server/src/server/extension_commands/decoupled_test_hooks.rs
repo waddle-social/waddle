@@ -9,7 +9,7 @@ use waddle_xmpp::mam::MamStorage;
 use waddle_xmpp::muc::room_registry_actor::RoomRegistryActor;
 use waddle_xmpp::ownership::{ConnectionRef, NodeLeaseIdentity};
 use waddle_xmpp::protocol::handlers::session_initiate_rate_limit::{
-    MujiActionRateLimit, TerminateRateLimit,
+    MeetingInvitationRateLimit, MujiActionRateLimit, TerminateRateLimit,
 };
 use waddle_xmpp::protocol::{ConnectionPhase, KeepaliveConfig, StanzaDispatcher};
 use waddle_xmpp::pubsub::PubSubStorage;
@@ -370,6 +370,9 @@ pub async fn build_websocket_state_for_test(
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_action_rate_limit: Arc::new(MujiActionRateLimit::with_defaults()),
                 call_token_refresh_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
+                meeting_invitation_rate_limit: Arc::new(
+                    MeetingInvitationRateLimit::with_defaults(),
+                ),
                 pubsub_storage,
                 push_store: Arc::new(
                     DatabasePushRegistrationStore::try_new(db_pool.global().clone())
