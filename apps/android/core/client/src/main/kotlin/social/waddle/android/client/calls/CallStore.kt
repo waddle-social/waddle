@@ -426,6 +426,20 @@ class CallStore internal constructor(
     }
 
     /**
+     * Another session took our place on the server: the call ends now,
+     * though the connection loop goes on to reconnect. On the session
+     * scope: the stream that is ending must not take the hang-up with it.
+     */
+    internal fun onStreamConflict() {
+        val sessionScope = synchronized(stateLock) { scope } ?: return
+        sessionScope.launch {
+            abandonSetup()
+            val call = state.value as? CallState.Active ?: return@launch
+            hangUpActiveIf(call.sid, WaddleJingleReason.GONE)
+        }
+    }
+
+    /**
      * Once per connect: advertise a room call that outlived the last
      * stream again, after [enterRoom] had its room let us back in; and
      * send what that stream could not carry, the 1:1 teardown and the

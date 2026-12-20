@@ -463,6 +463,41 @@ class CallOutageTest {
     }
 
     @Test
+    fun `a resource conflict ends the call at once, and the client still reconnects`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+
+        harness.factory.emit(WaddleClientEvent.StreamConflict)
+        runCurrent()
+        assertEquals(CallState.Idle, harness.state)
+        assertEquals(CallMediaConnection.Idle, harness.media.connection.value)
+        val told = RecordedCallVerb.SessionTerminateWithOutcome(PEER, call.sid, WaddleJingleReason.GONE)
+        assertTrue(told in harness.client.callVerbs)
+
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        pass(2_000)
+        assertEquals("the first retry is due within two seconds", 2, harness.factory.clients.size)
+        streamReady(harness)
+        harness.manager.logout()
+    }
+
+    /** Our new stream binds the same full JID, so the server ends the one it replaces with a conflict. */
+    @Test
+    fun `the conflict our own reconnect causes on the old stream leaves the call alone`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+        goOffline(harness)
+        backOnline(harness)
+
+        harness.factory.emitOn(attempt = 0, WaddleClientEvent.StreamConflict)
+        runCurrent()
+
+        assertEquals(call, harness.state)
+        assertEquals(CallMediaConnection.Connected, harness.media.connection.value)
+        harness.manager.logout()
+    }
+
+    @Test
     fun `an outage on one account leaves another account's call alone`() = runTest {
         val down = signedIn()
         val up = signedIn()

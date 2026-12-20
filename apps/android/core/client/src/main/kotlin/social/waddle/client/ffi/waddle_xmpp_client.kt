@@ -18514,6 +18514,15 @@ sealed class WaddleClientEvent {
         companion object
     }
 
+    /**
+     * RFC 6120 §4.9.3.3 `<conflict/>`: another session took over this
+     * stream's full JID, so the server ended the stream. `Disconnected`
+     * follows. Only the session's own stream reports it: the conflict our
+     * next stream causes on the one it replaces is never surfaced.
+     */
+    object StreamConflict : WaddleClientEvent()
+
+
 
 
 
@@ -18582,6 +18591,7 @@ public object FfiConverterTypeWaddleClientEvent : FfiConverterRustBuffer<WaddleC
             17 -> WaddleClientEvent.MucInvitation(
                 FfiConverterTypeWaddleMucInvitationEvent.read(buf),
                 )
+            18 -> WaddleClientEvent.StreamConflict
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -18709,6 +18719,12 @@ public object FfiConverterTypeWaddleClientEvent : FfiConverterRustBuffer<WaddleC
                 + FfiConverterTypeWaddleMucInvitationEvent.allocationSize(value.`event`)
             )
         }
+        is WaddleClientEvent.StreamConflict -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
     }
 
     override fun write(value: WaddleClientEvent, buf: ByteBuffer) {
@@ -18799,6 +18815,10 @@ public object FfiConverterTypeWaddleClientEvent : FfiConverterRustBuffer<WaddleC
             is WaddleClientEvent.MucInvitation -> {
                 buf.putInt(17)
                 FfiConverterTypeWaddleMucInvitationEvent.write(value.`event`, buf)
+                Unit
+            }
+            is WaddleClientEvent.StreamConflict -> {
+                buf.putInt(18)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

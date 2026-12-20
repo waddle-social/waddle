@@ -1,8 +1,15 @@
 use std::sync::{Arc, Mutex as StdMutex};
 
+use tokio::sync::broadcast;
+use waddle_xmpp_client::{
+    ClientEvent, ConnectionEvent, LifecycleEvent, SessionPhase, SessionSnapshot,
+    StreamErrorCondition,
+};
+
 use crate::{
-    WaddleClient, WaddleClientEvent, WaddleConfig, WaddleEncryptedFile, WaddleError,
-    WaddleEventListener, WaddleSendMessageOutcome, WaddleSendOptions, WaddleSharedFile,
+    forward_events, WaddleClient, WaddleClientEvent, WaddleConfig, WaddleEncryptedFile,
+    WaddleError, WaddleEventListener, WaddleSendMessageOutcome, WaddleSendOptions,
+    WaddleSharedFile,
 };
 
 #[derive(Clone, Default)]
@@ -255,4 +262,58 @@ async fn search_dm_history_returns_empty_page_when_not_connected() {
     assert!(page.last_id.is_none());
     assert!(!page.is_complete);
     assert_eq!(listener.errors(), vec!["Not connected"]);
+}
+
+/// Names the stream-lifecycle events in the order the app hears them.
+#[derive(Default)]
+struct StreamListener(StdMutex<Vec<&'static str>>);
+
+impl WaddleEventListener for StreamListener {
+    fn on_event(&self, event: WaddleClientEvent) {
+        self.0.lock().unwrap().push(match event {
+            WaddleClientEvent::Disconnected => "disconnected",
+            WaddleClientEvent::StreamConflict => "conflict",
+            _ => "other",
+        });
+    }
+}
+
+async fn heard_from_stream(stream: Vec<ClientEvent>) -> Vec<&'static str> {
+    let (sender, receiver) = broadcast::channel(8);
+    for event in stream {
+        assert!(sender.send(event).is_ok());
+    }
+    let listener = StreamListener::default();
+    // The sender stays open, as the handle the client keeps does.
+    forward_events(receiver, "alice@waddle.test", &listener, |_| {}).await;
+    listener.0.into_inner().unwrap()
+}
+
+fn conflict() -> ClientEvent {
+    ClientEvent::Connection(ConnectionEvent::StreamError {
+        condition: StreamErrorCondition::Conflict,
+        detail: None,
+    })
+}
+
+fn stream_ended() -> ClientEvent {
+    let mut snapshot = SessionSnapshot::new();
+    snapshot.phase = SessionPhase::Disconnected;
+    ClientEvent::Lifecycle(LifecycleEvent::StateChanged(snapshot))
+}
+
+#[tokio::test]
+async fn a_conflict_on_the_live_stream_is_reported_before_its_end() {
+    let heard = heard_from_stream(vec![conflict(), stream_ended()]).await;
+
+    assert_eq!(heard, ["conflict", "disconnected"]);
+}
+
+/// Reconnecting binds the same full JID, so the server ends the stream we
+/// gave up on with a conflict. It must not count against the new stream.
+#[tokio::test]
+async fn a_conflict_on_a_stream_we_already_left_is_not_reported() {
+    let heard = heard_from_stream(vec![stream_ended(), conflict()]).await;
+
+    assert_eq!(heard, ["disconnected"]);
 }

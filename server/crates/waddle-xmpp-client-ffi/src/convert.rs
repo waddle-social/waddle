@@ -15,7 +15,7 @@ use waddle_xmpp_client::xep::reply::{FallbackRange, ReplyMarker};
 use waddle_xmpp_client::xep::thread::ThreadRef;
 use waddle_xmpp_client::{
     stickers, ClientEvent, ConnectionEvent, InboundMessage, LifecycleEvent, MessageDeliveryEvent,
-    MessagingEvent, SessionPhase,
+    MessagingEvent, SessionPhase, StreamErrorCondition,
 };
 use waddle_xmpp_core::waddle_call_notice::NoticeValueName;
 
@@ -152,6 +152,12 @@ pub(super) fn dispatch_event(
             listener.on_event(WaddleClientEvent::AuthenticationFailed {
                 condition: sasl_condition_to_ffi(failure.condition),
             });
+        }
+        ClientEvent::Connection(ConnectionEvent::StreamError {
+            condition: StreamErrorCondition::Conflict,
+            ..
+        }) => {
+            listener.on_event(WaddleClientEvent::StreamConflict);
         }
         // Only live pushes broadcast: query-response entries are
         // folded into the pending `fetch_inbox` page by the
@@ -3168,6 +3174,28 @@ mod tests {
             }
             _ => panic!("expected AuthenticationFailed"),
         }
+    }
+
+    #[test]
+    fn dispatch_event_surfaces_only_the_conflict_stream_error() {
+        let listener = CapturingListener::default();
+        for condition in [
+            StreamErrorCondition::SystemShutdown,
+            StreamErrorCondition::Conflict,
+        ] {
+            dispatch_event(
+                ClientEvent::Connection(ConnectionEvent::StreamError {
+                    condition,
+                    detail: None,
+                }),
+                "alice@waddle.test",
+                &listener,
+            );
+        }
+        assert!(matches!(
+            listener.events()[..],
+            [WaddleClientEvent::StreamConflict]
+        ));
     }
 
     #[test]

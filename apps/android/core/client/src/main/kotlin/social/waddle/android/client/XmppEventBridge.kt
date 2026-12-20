@@ -37,6 +37,7 @@ class XmppEventBridge : WaddleEventListener {
     private fun sessionEventOf(event: WaddleClientEvent): XmppEvent? = when (event) {
         is WaddleClientEvent.Connected -> XmppEvent.SessionReady
         is WaddleClientEvent.Disconnected -> XmppEvent.Disconnected
+        is WaddleClientEvent.StreamConflict -> XmppEvent.StreamConflict
         is WaddleClientEvent.AuthenticationFailed -> XmppEvent.AuthenticationFailed(event.condition)
         is WaddleClientEvent.Error -> XmppEvent.Error(event.description)
         else -> null

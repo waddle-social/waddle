@@ -18571,6 +18571,13 @@ public enum WaddleClientEvent: Equatable, Hashable {
      */
     case mucInvitation(event: WaddleMucInvitationEvent
     )
+    /**
+     * RFC 6120 §4.9.3.3 `<conflict/>`: another session took over this
+     * stream's full JID, so the server ended the stream. `Disconnected`
+     * follows. Only the session's own stream reports it: the conflict our
+     * next stream causes on the one it replaces is never surfaced.
+     */
+    case streamConflict
 
 
 
@@ -18640,6 +18647,8 @@ public struct FfiConverterTypeWaddleClientEvent: FfiConverterRustBuffer {
 
         case 17: return .mucInvitation(event: try FfiConverterTypeWaddleMucInvitationEvent.read(from: &buf)
         )
+
+        case 18: return .streamConflict
 
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -18735,6 +18744,10 @@ public struct FfiConverterTypeWaddleClientEvent: FfiConverterRustBuffer {
         case let .mucInvitation(event):
             writeInt(&buf, Int32(17))
             FfiConverterTypeWaddleMucInvitationEvent.write(event, into: &buf)
+
+
+        case .streamConflict:
+            writeInt(&buf, Int32(18))
 
         }
     }
