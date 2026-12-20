@@ -29,7 +29,11 @@ extension CallStore {
     /// Claim idle before awaiting the wire, so a local hang-up wins queued effects.
     public func hangUp(reason: JingleReason = .success) async {
         let claimed = claimHangUp()
-        let epoch = generation
+        await sendTeardown(of: claimed, reason: reason, epoch: generation)
+    }
+
+    /// The caller has already claimed the slot.
+    func sendTeardown(of claimed: CallState, reason: JingleReason, epoch: Int) async {
         if claimed.isGroupPhase {
             await teardownGroup(claimed, identity: ownJID(), epoch: epoch)
             return

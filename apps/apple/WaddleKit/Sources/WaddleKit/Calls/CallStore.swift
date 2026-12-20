@@ -132,6 +132,8 @@ import Observation
     /// Rooms that must get no more group presence from us: one sent to a
     /// room that was deleted would create it again.
     @ObservationIgnored var sealedGroupRooms: Set<BareJID> = []
+    @ObservationIgnored var outageTiming = CallOutageTiming()
+    @ObservationIgnored var outageTask: Task<Void, Never>?
     @ObservationIgnored private var finishedSids: [String] = []
     @ObservationIgnored private var declinedBeforeProposalSids: [String] = []
     @ObservationIgnored private(set) var generation = 0
@@ -341,6 +343,8 @@ import Observation
         sessionTimer = nil
         recentlyAbortedSids.removeAll()
         sealedGroupRooms.removeAll()
+        outageTask?.cancel()
+        outageTask = nil
         acceptInFlight?.outcome.cancel()
         acceptInFlight = nil
         generation += 1
@@ -359,10 +363,7 @@ import Observation
         lastError = nil
     }
 
-    /// The local mixer session may outlive the stream that owns presence.
-    func clearGroupPresenceForStreamLoss() {
-        groupPresence.streamLost()
-    }
+    var isMediaConnected: Bool { mediaSession?.isMediaConnected == true }
 
     func nextGroupSid() -> String { newSid() }
 

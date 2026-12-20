@@ -596,6 +596,7 @@ public final class SessionCoordinator {
             reconnectTask?.cancel()
             reconnectTask = nil
             status.connection = .online
+            calls.streamReady()
             callLifecycleOutbox?.setOnline(true)
             if handlesCalls { scheduleCallActivity() }
             // Avatars may have changed while we were away; rows on screen
@@ -608,8 +609,6 @@ public final class SessionCoordinator {
         case .disconnected:
             callLifecycleOutbox?.setOnline(false)
             cancelCallActivityRetry()
-            // Like Android, the call slot survives stream loss and reconnects;
-            // call sends can fail while offline, without new recovery semantics.
             // Every disconnect creates a fresh FFI driver; its old
             // XEP-0198 state is not resumed, so replay unconfirmed sends.
             requeueUnconfirmedSendsForFreshStream()
@@ -630,7 +629,7 @@ public final class SessionCoordinator {
             planning.reset()
             sentPresence = nil
             presence.clear()
-            calls.clearGroupPresenceForStreamLoss()
+            calls.streamLost()
             calls.elsewhere.clear()
             mdsPublishSupported = nil
             if isTerminating {
@@ -705,6 +704,7 @@ public final class SessionCoordinator {
             refreshDirectoryAfterRemoteChange()
         case .authenticationFailed:
             guard !isTerminating else { return }
+            calls.signInRejected()
             planning.reset()
             callLifecycleOutbox?.stop()
             cancelCallActivityRetry()
