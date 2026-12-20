@@ -2181,3 +2181,83 @@ async fn an_event_has_one_live_meeting_room_per_tenant() {
         .expect("ordinary channel");
     }
 }
+
+/// A database at v18: the v11 fixture brought forward by the migrations
+/// that precede the waiting-room level.
+async fn version_eighteen(path: &std::path::Path) -> TenantDb {
+    build_template(path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    TenantDb::open(
+        path,
+        TenantDbOptions::default().with_expected_schema_version(18),
+    )
+    .await
+    .expect("open v18")
+}
+
+/// #3336: v19 gives every existing room the default waiting-room level and
+/// leaves every existing call without a raise. The deployment's shared
+/// database is migrated the same way: it holds the rooms of every tenant.
+#[tokio::test]
+async fn a_version_eighteen_database_gains_the_waiting_room_level() {
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v18.db");
+    let old = version_eighteen(&path).await;
+    for sql in [
+        "INSERT INTO channels (tenant_id, id, name) VALUES ('a.example', 'general', 'General')",
+        "INSERT INTO channels (tenant_id, id, name) VALUES ('b.example', 'general', 'General')",
+        INSERT_NOTICE_PROVIDER,
+        INSERT_NOTICE_BINDING,
+    ] {
+        old.execute(sql, tenant_params![]).await.expect("seed v18");
+    }
+    old.close().await.expect("close");
+
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&db).await, schema_shape(&fresh).await);
+
+    let levels = db
+        .query(
+            "SELECT waiting_room_level FROM channels ORDER BY tenant_id",
+            tenant_params![],
+        )
+        .await
+        .expect("levels");
+    assert_eq!(levels.len(), 2);
+    for row in &levels {
+        assert_eq!(row.text(0).expect("level"), "outsiders");
+    }
+    let calls = db
+        .query(
+            "SELECT COUNT(*) FROM call_sfu_bindings WHERE waiting_room_raise IS NULL",
+            tenant_params![],
+        )
+        .await
+        .expect("calls");
+    assert_eq!(calls[0].i64(0).expect("count"), 1);
+
+    for refused in [
+        "UPDATE channels SET waiting_room_level = 'nobody'",
+        "UPDATE channels SET waiting_room_level = NULL",
+        "UPDATE call_sfu_bindings SET waiting_room_raise = 'off'",
+    ] {
+        assert!(
+            db.execute(refused, tenant_params![]).await.is_err(),
+            "{refused}"
+        );
+    }
+    db.execute(
+        "UPDATE call_sfu_bindings SET waiting_room_raise = 'everyone'",
+        tenant_params![],
+    )
+    .await
+    .expect("a live call's binding takes a raise");
+    db.close().await.expect("close");
+}
