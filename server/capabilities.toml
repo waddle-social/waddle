@@ -129,8 +129,9 @@ custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecyc
 # Live room moderators discover urn:waddle:call:mute-all:0, urn:waddle:call:remove:0
 # and either urn:waddle:call:lock:0 or urn:waddle:call:unlock:0.
 # Affected devices receive urn:waddle:call-notice:0 in a personal message.
-# Visitor moderators depend on co-hosted XEP-0050 support (#3349).
-server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs"]
+# Accounts of other tenants of the process join room calls (visitors). Visitor
+# moderators depend on co-hosted XEP-0050 support (#3349).
+server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs"]
 topologies = { local = "beta", federated = "unsupported" }
 [capability.protocol_evidence]
 XEP-0050 = [
@@ -142,7 +143,7 @@ XEP-0050 = [
 XEP-0166 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs"]
 XEP-0167 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs"]
 XEP-0215 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs"]
-XEP-0272 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs"]
+XEP-0272 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs"]
 XEP-0298 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-xmpp/tests/it/xep0298_coin.rs"]
 XEP-0353 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs"]
 
@@ -195,7 +196,7 @@ advertised_features = ["http://jabber.org/protocol/muc", "http://jabber.org/prot
 custom_namespaces = ["urn:waddle:meeting:0"]
 # A calendar event marked <dedicated-room/> is given a room of its own
 # (docs/specs/scheduled-meetings.md). Attendees of another tenant of the same
-# process become members of the room; they join its call with #3349.
+# process become members of the room and can join its call.
 server_evidence = [
   "crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs",
   "crates/waddle-server/tests/it/proto_calendar_cohosted_meeting_ws.rs",

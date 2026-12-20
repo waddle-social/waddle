@@ -8,9 +8,12 @@
 //! Muji + Jingle + RTP + LiveKit-transport features the server
 //! understands.
 
+use xmpp_parsers::iq::Iq;
+use xmpp_parsers::stanza_error::StanzaError;
+
 use super::{
-    build_disco_info_response, item_not_found_iq_error, DiscoInfoRequest, DiscoInfoResponse,
-    Identity,
+    bad_request_iq_error, build_disco_info_response, item_not_found_iq_error,
+    parse_disco_info_query, DiscoInfoRequest, DiscoInfoResponse, Identity,
 };
 
 /// Handle a disco#info query targeted at `calls.<server-domain>`.
@@ -37,6 +40,21 @@ pub(super) fn handle_calls_mixer_disco_info<'a>(
         ));
     }
 
+    let response = describe(req.request_iq);
+    Some(DiscoInfoResponse::iq(response))
+}
+
+/// The mixer's `disco#info` for a visitor: an account of another tenant of
+/// this process, asking a mixer that is offered to it.
+pub(crate) fn calls_mixer_info(request: &Iq) -> Result<Iq, Box<StanzaError>> {
+    match parse_disco_info_query(request) {
+        Ok(query) if query.node.is_none() => Ok(describe(request)),
+        Ok(_) => Err(item_not_found_iq_error("Requested item not found.").into()),
+        Err(_) => Err(bad_request_iq_error("Malformed IQ payload.").into()),
+    }
+}
+
+fn describe(request: &Iq) -> Iq {
     // Identity matches the av-conferences ProtoXEP convention
     // (`category='conference' type='audio-video'`). Lets a strict
     // peer disco the mixer and confirm it's a focus before
@@ -50,6 +68,5 @@ pub(super) fn handle_calls_mixer_disco_info<'a>(
     // shape of the Jingle session-initiate the mixer accepts.
     let features = waddle_xmpp::disco::info::calls_mixer_features();
 
-    let response = build_disco_info_response(req.request_iq, &identities, &features, None);
-    Some(DiscoInfoResponse::iq(response))
+    build_disco_info_response(request, &identities, &features, None)
 }

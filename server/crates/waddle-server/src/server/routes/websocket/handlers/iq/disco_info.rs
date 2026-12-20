@@ -19,6 +19,7 @@ use crate::server::routes::websocket::ResolvedPrincipal;
 mod account;
 pub(super) use account::requester_may_discover_account;
 mod calls_mixer;
+pub(super) use calls_mixer::calls_mixer_info;
 mod community;
 mod extensions;
 mod muc;

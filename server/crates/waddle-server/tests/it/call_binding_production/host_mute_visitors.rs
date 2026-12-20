@@ -111,7 +111,7 @@ async fn co_hosted_visitor_is_muted_notified_and_audited_by_the_owning_tenant() 
         .expect("room actor")
         .expect("live visitor seat");
     let call = CallId::try_new(room.as_str()).expect("room call");
-    // Cross-tenant Muji signaling is outside this fixture. Supply the
+    // How a visitor joins is covered by `visitor_room_calls`. Supply the
     // visitor's authorized media admission and the bound SFU's observation.
     let binding = publish_authorized_call_participant(
         &fixture.state,

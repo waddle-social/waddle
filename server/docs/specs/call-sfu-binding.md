@@ -170,6 +170,28 @@ a duplicate identity evicted on rejoin) is observed after the mint, so a
 token minted then would be revoked with it. The server advertises the
 namespace with its other call features.
 
+## Visitors
+
+An account of another tenant of the same process joins a room's call with the
+same Muji request a local member sends, to the mixer of the tenant that owns
+the room. Everything on this page applies to it as to a member, with the
+owner's policy, limits, token lifetime, SFU and database. Its own tenant is not
+asked, so calls may be off there.
+
+- The room must seat the visitor, and must be on the MUC service of the mixer's
+  tenant. The answer is the same for a room that does not exist.
+- `calls.visitorsEnabled` of the owner is read when the request arrives and
+  again just before the token is published. The refusal is `forbidden` with a
+  text.
+- With the switch off, a new call marker from a visitor is refused with an
+  error presence. A visitor already in the call keeps its place and its marker.
+  Once it drops out, it cannot rejoin.
+- A `session-terminate` is taken, whatever the switch says, for a session the
+  visitor started on this process or a room that seats it. Any other one is
+  answered `unknown-session`.
+- The room must be held by the process the visitor is connected to, as for its
+  MUC join.
+
 ## Drain operation
 
 A provider replacement/disable writes the first drain deadline; existing

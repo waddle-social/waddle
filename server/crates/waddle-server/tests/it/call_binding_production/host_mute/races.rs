@@ -21,7 +21,11 @@ use super::super::participant_notices::{
 use super::{completion_note, live_mute_fixture, mic, mute_records, publisher};
 use crate::xep0050_call_mute_all_ws::{assert_error, discover, execute};
 
-pub(super) async fn set_role(client: &mut WsXmppClient, nick: &str, role: Role) {
+pub(in crate::call_binding_production) async fn set_role(
+    client: &mut WsXmppClient,
+    nick: &str,
+    role: Role,
+) {
     let result = round_trip(
         client,
         Iq::Set {

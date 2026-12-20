@@ -50,6 +50,7 @@ use waddle_server::s2s::route::{
 };
 use waddle_server::s2s::verify::TrustProfileKind;
 use waddle_server::test_support::websocket_state_running_s2s;
+use waddle_xmpp::xep::xep0272::Muji;
 use waddle_xmpp::xep::xep0372::{add_reference, Reference, NS_REFERENCE};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
@@ -607,6 +608,35 @@ async fn a_seated_occupant_that_sends_its_join_again_is_answered_as_a_join() {
         }),
         0,
         "the occupant was told that it left"
+    );
+}
+
+/// Room calls are open to the accounts of this server's own tenants only
+/// (ADR-0020 D10): the XEP-0272 marker of an occupant a stream from another
+/// server brought is not taken, and the room shows none for it.
+#[tokio::test]
+async fn a_remote_occupants_call_marker_is_not_taken() {
+    let (hosted, mut alice, _own) =
+        room_with_remote_occupant(RouterLimits::default(), no_change).await;
+    let mut presence = Presence::new(PresenceType::None);
+    presence.from = Some(jid(BOB));
+    presence.to = Some(jid(BOB_OCCUPANT));
+    presence.set_status("", "calling");
+    presence.payloads.push(Muji::preparing().to_element());
+    hosted.peer_sends(presence).await;
+
+    let seen = local_receives(&mut alice, ARRIVES, |stanza| {
+        stanza.name() == "presence"
+            && stanza.attr("from") == Some(BOB_OCCUPANT)
+            && stanza
+                .children()
+                .any(|child| child.name() == "status" && child.text() == "calling")
+    })
+    .await
+    .expect("the remote occupant's presence for the local occupant");
+    assert!(
+        !seen.children().any(|child| child.name() == "muji"),
+        "{seen:?}"
     );
 }
 

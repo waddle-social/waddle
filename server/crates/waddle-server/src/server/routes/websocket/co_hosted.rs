@@ -27,9 +27,14 @@
 //!   group conversation may be joined subject to its own admission
 //!   (members-only, password, bans), and a group conversation answers as a
 //!   room that does not exist;
-//! - every other service (upload, push, community, extensions, calls) is
-//!   refused as it is to a remote principal, with `service-unavailable`, and
-//!   so is any request of the server domain beyond discovery and ping;
+//! - the call mixer is the one service that answers a guest more than a
+//!   remote principal: while the tenant offers calls and lets visitors in,
+//!   it is listed and described, and an occupant of a room joins the room's
+//!   call through it ([`visitor_calls`]). A stream from another server never
+//!   reaches it;
+//! - every other service (upload, push, community, extensions) is refused as
+//!   it is to a remote principal, with `service-unavailable`, and so is any
+//!   request of the server domain beyond discovery and ping;
 //! - an account of the other tenant, its bare or full JID, is not answered
 //!   here: its stanzas are the remote route's, which in a process running
 //!   S2S is the router's in-process loopback into the same inbound handling
@@ -87,8 +92,10 @@ use xmpp_parsers::presence::Type as PresenceType;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 use super::cleanup::get_room_actor_result;
+use super::handlers::iq::visitor_calls;
 use super::s2s_rooms::{refuse, WebSocketLocalRooms};
 use super::s2s_spaces::WebSocketLocalSpaces;
+use super::tenancy::TenantContext;
 use super::WebSocketState;
 use crate::destination::{Destination, ServedDomains, ServedService};
 use crate::permissions::host_grant::StreamEvidence;
@@ -145,6 +152,15 @@ pub(crate) struct CoHostedTarget {
     served: ServedDomains,
     /// The entity at them the address names.
     local: LocalTarget,
+    /// The other tenant.
+    tenant: TenantContext,
+}
+
+impl CoHostedTarget {
+    /// The other tenant, when the address is at its call mixer's domain.
+    pub(crate) fn calls_mixer(&self) -> Option<&TenantContext> {
+        (self.local == LocalTarget::Service(ServedService::CallsMixer)).then_some(&self.tenant)
+    }
 }
 
 /// Whether `to` is at the server domain or a service of a tenant of this
@@ -174,6 +190,7 @@ pub(crate) fn co_hosted_target(
     Some(CoHostedTarget {
         served: served.clone(),
         local: LocalTarget::of(&destination)?,
+        tenant: other,
     })
 }
 
@@ -227,6 +244,10 @@ pub(crate) async fn offer(
             let services = [
                 (reachable.rooms, ServedService::Muc),
                 (reachable.spaces, ServedService::Spaces),
+                (
+                    visitor_calls::offered_by(state, &target.tenant),
+                    ServedService::CallsMixer,
+                ),
             ]
             .into_iter()
             .filter(|(reached, _)| *reached)

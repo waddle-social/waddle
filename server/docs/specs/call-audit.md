@@ -89,8 +89,9 @@ reapply projection effects without duplicating records.
 call; lifecycle records also carry the exact durable binding ID. The subject's
 account home is resolved separately from the addressed call owner. An account
 from another served tenant is a visitor, and only the owner's database receives
-the record. Existing signaling restrictions still apply; the audit layer
-does not add cross-domain Jingle or guest access. Room participants retain
+the record. How a visitor joins is in
+[Visitors](call-sfu-binding.md#visitors); the audit layer adds no access of its
+own. Room participants retain
 the room and XEP-0421 occupant ID in the record. Guest subjects retain the
 invitation ID and temporary JID independently of the grant's lifetime.
 Room-effect removals without an authenticated human actor record the

@@ -1,0 +1,951 @@
+//! #3349: an account of another tenant of the same server in a room's call.
+//!
+//! `example.com` owns the room and the call; `bob@other.example` is the
+//! visitor, whose own tenant has calls switched off in every test here: the
+//! room's owner alone decides about its calls (ADR-0023). Everything crosses
+//! the real WebSocket of one server; only LiveKit is a fake.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use jid::{BareJid, FullJid};
+use minidom::Element;
+use waddle_server::audit_trail::{CallAuditEvent, CallParticipant};
+use waddle_server::call_binding::{BindingEndReason, CallBinding};
+use waddle_server::db::Database;
+use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
+use waddle_server::test_support::{
+    attach_co_hosted_room_hosts, call_fixture_room_registry, livekit_application_router,
+    publish_authorized_call_participant_with, reload_tenants,
+    websocket_state_with_durable_calls_across_tenants,
+};
+use waddle_sfu::{CallId, Identity, ParticipantAttributes, SfuService, VideoGrant};
+use waddle_ws_test_support::iq::round_trip;
+use waddle_ws_test_support::WsXmppClient;
+use waddle_xmpp::disco::{DISCO_INFO_NS, DISCO_ITEMS_NS};
+use waddle_xmpp::muc::admin::{build_admin_items_query, AdminItem};
+use waddle_xmpp::muc::presence::NS_MUC;
+use waddle_xmpp::muc::room_actor::GetSnapshot;
+use waddle_xmpp::muc::room_registry_actor::GetRoom;
+use waddle_xmpp::ns::JABBER_CLIENT;
+use waddle_xmpp::xep::xep0166::NS_JINGLE;
+use waddle_xmpp::xep::xep0167::MediaKind;
+use waddle_xmpp::xep::xep0272::{find_muji, Creator, Muji, MujiContent, NS_MUJI};
+use waddle_xmpp::xep::xep_waddle_livekit_transport::{
+    WaddleLiveKitTransport, NS_WADDLE_LIVEKIT_TRANSPORT,
+};
+use waddle_xmpp::{Affiliation, Role};
+use waddle_xmpp_core::OccupancySessionGeneration;
+use xmpp_parsers::iq::Iq;
+use xmpp_parsers::jingle::Action;
+use xmpp_parsers::stanza_error::DefinedCondition;
+
+use crate::co_hosted_tenant_federation::{Client, ARRIVES};
+
+use super::host_mute::races::set_role;
+use super::participant_notices::{full_jid, join_call, join_call_response, join_room, Fixture};
+use super::viewer_admission::moderate;
+use super::{audit_records, deliver_audit_webhook, jingle_iq, provider, CountingAdmin, SECRET};
+
+macro_rules! attr {
+    ($name:literal) => {
+        minidom::rxml::xml_ncname!($name).to_owned()
+    };
+}
+
+const OWNER: &str = "example.com";
+const MIXER: &str = "calls.example.com";
+const HOME: &str = "other.example";
+/// The room the shared fixture creates.
+const ROOM: &str = "notices@muc.example.com";
+
+fn call() -> CallId {
+    CallId::try_new(ROOM).expect("room call")
+}
+
+/// The owning tenant with its calls and its visitors switched as given.
+fn owner(calls: bool, visitors: bool) -> TenantManifestSpec {
+    serde_json::from_value(serde_json::json!({
+        "tenantId": OWNER, "admins": [], "hostnames": [OWNER],
+        "calls": {"enabled": calls, "visitorsEnabled": visitors}
+    }))
+    .expect("owner manifest")
+}
+
+fn home() -> TenantManifestSpec {
+    serde_json::from_value(serde_json::json!({
+        "tenantId": HOME, "admins": [], "hostnames": [HOME], "calls": {"enabled": false}
+    }))
+    .expect("visitor's home manifest")
+}
+
+/// One server with the room's owner and the visitor's home.
+struct Visit {
+    fixture: Fixture,
+    home_database: Database,
+    livekit: Arc<CountingAdmin>,
+}
+
+impl Visit {
+    async fn start(owner: &TenantManifestSpec) -> Self {
+        let (descriptor, provider, livekit) = provider();
+        let owner_database = Database::in_memory("visited-owner")
+            .await
+            .expect("owner database");
+        let home_database = Database::in_memory("visitor-home")
+            .await
+            .expect("home database");
+        let (state, owner_database, manager) = websocket_state_with_durable_calls_across_tenants(
+            descriptor,
+            provider,
+            owner,
+            Default::default(),
+            owner_database,
+            Duration::from_secs(60),
+            &[(home(), home_database.clone())],
+        )
+        .await;
+        attach_co_hosted_room_hosts(&state);
+        Self {
+            fixture: Fixture::serve(state, owner_database, manager).await,
+            home_database,
+            livekit,
+        }
+    }
+
+    /// The operator publishes other settings for the owning tenant.
+    fn reload(&self, owner: &TenantManifestSpec) {
+        reload_tenants(&self.fixture.state, &[owner.clone(), home()]);
+    }
+
+    async fn visitor(&self, localpart: &str) -> Client {
+        Client(self.fixture.client_at(HOME, localpart).await)
+    }
+
+    fn in_call(&self, participant: &FullJid) -> bool {
+        self.fixture
+            .manager
+            .router()
+            .has_call_participant(&call(), &Identity::from_jid(participant.clone()))
+    }
+
+    /// The occupancy the room holds for `occupant`.
+    async fn seat(&self, occupant: &FullJid) -> OccupancySessionGeneration {
+        let room = ROOM.parse().expect("room");
+        let actor = call_fixture_room_registry(&self.fixture.state, &room)
+            .ask(GetRoom { room_jid: room })
+            .await
+            .expect("room lookup")
+            .expect("a live room");
+        let snapshot = actor.ask(GetSnapshot).await.expect("room snapshot");
+        snapshot
+            .room
+            .session_generation(occupant)
+            .expect("a seated occupant")
+    }
+
+    async fn binding(&self) -> CallBinding {
+        self.fixture
+            .manager
+            .resolve_existing(&call())
+            .await
+            .expect("read the binding")
+            .expect("a running call")
+    }
+}
+
+/// The addresses an XEP-0030 item list names.
+async fn listed(client: &mut Client, to: &str, id: &str) -> Vec<String> {
+    let query = Element::builder("query", DISCO_ITEMS_NS).build();
+    let items = client.iq("get", to, id, query).await;
+    assert_eq!(items.attr("type"), Some("result"), "{items:?}");
+    assert_eq!(items.attr("from"), Some(to));
+    items
+        .get_child("query", DISCO_ITEMS_NS)
+        .expect("an item list")
+        .children()
+        .filter_map(|item| item.attr("jid").map(str::to_owned))
+        .collect()
+}
+
+async fn described(client: &mut Client, to: &str, id: &str) -> Element {
+    let query = Element::builder("query", DISCO_INFO_NS).build();
+    client.iq("get", to, id, query).await
+}
+
+/// The defined condition of a stanza error (RFC 6120 §8.3.3).
+fn condition(stanza: &Element) -> Option<&str> {
+    stanza
+        .children()
+        .find(|child| child.name() == "error")?
+        .children()
+        .find(|child| child.ns() == "urn:ietf:params:xml:ns:xmpp-stanzas" && child.name() != "text")
+        .map(Element::name)
+}
+
+#[tokio::test]
+async fn a_visitor_finds_the_mixer_of_a_tenant_that_takes_visitors_into_its_calls() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut bob = visit.visitor("bob").await;
+
+    assert!(listed(&mut bob, OWNER, "services")
+        .await
+        .contains(&MIXER.to_owned()));
+    let info = described(&mut bob, MIXER, "mixer").await;
+    assert_eq!(info.attr("type"), Some("result"), "{info:?}");
+    let query = info.get_child("query", DISCO_INFO_NS).expect("description");
+    assert!(query.children().any(|child| child.name() == "identity"
+        && child.attr("category") == Some("conference")
+        && child.attr("type") == Some("audio-video")));
+    assert!(query
+        .children()
+        .any(|child| child.name() == "feature"
+            && child.attr("var") == Some("urn:xmpp:jingle:muji:0")));
+    assert!(listed(&mut bob, MIXER, "mixer-items").await.is_empty());
+
+    for (settings, id) in [(owner(true, false), "closed"), (owner(false, true), "off")] {
+        visit.reload(&settings);
+        assert!(!listed(&mut bob, OWNER, id)
+            .await
+            .contains(&MIXER.to_owned()));
+        let refused = described(&mut bob, MIXER, &format!("{id}-mixer")).await;
+        assert_eq!(condition(&refused), Some("service-unavailable"));
+    }
+}
+
+/// What the one join token among `frames` lets its holder do.
+#[derive(Debug, serde::Deserialize)]
+struct Token {
+    sub: String,
+    nbf: i64,
+    exp: i64,
+    video: VideoGrant,
+    attributes: ParticipantAttributes,
+}
+
+/// The join token the mixer of the call's owner answered with, signed for
+/// that tenant's SFU; `None` when the call was refused.
+fn token(frames: &[String]) -> Option<Token> {
+    let accept = frames
+        .iter()
+        .filter_map(|frame| frame.parse::<Element>().ok())
+        .find(|stanza| {
+            stanza.get_child("jingle", NS_JINGLE).is_some_and(|jingle| {
+                jingle.attr("action") == Some("session-accept")
+                    && stanza.attr("from") == Some(MIXER)
+            })
+        })?;
+    let transport = accept
+        .get_child("jingle", NS_JINGLE)?
+        .children()
+        .find_map(|content| content.get_child("transport", NS_WADDLE_LIVEKIT_TRANSPORT))?;
+    let Ok(WaddleLiveKitTransport::Issued(issued)) = WaddleLiveKitTransport::try_from(transport)
+    else {
+        return None;
+    };
+    let claims = jsonwebtoken::decode::<Token>(
+        issued.token.as_str(),
+        &jsonwebtoken::DecodingKey::from_secret(SECRET.as_bytes()),
+        &jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256),
+    );
+    Some(claims.expect("a token signed for the owner's SFU").claims)
+}
+
+#[tokio::test]
+async fn a_seated_visitor_joins_the_owners_call() {
+    let mut settings = owner(true, true);
+    let calls = settings.calls.as_mut().expect("calls");
+    calls.token_ttl_seconds = Some(45);
+    // A tenant that says nothing about visitors lets them in.
+    calls.visitors_enabled = None;
+    let visit = Visit::start(&settings).await;
+    let mut alice = visit.fixture.creator().await;
+    let alice_token = token(&join_call(&mut alice, "host").await).expect("host token");
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+
+    let bob_token = token(&join_call_response(&mut bob.0, "visit").await).expect("visitor token");
+
+    assert_eq!(bob_token.sub, "bob@other.example/web");
+    assert_eq!(bob_token.video.room, ROOM);
+    assert!(bob_token.video.room_join && bob_token.video.can_publish);
+    // The owner's 45 seconds, not the deployment's 60; a token is valid from
+    // 30 seconds before its issue.
+    assert_eq!(bob_token.exp - bob_token.nbf, 45 + 30);
+    assert_eq!(
+        bob_token.attributes.binding_id, alice_token.attributes.binding_id,
+        "both are in the owner's one call"
+    );
+}
+
+#[tokio::test]
+async fn a_visitor_without_voice_joins_the_call_to_listen() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    moderate(&mut alice).await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+
+    let token = token(&join_call_response(&mut bob.0, "listen").await).expect("visitor token");
+
+    assert!(token.video.can_subscribe && !token.video.can_publish);
+}
+
+/// Send a Jingle request and return the answer to it.
+async fn jingle(
+    client: &mut Client,
+    to: &str,
+    sid: &str,
+    action: Action,
+    room: Option<&str>,
+) -> Iq {
+    let request = jingle_iq(
+        &full_jid(&client.0),
+        to.parse().expect("address"),
+        sid,
+        action,
+        room,
+    );
+    round_trip(&mut client.0, request).await
+}
+
+/// The condition and text of a refusal.
+fn refusal(answer: Iq) -> (DefinedCondition, String) {
+    let Iq::Error { error, .. } = answer else {
+        panic!("expected a refusal: {answer:?}");
+    };
+    let text = error.texts.into_values().next().unwrap_or_default();
+    (error.defined_condition, text)
+}
+
+#[tokio::test]
+async fn a_visitor_is_refused_a_call_it_has_no_seat_in() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut bob = visit.visitor("bob").await;
+
+    let unseated = jingle(&mut bob, MIXER, "a", Action::SessionInitiate, Some(ROOM)).await;
+    let absent = Some("nowhere@muc.example.com");
+    let absent = jingle(&mut bob, MIXER, "b", Action::SessionInitiate, absent).await;
+
+    let unseated = refusal(unseated);
+    assert_eq!(unseated.0, DefinedCondition::Forbidden);
+    // An outsider cannot tell a room with a call from one that is not there.
+    assert_eq!(unseated, refusal(absent));
+}
+
+#[tokio::test]
+async fn the_mixer_takes_room_calls_of_its_own_tenant_only() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let own_room = "den@muc.other.example";
+    bob.join(own_room, "bob").await;
+
+    use DefinedCondition::{BadRequest, ServiceUnavailable};
+    for (to, sid, room, expected) in [
+        // A room of another tenant than the mixer's.
+        (MIXER, "foreign", Some(own_room), BadRequest),
+        // No room: that is how a 1:1 call is asked for.
+        (MIXER, "direct", None, BadRequest),
+        // A resource of the mixer is a peer, not the mixer.
+        ("calls.example.com/peer", "peer", None, ServiceUnavailable),
+        (
+            "calls.example.com/peer",
+            "room",
+            Some(ROOM),
+            ServiceUnavailable,
+        ),
+        (
+            "calls@calls.example.com",
+            "node",
+            Some(ROOM),
+            ServiceUnavailable,
+        ),
+    ] {
+        let answer = jingle(&mut bob, to, sid, Action::SessionInitiate, room).await;
+        assert_eq!(refusal(answer).0, expected, "{to} {room:?}");
+    }
+    let ping = Element::builder("ping", "urn:xmpp:ping").build();
+    let refused = bob.iq("get", MIXER, "ping", ping).await;
+    assert_eq!(condition(&refused), Some("service-unavailable"));
+    assert!(visit.in_call(&full_jid(&alice)));
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+#[tokio::test]
+async fn a_visitor_cannot_call_as_someone_else() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let alice = visit.fixture.creator().await;
+    let mut bob = visit.visitor("bob").await;
+
+    let mut request: Element = jingle_iq(
+        &full_jid(&alice),
+        MIXER.parse().expect("mixer"),
+        "spoof",
+        Action::SessionInitiate,
+        Some(ROOM),
+    )
+    .into();
+    request.set_attr(
+        minidom::rxml::Namespace::NONE,
+        attr!("from"),
+        full_jid(&alice).to_string(),
+    );
+    bob.send(request).await;
+
+    let answered = bob
+        .receives(ARRIVES, |stanza| {
+            stanza.attr("type") == Some("error") || stanza.name() != "iq"
+        })
+        .await;
+    assert!(
+        answered.is_none_or(|stanza| stanza.get_child("jingle", NS_JINGLE).is_none()),
+        "no call for a forged sender"
+    );
+    assert!(!visit.in_call(&full_jid(&alice)));
+}
+
+/// The nickname the room seats `bob@other.example` under (XEP-0045 §7.2.9).
+const BOB: &str = "notices@muc.example.com/bob@other.example";
+
+fn contents(kinds: &[MediaKind]) -> Muji {
+    Muji::with_contents(
+        kinds
+            .iter()
+            .map(|kind| MujiContent::new(kind.as_str(), Creator::Initiator, *kind))
+            .collect(),
+    )
+}
+
+/// Send Bob's in-room presence, as our clients do: with the `muc` element.
+async fn publish(bob: &mut Client, marker: Option<Element>) {
+    let presence = Element::builder("presence", JABBER_CLIENT)
+        .attr(attr!("to"), BOB)
+        .append(Element::builder("x", NS_MUC).build());
+    let presence = match marker {
+        Some(marker) => presence.append(marker),
+        None => Element::builder("presence", JABBER_CLIENT).attr(attr!("to"), BOB),
+    };
+    bob.send(presence.build()).await;
+}
+
+/// The next presence of Bob's occupant `client` receives.
+async fn bobs_presence(client: &mut Client) -> Element {
+    client
+        .receives(ARRIVES, |stanza| {
+            stanza.name() == "presence" && stanza.attr("from") == Some(BOB)
+        })
+        .await
+        .expect("Bob's presence")
+}
+
+fn marker(presence: &Element) -> Option<Muji> {
+    find_muji(presence).map(|muji| Muji::try_from(muji).expect("a valid marker"))
+}
+
+#[tokio::test]
+async fn a_visitors_call_marker_reaches_the_room_rebuilt() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    bobs_presence(&mut alice).await;
+
+    // XEP-0272 §Joining: the client waits for its own preparing presence.
+    publish(&mut bob, Some(Muji::preparing().to_element())).await;
+    assert_eq!(
+        marker(&bobs_presence(&mut bob).await),
+        Some(Muji::preparing())
+    );
+    assert_eq!(
+        marker(&bobs_presence(&mut alice).await),
+        Some(Muji::preparing())
+    );
+
+    let sent: Element = "<muji xmlns='urn:xmpp:jingle:muji:0' room='den@muc.other.example'>\
+           <content creator='initiator' name='audio'>\
+             <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='audio' ssrc='1'>\
+               <payload-type id='111' name='opus'/>\
+             </description>\
+             <transport xmlns='urn:example:anything'/>\
+           </content>\
+         </muji>"
+        .parse()
+        .expect("marker");
+    publish(&mut bob, Some(sent)).await;
+    let rebuilt = contents(&[MediaKind::Audio]);
+    assert_eq!(
+        marker(&bobs_presence(&mut bob).await),
+        Some(rebuilt.clone())
+    );
+    assert_eq!(marker(&bobs_presence(&mut alice).await), Some(rebuilt));
+}
+
+#[tokio::test]
+async fn a_marker_the_room_cannot_take_is_refused_and_ends_nothing() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let _alice = visit.fixture.creator().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let audio = contents(&[MediaKind::Audio]);
+    publish(&mut bob, Some(audio.to_element())).await;
+    bobs_presence(&mut bob).await;
+    join_call(&mut bob.0, "visit").await;
+
+    let crowded = Muji::with_contents(
+        (0..5)
+            .map(|n| MujiContent::new(format!("c{n}"), Creator::Initiator, MediaKind::Audio))
+            .collect(),
+    );
+    let malformed = Element::builder("muji", NS_MUJI)
+        .append(Element::builder("content", NS_MUJI).build())
+        .build();
+    for sent in [crowded.to_element(), malformed] {
+        publish(&mut bob, Some(sent)).await;
+        let refused = bobs_presence(&mut bob).await;
+        assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+        assert_eq!(condition(&refused), Some("bad-request"));
+        assert!(visit.in_call(&full_jid(&bob.0)), "a refusal is no leave");
+    }
+    // Leaving is a presence without the marker (XEP-0272 §Leaving).
+    publish(&mut bob, None).await;
+    assert_eq!(marker(&bobs_presence(&mut bob).await), None);
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+#[tokio::test]
+async fn a_visitor_starts_the_next_call_of_a_room() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    join_call(&mut alice.0, "first").await;
+    let first = visit.binding().await;
+    let ended = jingle(&mut alice, MIXER, "first", Action::SessionTerminate, None).await;
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    visit
+        .fixture
+        .manager
+        .end_confirmed(&first, BindingEndReason::Completed)
+        .await
+        .expect("end the first call");
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+
+    publish(&mut bob, Some(Muji::preparing().to_element())).await;
+    bobs_presence(&mut bob).await;
+    publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
+    bobs_presence(&mut bob).await;
+    let token = token(&join_call_response(&mut bob.0, "second").await).expect("visitor token");
+
+    assert_ne!(token.attributes.binding_id, Some(first.id));
+}
+
+/// Bob seated in the room and in its call under the session `visit`.
+async fn bob_in_call(visit: &Visit) -> Client {
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
+    bobs_presence(&mut bob).await;
+    join_call(&mut bob.0, "visit").await;
+    assert!(visit.in_call(&full_jid(&bob.0)));
+    bob
+}
+
+async fn hang_up(client: &mut Client, sid: &str, room: Option<&str>) -> Iq {
+    jingle(client, MIXER, sid, Action::SessionTerminate, room).await
+}
+
+#[tokio::test]
+async fn a_visitor_hangs_up_whatever_the_owner_switched_off_since() {
+    for settings in [owner(true, true), owner(true, false), owner(false, true)] {
+        let visit = Visit::start(&owner(true, true)).await;
+        let mut alice = Client(visit.fixture.creator().await);
+        join_call(&mut alice.0, "host").await;
+        let mut bob = bob_in_call(&visit).await;
+        while marker(&bobs_presence(&mut alice).await).is_none() {}
+        visit.reload(&settings);
+
+        let ended = hang_up(&mut bob, "visit", None).await;
+
+        assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+        assert!(!visit.in_call(&full_jid(&bob.0)));
+        assert!(visit.in_call(&full_jid(&alice.0)));
+        // The others see it leave the call, not the room.
+        let seen = bobs_presence(&mut alice).await;
+        assert_eq!((seen.attr("type"), marker(&seen)), (None, None));
+        // Its session is over: a second hang-up names nothing.
+        let again = refusal(hang_up(&mut bob, "visit", None).await);
+        assert_eq!(again.0, DefinedCondition::ItemNotFound);
+    }
+}
+
+/// A kick takes the media away at once, so the hang-up that follows finds no
+/// session, as a local member's does.
+#[tokio::test]
+async fn a_kicked_visitor_hangs_up_as_a_local_member_does() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut carol = Client(visit.fixture.client("carol").await);
+    join_room(&mut carol.0, "carol").await;
+    join_call(&mut carol.0, "visit").await;
+    let mut bob = bob_in_call(&visit).await;
+
+    let mut answers = Vec::new();
+    for (nick, client) in [("carol", &mut carol), ("bob@other.example", &mut bob)] {
+        set_role(&mut alice, nick, Role::None).await;
+        answers.push(refusal(hang_up(client, "visit", None).await));
+        assert!(!visit.in_call(&full_jid(&client.0)), "{nick}");
+    }
+
+    assert_eq!(answers[0], answers[1]);
+    assert!(visit.in_call(&full_jid(&alice)));
+}
+
+/// A restarted server has lost which session is whose. A visitor seated
+/// again names the room, as a local member's client does.
+#[tokio::test]
+async fn a_seated_visitor_hangs_up_a_session_this_process_did_not_record() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let jid = full_jid(&bob.0);
+    let identity = Identity::from_jid(jid.clone());
+    let listed = identity.clone();
+    // What reading the provider back leaves: a participant, no session.
+    publish_authorized_call_participant_with(
+        &visit.fixture.state,
+        &call(),
+        &identity,
+        visit.seat(&jid).await,
+        move |sfu| sfu.register_call_participant(&call(), &listed),
+    )
+    .await;
+    assert!(visit.in_call(&jid));
+
+    let ended = hang_up(&mut bob, "before-the-restart", Some(ROOM)).await;
+
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    assert!(!visit.in_call(&jid));
+}
+
+#[tokio::test]
+async fn a_visitor_ends_no_call_it_takes_no_part_in() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut eve = visit.visitor("eve").await;
+
+    for (sid, room) in [
+        ("host", Some(ROOM)),
+        ("host", None),
+        ("host", Some("nowhere@muc.example.com")),
+        ("host", Some("den@muc.other.example")),
+    ] {
+        let refused = refusal(hang_up(&mut eve, sid, room).await);
+        assert_eq!(refused.0, DefinedCondition::ItemNotFound, "{sid} {room:?}");
+    }
+    assert!(visit.in_call(&full_jid(&alice)));
+}
+
+/// Wait until `participant` has left the room's call.
+async fn leaves(visit: &Visit, participant: &FullJid) {
+    let deadline = tokio::time::Instant::now() + ARRIVES;
+    while visit.in_call(participant) {
+        assert!(tokio::time::Instant::now() < deadline, "still in the call");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_visitor_that_is_removed_from_the_room_leaves_its_call_for_good() {
+    for banned in [false, true] {
+        let visit = Visit::start(&owner(true, true)).await;
+        let mut alice = visit.fixture.creator().await;
+        join_call(&mut alice, "host").await;
+        let mut bob = bob_in_call(&visit).await;
+        let jid = full_jid(&bob.0);
+
+        if banned {
+            ban(&mut alice, &jid.to_bare()).await;
+        } else {
+            set_role(&mut alice, "bob@other.example", Role::None).await;
+        }
+
+        leaves(&visit, &jid).await;
+        assert!(visit.in_call(&full_jid(&alice)));
+        let refused = join_call_response(&mut bob.0, "again").await;
+        assert!(token(&refused).is_none(), "banned: {banned}: {refused:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_visitor_whose_connection_ends_leaves_the_call() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let bob = bob_in_call(&visit).await;
+    let jid = full_jid(&bob.0);
+
+    bob.0.close().await.expect("close the stream");
+
+    leaves(&visit, &jid).await;
+    assert!(visit.in_call(&full_jid(&alice)));
+}
+
+async fn ban(moderator: &mut WsXmppClient, account: &BareJid) {
+    let query = build_admin_items_query(&[AdminItem {
+        jid: Some(account.clone()),
+        nick: None,
+        affiliation: Some(Affiliation::Outcast),
+        role: None,
+        reason: None,
+    }]);
+    let request = Iq::Set {
+        from: None,
+        to: Some(ROOM.parse().expect("room")),
+        id: "ban".to_owned(),
+        payload: query,
+    };
+    let answer = round_trip(moderator, request).await;
+    assert!(matches!(answer, Iq::Result { .. }), "{answer:?}");
+}
+
+/// LiveKit's report about `jid`, as the shared SFU signs it.
+async fn report(
+    app: &axum::Router,
+    event: &str,
+    jid: &FullJid,
+    attributes: &ParticipantAttributes,
+) {
+    let status = deliver_audit_webhook(
+        app,
+        serde_json::json!({
+            "event": event,
+            "id": format!("EV_{event}"),
+            "createdAt": chrono::Utc::now().timestamp().to_string(),
+            "room": {"name": ROOM, "sid": "RM_visit"},
+            "participant": {
+                "identity": jid.to_string(), "sid": "PA_visit", "attributes": attributes
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn livekits_reports_about_a_visitor_are_the_owners() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    let mut alice = Client(visit.fixture.creator().await);
+    join_call(&mut alice.0, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
+    bobs_presence(&mut bob).await;
+    let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
+    while marker(&bobs_presence(&mut alice).await).is_none() {}
+    let jid = full_jid(&bob.0);
+
+    report(&app, "participant_joined", &jid, &token.attributes).await;
+    report(&app, "participant_left", &jid, &token.attributes).await;
+
+    // Everyone in the room is told, the visitor at its own connection too.
+    for client in [&mut alice, &mut bob] {
+        let seen = bobs_presence(client).await;
+        assert_eq!((seen.attr("type"), marker(&seen)), (None, None));
+    }
+    assert!(!visit.in_call(&jid));
+    let visits: Vec<_> = audit_records(&visit.fixture.database, &call())
+        .await
+        .into_iter()
+        .filter_map(|record| match record.event() {
+            CallAuditEvent::ParticipantJoined {
+                subject: CallParticipant::Visitor(who),
+                ..
+            } => Some(("joined", who.account.to_string(), who.tenant.to_string())),
+            CallAuditEvent::ParticipantLeft {
+                subject: CallParticipant::Visitor(who),
+                ..
+            } => Some(("left", who.account.to_string(), who.tenant.to_string())),
+            _ => None,
+        })
+        .collect();
+    let bob = "bob@other.example".to_owned();
+    let mut expected = vec![
+        ("joined", bob.clone(), HOME.to_owned()),
+        ("left", bob, HOME.to_owned()),
+    ];
+    if visits.first().is_some_and(|(event, ..)| *event == "left") {
+        expected.reverse(); // The trail reads newest first.
+    }
+    assert_eq!(visits, expected);
+    assert!(audit_records(&visit.home_database, &call())
+        .await
+        .is_empty());
+}
+
+#[tokio::test]
+async fn the_owners_limits_apply_to_a_visitor() {
+    let mut full = owner(true, true);
+    full.calls
+        .as_mut()
+        .expect("calls")
+        .max_participants_per_room = Some(2);
+    let visit = Visit::start(&full).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut carol = visit.fixture.client("carol").await;
+    join_room(&mut carol, "carol").await;
+    join_call(&mut carol, "member").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let refused = jingle(&mut bob, MIXER, "full", Action::SessionInitiate, Some(ROOM)).await;
+    assert_eq!(
+        refusal(refused),
+        (
+            DefinedCondition::ResourceConstraint,
+            "the call room is full".to_owned()
+        )
+    );
+
+    let mut busy = owner(true, true);
+    busy.calls.as_mut().expect("calls").max_concurrent_rooms = Some(1);
+    let visit = Visit::start(&busy).await;
+    let elsewhere = CallId::try_new("elsewhere@muc.example.com").expect("call");
+    let other = visit.fixture.manager.admit(&elsewhere, true).await;
+    other.expect("the tenant's one call");
+    let _alice = visit.fixture.creator().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let refused = jingle(&mut bob, MIXER, "busy", Action::SessionInitiate, Some(ROOM)).await;
+    assert_eq!(
+        refusal(refused),
+        (
+            DefinedCondition::ResourceConstraint,
+            "the server has no capacity for another call room".to_owned()
+        )
+    );
+}
+
+const CLOSED: &str = "visitors cannot join calls on this server";
+
+#[tokio::test]
+async fn switching_visitors_off_keeps_new_visitors_out() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    bobs_presence(&mut alice).await;
+    visit.reload(&owner(true, false));
+
+    let refused = jingle(&mut bob, MIXER, "late", Action::SessionInitiate, Some(ROOM)).await;
+    assert_eq!(
+        refusal(refused),
+        (DefinedCondition::Forbidden, CLOSED.to_owned())
+    );
+    for sent in [Muji::preparing(), contents(&[MediaKind::Audio])] {
+        publish(&mut bob, Some(sent.to_element())).await;
+        let refused = bobs_presence(&mut bob).await;
+        assert_eq!(refused.attr("type"), Some("error"), "{refused:?}");
+        assert_eq!(condition(&refused), Some("forbidden"));
+        let text = refused
+            .children()
+            .find(|child| child.name() == "error")
+            .and_then(|error| error.children().find(|child| child.name() == "text"));
+        assert_eq!(text.map(Element::text).as_deref(), Some(CLOSED));
+    }
+    // Neither the marker nor a call thread reached the room.
+    let told = alice
+        .receives(Duration::from_millis(500), |stanza| {
+            matches!(stanza.name(), "presence" | "message")
+        })
+        .await;
+    assert!(told.is_none(), "{told:?}");
+}
+
+#[tokio::test]
+async fn switching_visitors_off_removes_nobody() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let _alice = visit.fixture.creator().await;
+    let mut bob = bob_in_call(&visit).await;
+    visit.reload(&owner(true, false));
+
+    // It turns its camera on: still in the call, still with its marker.
+    let both = contents(&[MediaKind::Audio, MediaKind::Video]);
+    publish(&mut bob, Some(both.to_element())).await;
+    assert_eq!(marker(&bobs_presence(&mut bob).await), Some(both));
+    assert!(visit.in_call(&full_jid(&bob.0)));
+
+    // Once out, it stays out.
+    let ended = hang_up(&mut bob, "visit", None).await;
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    let refused = jingle(&mut bob, MIXER, "back", Action::SessionInitiate, Some(ROOM)).await;
+    assert_eq!(refusal(refused).1, CLOSED);
+}
+
+#[tokio::test]
+async fn a_switch_turned_off_during_the_setup_wins() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let state = Arc::clone(&visit.fixture.state);
+    // The SFU is asked who is there after the request was let in and before
+    // its token is signed.
+    visit.livekit.on_next_occupancy_probe(move || {
+        reload_tenants(&state, &[owner(true, false), home()]);
+    });
+
+    let refused = jingle(&mut bob, MIXER, "race", Action::SessionInitiate, Some(ROOM)).await;
+
+    assert_eq!(
+        refusal(refused),
+        (DefinedCondition::Forbidden, CLOSED.to_owned())
+    );
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+const ATTEMPTED: &str = "waddle.call.setup.attempted";
+const FAILED: &str = "waddle.call.setup.failed";
+
+#[tokio::test]
+async fn a_visitors_call_setups_count_for_the_owner() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    let count = |name: &str, tenant: &str| {
+        metrics
+            .counter_sum(name, &[("tenant", tenant)])
+            .unwrap_or(0)
+    };
+    let before = count(ATTEMPTED, OWNER);
+    let failed = count(FAILED, OWNER);
+    let home = count(ATTEMPTED, HOME);
+
+    // Refused without a seat, then let in with one.
+    let refused = jingle(
+        &mut bob,
+        MIXER,
+        "early",
+        Action::SessionInitiate,
+        Some(ROOM),
+    )
+    .await;
+    assert_eq!(refusal(refused).0, DefinedCondition::Forbidden);
+    assert_eq!(count(FAILED, OWNER), failed + 1);
+    bob.join(ROOM, "bob").await;
+    join_call(&mut bob.0, "visit").await;
+
+    assert_eq!(count(ATTEMPTED, OWNER), before + 2);
+    assert_eq!(count(ATTEMPTED, HOME), home);
+}

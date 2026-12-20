@@ -59,6 +59,7 @@ use xmpp_parsers::presence::Presence;
 
 use super::super::super::{get_room_actor, stanza_to_xml};
 use crate::server::routes::call_thread_end::CallThreadRoomGuard;
+use crate::server::routes::websocket::handlers::iq::visitor_calls;
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
 use crate::server::routes::websocket::{ActiveCallThread, WebSocketState};
 
@@ -274,6 +275,22 @@ pub(crate) async fn try_handle_muc_presence_update(
     // Both the local path and the relayed ordered delivery pass here.
     if !clears_muji_presence {
         if let Some(error) = host_grant_call_refusal(state, room_jid).await {
+            return Some(vec![super::muc::build_muc_presence_error_xml(
+                MucPresenceErrorKind::Update,
+                room_jid,
+                nick,
+                sender_jid,
+                error,
+            )]);
+        }
+        // A tenant that has switched visitors off takes no new one into a
+        // call, so their preparing or active marker is refused; one already
+        // in the call keeps its place and its marker. The refusal changes
+        // nothing: it is never read as the XEP-0272 leave a missing marker
+        // is, which would remove the participant from the media.
+        if let Some(error) = visitor_calls::closed_to(state, room_jid, &sender_jid.to_bare())
+            .filter(|_| !visitor_calls::in_call(state, room_jid, sender_jid))
+        {
             return Some(vec![super::muc::build_muc_presence_error_xml(
                 MucPresenceErrorKind::Update,
                 room_jid,

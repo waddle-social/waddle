@@ -442,6 +442,12 @@ JIDs. Both issues must be resolved before remote grants can be used.
   remote senders is its own reviewed change that updates the inventory and
   adds tests. Within an enabled service, host policy (D5) and D8 still decide
   each protected operation.
+- An account of another tenant of the same process is not a remote sender in
+  one respect: it also reaches the tenant's call mixer, and its presence in a
+  room carries the XEP-0272 call marker, when the tenant offers calls and lets
+  visitors in (`calls.visitorsEnabled`; ADR-0023, #3349). No S2S stream
+  carries such a sender, so the enabled set above is unchanged for other
+  servers.
 - Within MUC and the Spaces service, what a remote sender sees and reaches
   follows the standard XMPP rules, with no per-room or per-Space opt-in for
   other servers (owner decision of 2026-12-06, which removed the earlier

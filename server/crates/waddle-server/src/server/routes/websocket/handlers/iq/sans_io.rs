@@ -534,6 +534,19 @@ async fn publish_prepared_binding(
             ctx.media_capabilities,
         ));
     }
+    // So does the owner's visitors switch: one turned off since the request
+    // arrived keeps a visitor out.
+    let closed = room
+        .as_ref()
+        .and_then(|room| super::visitor_calls::closed_to(state, room, &ctx.full_jid.to_bare()));
+    if let Some(error) = closed {
+        return Err(fail_prepared(
+            prepared,
+            CallSetupFailureReason::NotAuthorized,
+            reply,
+            error,
+        ));
+    }
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.
     // The continuation runs on the tenant's writer thread, so it owns its
@@ -1830,9 +1843,8 @@ async fn relay_muji_to_room_owner(
         super::jingle_muji_gate::deny_room_not_found(
             room_jid,
             &full_jid.to_bare(),
-            super::super::super::call_signaling_telemetry::account_tenant_label(
-                state,
-                full_jid.domain().as_str(),
+            super::super::super::call_signaling_telemetry::room_call_tenant_label(
+                state, room_jid, full_jid,
             ),
         )
     } else {
