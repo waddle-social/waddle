@@ -259,7 +259,9 @@ keep updated
 # To a version that names its probes differently, so that old and new pods need
 # their own script.
 cp -R charts/livekit-sfu "$work/next"
-sed -i.old 's/-live/-alive/' "$work/next/files/store/store.sh" "$work/next/templates/store-statefulset.yaml"
+for file in files/store/store.sh templates/store-statefulset.yaml; do
+  sed 's/-live/-alive/' "charts/livekit-sfu/$file" >"$work/next/$file"
+done
 grep -q 'store-alive)' "$work/next/files/store/store.sh" || fail "the next version renames no probe"
 chart=$work/next install_release a tenant-a
 all_ready

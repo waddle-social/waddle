@@ -81,6 +81,9 @@ time limit. We read this, and did not prove it with a changed client.
   to none. The normal case is about half a second slower.
 - **A data pod believes two sentinels, not one.** After all pods were replaced
   together, one outdated answer left two primaries for a short time.
+- **Changed scripts get a new ConfigMap.** With a fixed name, running pods saw a
+  renamed probe before they were replaced. In 2 to 3 minutes, all 5 were
+  restarted.
 - **No `min-replicas-to-write`.** With 1, the store refuses every write when
   its only replica is gone (`NOREPLICAS`), which is the case after each
   failover. The price is that an old primary that was cut off accepts writes
@@ -101,6 +104,8 @@ time limit. We read this, and did not prove it with a changed client.
 | All 5 pods deleted at once, 3 times | Ready after 9 to 23 s, with one primary and the data |
 | Node restarted | Ready after 63 s, same primary, with the data |
 | Store updated while written to | Data kept. 6 rounds of writes were refused during the handover |
+| Both data pods restarted while the sentinels were gone | They used their own last roles: one primary, the data kept. The sentinels agreed with it when they were back |
+| Update that renames the probes, then its rollback | Data kept in both directions |
 | Passwords changed | All pods use the new ones, data kept |
 | Store turned off and on | The SFU's pod stayed, and the data came back |
 | Network policy | The release's own SFU and recorder reach the store. Another release's and an unrelated pod do not |
