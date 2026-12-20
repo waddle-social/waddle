@@ -193,9 +193,7 @@ import Testing
         await eventually { completed && port.completedCallSends.count >= 2 }
 
         #expect(completed)
-        // It went with the stream we closed, and nothing was said about it:
-        // another device can still answer.
-        #expect(calls.state == .ended(sid: "c2", reason: .error))
+        #expect(calls.state == .incoming(IncomingCall(from: callPeer, sid: "c2", media: callAudio)))
         #expect(port.callSends == [.propose(callPeer.bare, sid, callAudio), .ringing(callPeer, "c2")])
         calls.clear()
     }

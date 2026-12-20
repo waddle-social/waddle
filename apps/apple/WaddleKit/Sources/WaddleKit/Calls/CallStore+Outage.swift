@@ -1,6 +1,7 @@
 /// How long a call may go on without its XMPP stream.
 struct CallOutageTiming {
-    /// For media that is not connected to connect (web `CALL_MEDIA_CONNECT_GRACE_MS`).
+    /// For media that is not connected to connect, and between one look at it
+    /// and the next (web `CALL_MEDIA_CONNECT_GRACE_MS`).
     var mediaGrace: Duration = .seconds(60)
     /// For any call. The web ends a call when it gives up reconnecting, after
     /// ten attempts; this app never gives up, so this is about how long those
@@ -9,6 +10,8 @@ struct CallOutageTiming {
     var limit: Duration = .seconds(360)
     /// Between the two tries at taking back our place in the room of a call.
     var roomRetry: Duration = .seconds(2)
+    /// Waits all of these out; tests set it.
+    var sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 }
 
 /// The end of a call no stream could carry (web `$pendingDmCallTerminate`).
@@ -30,12 +33,13 @@ extension CallStore {
         abandonSetup()
         guard outageTask == nil, state.isEstablished, let sid = state.sid else { return }
         outageTask = Task { [weak self, outageTiming] in
-            do { try await Task.sleep(for: outageTiming.mediaGrace) } catch { return }
-            guard !Task.isCancelled else { return }
-            if self?.isMediaConnected != true { self?.endForOutage(sid: sid) }
-            do { try await Task.sleep(for: outageTiming.limit - outageTiming.mediaGrace) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.endForOutage(sid: sid)
+            var waited = Duration.zero
+            while waited < outageTiming.limit {
+                do { try await outageTiming.sleep(outageTiming.mediaGrace) } catch { return }
+                waited += outageTiming.mediaGrace
+                guard !Task.isCancelled, let self else { return }
+                guard isMediaConnected, waited < outageTiming.limit else { return endForOutage(sid: sid) }
+            }
         }
     }
 
@@ -66,21 +70,29 @@ extension CallStore {
         }
     }
 
-    /// The server turned the account away: no stream will carry this call again.
-    func signInRejected() {
+    /// Another session took our place on the server: the call ends now, though
+    /// the app goes on to reconnect.
+    func streamReplaced() {
         abandonSetup()
         if state.isEstablished, let sid = state.sid { endForOutage(sid: sid) }
     }
 
+    /// The server turned the account away: no stream will carry this call
+    /// again, nor the answer to a ring.
+    func signInRejected() {
+        streamReplaced()
+        if case .incoming(let call) = state { transition(.ended(sid: call.sid, reason: .error)) }
+    }
+
     /// Nothing is left to carry the signalling of a call still being set up.
-    /// A ring nobody answered is dropped without a word: a reject would also
-    /// stop the account's other devices ringing.
+    /// A ring nobody answered has none under way: it stays for as long as any
+    /// ring may, to be answered on the next stream.
     private func abandonSetup() {
         guard state.isLive, !state.isEstablished, let sid = state.sid else { return }
+        if case .incoming(let call) = state, !call.isAccepting { return }
         let claimed = state
         cancelTimers()
         transition(.ended(sid: sid, reason: .error))
-        if case .incoming(let call) = claimed, !call.isAccepting { return }
         let epoch = generation
         Task { await sendTeardown(of: claimed, reason: .gone, epoch: epoch) }
     }

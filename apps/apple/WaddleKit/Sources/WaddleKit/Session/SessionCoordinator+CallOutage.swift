@@ -35,7 +35,7 @@ extension SessionCoordinator {
                 if isLastTry {
                     await self.calls.hangUpActive(ifSid: call.sid, reason: .gone, cause: .mediaFailure)
                 } else {
-                    try? await Task.sleep(for: self.calls.outageTiming.roomRetry)
+                    try? await self.calls.outageTiming.sleep(self.calls.outageTiming.roomRetry)
                     guard self.connectionEpoch == epoch else { return }
                 }
             }

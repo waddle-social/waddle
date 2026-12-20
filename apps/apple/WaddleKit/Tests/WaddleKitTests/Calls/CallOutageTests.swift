@@ -9,12 +9,14 @@ import Testing
 @MainActor @Suite("Calls during an XMPP outage") struct CallOutageTests {
     private let port = FakePort()
     private let media = RecordingCallMedia()
+    private let clock = OutageClock()
     private let coordinator: SessionCoordinator
 
     init() {
         coordinator = SessionCoordinator(
             account: AccountIdentity(jid: callOwn.bare, nick: "alice", resource: callOwn.resource),
             port: port, handlesCalls: true, callMedia: media)
+        coordinator.calls.outageTiming.sleep = { [clock] in try await clock.sleep($0) }
         coordinator.start()
     }
 
@@ -40,14 +42,32 @@ import Testing
         await coordinator.stop()
     }
 
+    /// Our own reconnect takes the full JID over too, but the bridge never
+    /// reports the conflict that causes: it stops listening to a stream at
+    /// its `.disconnected` (`a_conflict_on_a_stream_we_already_left_is_not_reported`).
+    @Test func aResourceConflictEndsTheCallAtOnceAndTheAppStillReconnects() async {
+        await talkToBob()
+
+        port.emit(.streamConflict)
+        await eventually { !coordinator.calls.state.isLive }
+        #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
+        await eventually { media.calls.last == .disconnect }
+        #expect(media.calls.last == .disconnect)
+
+        await loseTheStream()
+        #expect(coordinator.reconnectTask != nil)
+        await coordinator.stop()
+    }
+
     @Test func aCallWithMediaOutlivesTheStream() async {
-        coordinator.calls.outageTiming.mediaGrace = .milliseconds(20)
         await talkToBob()
 
         await loseTheStream()
-        // Well past the wait for media.
-        try? await Task.sleep(for: .milliseconds(200))
+        await clock.pass(.seconds(60))
+        // It was looked at, and goes on to the next look.
+        await eventually { clock.sleeps.count == 2 }
 
+        #expect(clock.sleeps == [.seconds(60), .seconds(60)])
         #expect(coordinator.calls.state.isEstablished)
         #expect(media.calls == [.connect(callJoin, callAudio)])
         #expect(port.callSends.isEmpty)
@@ -56,11 +76,14 @@ import Testing
 
     /// The other side's hang-up cannot reach us, so the microphone must not
     /// stay open for as long as the app keeps trying to reconnect.
-    @Test func aCallEndsWhenTheStreamHasBeenGoneForTooLong() async {
-        coordinator.calls.outageTiming = CallOutageTiming(mediaGrace: .milliseconds(20), limit: .milliseconds(60))
+    @Test func aCallEndsWhenTheStreamHasBeenGoneForSixMinutes() async {
         await talkToBob()
 
         await loseTheStream()
+        await clock.pass(.seconds(60), times: 5)
+        await eventually { clock.sleeps.count == 6 }
+        #expect(coordinator.calls.state.isEstablished)
+        await clock.pass(.seconds(60))
         await eventually { !coordinator.calls.state.isLive }
 
         #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
@@ -70,39 +93,40 @@ import Testing
     }
 
     @Test func aStreamThatComesBackCallsTheLimitOff() async {
-        coordinator.calls.outageTiming = CallOutageTiming(mediaGrace: .milliseconds(20), limit: .milliseconds(300))
         await talkToBob()
 
         await loseTheStream()
-        port.emit(.connected)
-        await eventually { coordinator.connection == .online }
-        try? await Task.sleep(for: .milliseconds(500))
+        await eventually { !clock.isIdle }
+        await bringTheStreamBack()
+        await eventually { clock.isIdle }
 
+        #expect(clock.isIdle)
         #expect(coordinator.calls.state.isEstablished)
         await coordinator.stop()
     }
 
     /// Every failed attempt to reconnect reports the stream lost again.
     @Test func failedReconnectsDoNotStartTheLimitOver() async {
-        coordinator.calls.outageTiming = CallOutageTiming(mediaGrace: .milliseconds(20), limit: .milliseconds(400))
         await talkToBob()
 
-        let lost = ContinuousClock.now
-        while coordinator.calls.state.isLive, ContinuousClock.now - lost < .seconds(3) {
-            port.emit(.disconnected)
-            try? await Task.sleep(for: .milliseconds(50))
+        await loseTheStream()
+        for _ in 0..<6 {
+            await loseTheStream()
+            await clock.pass(.seconds(60))
         }
+        await eventually { !coordinator.calls.state.isLive }
 
         #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
+        #expect(clock.sleeps.count == 6)
         await coordinator.stop()
     }
 
     @Test func aCallWhoseMediaNeverConnectsEndsAfterTheGrace() async {
-        coordinator.calls.outageTiming.mediaGrace = .milliseconds(50)
         media.holdConnect = true
         await talkToBob()
 
         await loseTheStream()
+        await clock.pass(.seconds(60))
         await eventually { !coordinator.calls.state.isLive }
 
         #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
@@ -111,12 +135,28 @@ import Testing
     }
 
     @Test func aCallWhoseMediaIsStillReconnectingAfterTheGraceEnds() async {
-        coordinator.calls.outageTiming.mediaGrace = .milliseconds(50)
         await talkToBob()
         await eventually { media.onPhaseChange != nil }
 
         await loseTheStream()
         media.onPhaseChange?(.reconnecting)
+        await clock.pass(.seconds(60))
+        await eventually { !coordinator.calls.state.isLive }
+
+        #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
+        await coordinator.stop()
+    }
+
+    @Test func mediaThatStartsReconnectingAfterTheFirstMinuteHasUntilTheNext() async {
+        await talkToBob()
+        await eventually { media.onPhaseChange != nil }
+
+        await loseTheStream()
+        await clock.pass(.seconds(60))
+        await eventually { clock.sleeps.count == 2 }
+        media.onPhaseChange?(.reconnecting)
+        #expect(coordinator.calls.state.isEstablished)
+        await clock.pass(.seconds(60))
         await eventually { !coordinator.calls.state.isLive }
 
         #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
@@ -145,29 +185,72 @@ import Testing
         await coordinator.stop()
     }
 
-    /// A reject would also stop the account's other devices ringing.
-    @Test func aCallStillRingingIsDroppedWithoutAWord() async {
-        port.emit(.call(CallEvent(from: callPeer, sid: "c1", kind: .propose(callAudio))))
-        await eventually { port.callSends == [.ringing(callPeer, "c1")] }
+    @Test func aRingNobodyAnsweredIsAnsweredOnTheNextStream() async {
+        await bobRings()
 
         await loseTheStream()
-        #expect(coordinator.calls.state == .ended(sid: "c1", reason: .error))
-        port.emit(.connected)
-        await eventually { coordinator.connection == .online }
-        for _ in 0..<20 { await Task.yield() }
+        #expect(coordinator.calls.state == .incoming(IncomingCall(from: callPeer, sid: "c1", media: callAudio)))
+        await bringTheStreamBack()
+        port.callSends = []
+        #expect(await coordinator.calls.acceptIncoming())
+        port.emit(.call(CallEvent(from: callPeer, sid: "c1", kind: .sessionInitiate(join: callJoin, media: callAudio))))
+        await eventually { media.calls == [.connect(callJoin, callAudio)] }
 
-        #expect(port.callSends == [.ringing(callPeer, "c1")])
+        #expect(coordinator.calls.state.isEstablished)
+        #expect(media.calls == [.connect(callJoin, callAudio)])
+        #expect(port.callSends.first == .proceed(callPeer, "c1"))
+        await coordinator.stop()
+    }
+
+    /// The answer has nowhere to go, so the ring is back to be answered again.
+    @Test func anAnswerPressedDuringTheOutageLeavesTheRing() async {
+        await bobRings()
+        await loseTheStream()
+        port.callResults["proceed"] = false
+
+        #expect(await !coordinator.calls.acceptIncoming())
+        // A failed reconnect after it does not end the ring either.
+        port.emit(.disconnected)
+        port.callSends = []
+        port.callResults = [:]
+        await bringTheStreamBack()
+
+        #expect(coordinator.calls.state == .incoming(IncomingCall(from: callPeer, sid: "c1", media: callAudio)))
+        #expect(port.callSends.isEmpty)
+        #expect(await coordinator.calls.acceptIncoming())
+        #expect(port.callSends == [.proceed(callPeer, "c1")])
+        await coordinator.stop()
+    }
+
+    @Test func anAnsweredCallStillBeingSetUpEndsWithTheStream() async {
+        await bobRings()
+        #expect(await coordinator.calls.acceptIncoming())
+
+        await loseTheStream()
+
+        #expect(coordinator.calls.state == .ended(sid: "c1", reason: .error))
+        await coordinator.stop()
+    }
+
+    /// No stream will ever carry an answer.
+    @Test func aRejectedSignInEndsARingNobodyAnswered() async {
+        await bobRings()
+        port.callSends = []
+
+        port.emit(.authenticationFailed)
+        await eventually { !coordinator.calls.state.isLive }
+
+        #expect(coordinator.calls.state == .ended(sid: "c1", reason: .error))
+        #expect(port.callSends.isEmpty)
         await coordinator.stop()
     }
 
     @Test func anotherAccountsOutageLeavesThisCallAlone() async {
-        coordinator.calls.outageTiming = CallOutageTiming(mediaGrace: .milliseconds(20), limit: .milliseconds(40))
         await talkToBob()
         let otherPort = FakePort()
         let other = SessionCoordinator(
             account: AccountIdentity(jid: BareJID(parsing: "me@b.example")!, nick: "me", resource: "r"),
             port: otherPort, handlesCalls: true, callMedia: RecordingCallMedia())
-        other.calls.outageTiming = CallOutageTiming(mediaGrace: .milliseconds(20), limit: .milliseconds(40))
         let line = CallLine()
         line.connect(coordinator.calls, for: AccountKey(origin: URL(string: "https://a.example")!, jid: callOwn.bare))
         line.connect(other.calls, for: AccountKey(origin: URL(string: "https://b.example")!, jid: BareJID(parsing: "me@b.example")!))
@@ -176,8 +259,8 @@ import Testing
         otherPort.emit(.disconnected)
         otherPort.emit(.authenticationFailed)
         await eventually { other.connection == .authenticationFailed }
-        try? await Task.sleep(for: .milliseconds(200))
 
+        #expect(clock.sleeps.isEmpty)
         #expect(coordinator.calls.state.isEstablished)
         #expect(media.calls == [.connect(callJoin, callAudio)])
         #expect(port.callSends.isEmpty)
@@ -261,7 +344,6 @@ import Testing
     /// The room read our fresh join as someone in no call. If it will not
     /// hear otherwise we are in its call with nobody knowing, so we leave.
     @Test func aRoomsCallThatCannotBeAnnouncedAgainEnds() async throws {
-        coordinator.calls.outageTiming.roomRetry = .milliseconds(20)
         let sid = try await joinTheRoomsCall()
         await loseTheStream()
         port.callSends = []
@@ -269,6 +351,7 @@ import Testing
 
         await bringTheStreamBack()
         port.emit(.presence(ownPresence()))
+        await clock.pass(.seconds(2))
         await eventually { !coordinator.calls.state.isLive }
 
         #expect(coordinator.calls.state == .ended(sid: sid, reason: .finished(.gone)))
@@ -278,7 +361,6 @@ import Testing
     }
 
     @Test func aRoomThatRefusesUsBackEndsItsCall() async throws {
-        coordinator.calls.outageTiming.roomRetry = .milliseconds(20)
         coordinator.onDemandRooms.insert(groupRoom)
         let sid = try await joinTheRoomsCall()
         await loseTheStream()
@@ -286,6 +368,7 @@ import Testing
         await bringTheStreamBack()
         await eventually { port.joined == [groupRoom] }
         port.emit(.presence(refusal))
+        await clock.pass(.seconds(2))
         // One more try, in case the room was only slow to forget our old seat.
         await eventually { port.joined == [groupRoom, groupRoom] }
         #expect(port.joined == [groupRoom, groupRoom])
@@ -298,17 +381,26 @@ import Testing
     }
 
     @Test func aStreamLostWhileTheRoomIsBeingRestoredDoesNotEndItsCall() async throws {
-        coordinator.calls.outageTiming.roomRetry = .milliseconds(20)
+        coordinator.onDemandRooms.insert(groupRoom)
         _ = try await joinTheRoomsCall()
         await loseTheStream()
-        port.callResults["groupPresence"] = false
 
         await bringTheStreamBack()
+        await eventually { port.joined == [groupRoom] }
+        port.emit(.presence(refusal))
+        await eventually { clock.sleeps.contains(.seconds(2)) }
         await loseTheStream()
-        try? await Task.sleep(for: .milliseconds(200))
+        await clock.pass(.seconds(2))
+        for _ in 0..<20 { await Task.yield() }
 
         #expect(coordinator.calls.state.isEstablished)
+        #expect(port.joined == [groupRoom])
         await coordinator.stop()
+    }
+
+    private func bobRings() async {
+        port.emit(.call(CallEvent(from: callPeer, sid: "c1", kind: .propose(callAudio))))
+        await eventually { port.callSends == [.ringing(callPeer, "c1")] }
     }
 
     private func joinTheRoomsCall() async throws -> String {
@@ -341,5 +433,40 @@ import Testing
     private func loseTheStream() async {
         port.emit(.disconnected)
         await eventually { if case .offline = coordinator.connection { true } else { false } }
+    }
+}
+
+/// Runs out a call's waits on demand, so no test depends on how fast it runs.
+@MainActor private final class OutageClock {
+    /// Every wait asked for so far.
+    private(set) var sleeps: [Duration] = []
+    private var sleepers: [Int: AsyncStream<Void>.Continuation] = [:]
+
+    var isIdle: Bool { sleepers.isEmpty }
+
+    func sleep(_ duration: Duration) async throws {
+        let (waiting, sleeper) = AsyncStream<Void>.makeStream()
+        let id = sleeps.count
+        sleeps.append(duration)
+        sleepers[id] = sleeper
+        defer { sleepers[id] = nil }
+        for await _ in waiting { /* until `pass` or a cancellation ends the stream */ }
+        try Task.checkCancellation()
+    }
+
+    /// Ends the oldest wait of this length, once there is one.
+    func pass(_ duration: Duration, times: Int = 1) async {
+        for _ in 0..<times {
+            await eventually { oldest(duration) != nil }
+            guard let id = oldest(duration) else {
+                Issue.record("nothing waits \(duration)")
+                return
+            }
+            sleepers.removeValue(forKey: id)?.finish()
+        }
+    }
+
+    private func oldest(_ duration: Duration) -> Int? {
+        sleepers.keys.filter { sleeps[$0] == duration }.min()
     }
 }

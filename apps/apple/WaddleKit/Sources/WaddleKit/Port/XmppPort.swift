@@ -45,6 +45,10 @@ public enum XmppEvent: Sendable {
     case connected
     /// The stream closed.
     case disconnected
+    /// Another session took over our full JID, so the server ended this
+    /// stream (RFC 6120 §4.9.3.3); `disconnected` follows. The conflict our
+    /// own reconnect causes on the stream it replaces is not reported.
+    case streamConflict
     case message(WireMessage)
     case presence(WirePresence)
     case call(CallEvent)
