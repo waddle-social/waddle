@@ -232,10 +232,10 @@ store:
     # A restart ends no call. Joins fail while a frozen primary holds the SFU's
     # connections, and this is what ends that.
     liveness:
-      periodSeconds: 10
-      timeoutSeconds: 5
-      failureThreshold: 3
-      terminationGracePeriodSeconds: 10
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 4
+      terminationGracePeriodSeconds: 3
   resources:
     requests:
       cpu: 50m

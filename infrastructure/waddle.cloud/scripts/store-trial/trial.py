@@ -416,6 +416,9 @@ def trial_run(trial):
         "write": trial.cli(trial.primary(), "SET", "trial:marker", "alone"),
         "write_with_min_replicas_1": (trial.cli(trial.primary(), "CONFIG", "SET", "min-replicas-to-write", "1"),
                                       time.sleep(12), trial.cli(trial.primary(), "SET", "trial:marker", "alone"))[2]}
+    info = dict(line.split(":", 1) for line in trial.cli(trial.primary(), "INFO", "everything").splitlines() if ":" in line)
+    report["primary_load"] = {key: info[key] for key in ("used_memory_peak_human", "used_memory_rss_human", "connected_clients",
+                                                         "total_commands_processed", "uptime_in_seconds")}
     participants = trial.api("ListParticipants", room=room)["participants"]
     report["call_at_end"] = {"publishers_still_in_call": sum(bool(p.get("tracks")) for p in participants)}
     call = run("docker", "logs", f"{trial.id}-call")

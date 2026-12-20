@@ -28,20 +28,20 @@ ask() {
   VALKEYCLI_AUTH=$ask_password timeout 2 valkey-cli -h "$ask_host" -p "$ask_port" "$@" 2>&1
 }
 
-# Ask each sentinel in turn until one succeeds.
-ask_sentinels() {
-  for i in 0 1 2; do
-    if answer=$(ask "$(host "$STORE-sentinel-$i")" "$sentinel_port" "$STORE_SENTINEL_PASSWORD" -e "$@"); then
-      echo "$answer"
-      return
-    fi
-  done
-  return 1
+ask_sentinel() {
+  ask_number=$1
+  shift
+  ask "$(host "$STORE-sentinel-$ask_number")" "$sentinel_port" "$STORE_SENTINEL_PASSWORD" -e "$@"
 }
 
-# The primary's name according to the sentinels.
+# The primary's name, if two sentinels agree on it. After a full stop one of
+# them can be behind, and the two data pods must not get different answers.
 current_primary() {
-  ask_sentinels SENTINEL get-master-addr-by-name "$STORE_PRIMARY_NAME" | sed -n 1p
+  for i in 0 1 2; do
+    if answer=$(ask_sentinel "$i" SENTINEL get-master-addr-by-name "$STORE_PRIMARY_NAME"); then
+      echo "$answer" | sed -n 1p
+    fi
+  done | sort | uniq -d
 }
 
 # The SFU gets the same Secret through its environment, so a value that has to
@@ -151,11 +151,15 @@ probe() {
 }
 
 # Coordinated: the replica catches up while writes are paused, so nothing is
-# lost. Without a replica or sentinels to take over there is nothing to wait for.
+# lost. It takes 1 to 3 seconds. If it takes longer, the other pods are
+# stopping too, and waiting only delays their start.
 step_down() {
   [ "$(replication role)" = master ] || return 0
-  ask_sentinels SENTINEL failover "$STORE_PRIMARY_NAME" coordinated || return 0
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  for i in 0 1 2; do
+    ! ask_sentinel "$i" SENTINEL failover "$STORE_PRIMARY_NAME" coordinated || break
+    [ "$i" != 2 ] || return 0
+  done
+  for _ in 1 2 3 4 5; do
     [ "$(replication role)" != slave ] || return 0
     sleep 1
   done

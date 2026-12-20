@@ -23,8 +23,11 @@ relay range, metrics namespace and webhook destination.
 - Set `networkPolicy.storePort` only when the SFU has a store. The default
   of zero permits no store traffic. A positive value allows TCP in the
   release namespace to pods labelled `app.kubernetes.io/component=store`
-  and `app.kubernetes.io/instance=<release>`. Configure the store's ingress
-  for this SFU separately. The chart does not deploy a store yet.
+  and `app.kubernetes.io/instance=<release>`. Leave it at zero for the chart's
+  own store (`store.enabled`): the SFU does not use it yet, and it also needs a
+  way to the sentinels (#1535). That store brings its own policy,
+  `<release>-store-policy`, described in the
+  [chart README](../charts/livekit-sfu/README.md#connect-to-it).
 - Embedded TURN forwards media to the advertised RTC candidate over UDP,
   including for a client connected over TURN/TLS. When that candidate is a
   NodePort, the policy permits egress to `host` and `remote-node` only on

@@ -187,9 +187,14 @@ func TestLivekitStoreProbesAreDistinctAndAskTheStore(t *testing.T) {
 			t.Errorf("%s has only %ds to start", name, budget)
 		}
 		// The SFU cannot leave a frozen primary until this probe ends it, and
-		// new joins fail until then.
-		if silent := probes["liveness"].PeriodSeconds*probes["liveness"].FailureThreshold + probes["liveness"].TimeoutSeconds; silent > 40 {
-			t.Errorf("%s can stay frozen for %ds", name, silent)
+		// new joins fail until then. A frozen process ignores SIGTERM, so it
+		// also gets the whole grace period.
+		live := probes["liveness"]
+		if live.TerminationGracePeriodSeconds == nil {
+			t.Fatalf("%s liveness probe needs its own short grace period", name)
+		}
+		if frozen := int64(live.PeriodSeconds*live.FailureThreshold+live.TimeoutSeconds) + *live.TerminationGracePeriodSeconds; frozen > 30 {
+			t.Errorf("%s can stay frozen for %ds", name, frozen)
 		}
 	}
 }

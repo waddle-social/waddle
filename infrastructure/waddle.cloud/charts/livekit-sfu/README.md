@@ -2,9 +2,10 @@
 
 This chart installs one LiveKit SFU: the `livekit` container in
 `templates/deployment.yaml`, together with its Services, ConfigMap and Cilium
-policy. The chart does not include coturn, the store, the recorder or the
-captioning worker yet (see the `waddle.social/component-versions` annotation
-in `Chart.yaml`). The chart also fixes `replicaCount` at 1, so a new pod ends
+policy. It can also install [the SFU's store](#store), which is off by
+default. The chart does not include coturn, the recorder or the captioning
+worker yet (see the `waddle.social/component-versions` annotation in
+`Chart.yaml`). The chart also fixes `replicaCount` at 1, so a new pod ends
 every call on the release.
 
 The [tenant install guide](../../../../docs/operations/tenant-calls.md#stand-up-a-dedicated-sfu-from-the-chart)
@@ -161,10 +162,133 @@ that stopped answering cannot drain, so the liveness and startup probes set
 their own short grace period. Without one, a liveness kill could wait five
 hours.
 
+## Store
+
+`store.enabled: true` adds a store for this release: [Valkey](https://valkey.io)
+as a primary and a replica, watched by 3 sentinels that promote the replica
+when the primary is gone. The SFU will keep its rooms and its message bus in
+it, and the recorder gets its jobs through it.
+
+- **Nothing is connected to it yet.** The SFU moves onto it in #1535, the
+  recorder in #1564. Turning the store on or off leaves the SFU pod alone.
+- **It protects against a store restart, not the loss of a node.** The cluster
+  has one node until #2100, and the store's pods all run on it.
+- **Each SFU has its own.** Never point a second SFU, or anything else, at it.
+  LiveKit's message bus ignores database numbers, so two SFUs on one store
+  would become one.
+
+The choice of Valkey, and what a failover does to a live call, were
+[measured](../../../../docs/research/livekit-store-trial.md).
+
+### Turn it on
+
+Create a Secret in the release's namespace with two different passwords. Use
+letters, digits and `._~+/=-` only, without a final newline: the pods refuse
+to start with anything else, because the SFU reads the same Secret.
+
+```sh
+kubectl -n livekit create secret generic tenant-a-store-auth \
+  --from-literal password="$(openssl rand -hex 32)" \
+  --from-literal sentinel-password="$(openssl rand -hex 32)"
+```
+
+```yaml
+store:
+  enabled: true
+  auth:
+    existingSecret: tenant-a-store-auth
+```
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `store.image.repository`, `store.image.tag` | `valkey/valkey`, `9.2.2@sha256:…` | Pinned [like the SFU's image](#image). |
+| `store.auth.existingSecret` | none, required | Secret with both passwords. |
+| `store.auth.passwordKey`, `store.auth.sentinelPasswordKey` | `password`, `sentinel-password` | Its keys. |
+| `store.persistence.size`, `store.persistence.storageClassName` | `1Gi`, the cluster's default | One volume for each of the 5 pods. Kubernetes does not change them on an existing store. |
+| `store.maxMemory` | `128mb` | The store refuses writes above it. At most half of `store.resources.limits.memory`. |
+| `store.sentinel.downAfterMilliseconds` | 5000 | Silence before the primary is replaced. |
+| `store.sentinel.failoverTimeoutMilliseconds` | 5000 | A failed election is repeated after twice this. |
+| `store.resources`, `store.sentinel.resources` | see `values.yaml` | For each data pod and each sentinel. |
+| `store.nodeSelector`, `store.tolerations` | none | For all 5 pods. |
+
+The release name can have at most 37 characters with the store on.
+
+### Connect to it
+
+The ConfigMap `<release>-store-connection` has what a client in the cluster
+needs: `redis.yaml`, the `redis` block of a LiveKit configuration without its
+passwords, and the Secret's name and keys. In the chart the same block is
+`include "livekit-sfu.store.redis" .`. A client needs **both** passwords. With
+only the first one, LiveKit does not start: `NOAUTH Authentication required`.
+The SFU reads them from `LIVEKIT_REDIS_PASSWORD` and
+`LIVEKIT_REDIS_SENTINEL_PASSWORD`, so they can stay out of its ConfigMap. The
+recorder has no such variables and takes them in its configuration.
+
+The policy `<release>-store-policy` admits this release's SFU and recorder
+(the pods with the labels `app.kubernetes.io/instance: <release>` and
+`app.kubernetes.io/component: recorder`) to the data pods on 6379 and the
+sentinels on 26379, and the store's pods to each other. The SFU's own policy
+does not let it out to the sentinels yet: that is part of #1535. Traffic to the
+store is not encrypted.
+
+### How it behaves
+
+`files/store/store.sh` runs the pods. The reasons for its choices:
+
+- **Addresses.** A replaced pod has a new address, so the pods announce and
+  look up DNS names, such as
+  `tenant-a-store-0.tenant-a-store.livekit.svc`. The names are in DNS before
+  the pods are ready, because the pods need each other to become ready.
+- **What is kept.** Each pod has a volume. The data pods keep the data in an
+  append-only file, written to disk every second. The sentinels keep their
+  identity, their votes and who the primary is. Without a volume a primary
+  that restarted quickly would come back empty, and the replica would copy
+  that.
+- **Who is primary after a restart.** A data pod asks the sentinels and
+  follows what two of them agree on. After 10 tries it takes its own last
+  role. The first pod is the primary only of a new store.
+- **Planned stops.** Before a primary stops, it hands over to the replica,
+  which catches up first. An update of the store replaces one pod at a time
+  and waits for the replica to be in sync.
+- **Split brain.** Two of the 3 sentinels must agree before one promotes the
+  replica. An old primary that was only cut off accepts writes until it is
+  reachable again. The sentinels then make it a replica, which takes about 10
+  seconds, and those writes are lost. `min-replicas-to-write 1` would prevent
+  this, and is off on purpose: with one replica, the store would refuse every
+  write after a failover, until the old primary is back.
+- **Elections.** Sentinels that notice a silent primary at the same moment can
+  split the vote, and the store then waits another 10 seconds. So the second
+  and third sentinel wait 0.5 and 1 second longer than `downAfterMilliseconds`.
+
+### Store probes
+
+The probes run `valkey-cli` in the pod with timings from `store.probes`, the
+same for data pods and sentinels.
+
+| Probe | Data pod | Sentinel | Timing |
+| --- | --- | --- | --- |
+| startup | answers `PING` | answers `PING` | 145 s or more. A pod can ask three sentinels that do not answer for 2 s each, 11 times (66 s), and then loads at most `maxMemory`. |
+| readiness | answers `PING`, and is the primary or a replica in sync | `SENTINEL ckquorum`: it sees enough sentinels for an election | 2 misses, 5 s apart |
+| liveness | answers `PING`, or is loading its data | answers `PING` | 4 misses, 5 s apart, then killed after 3 s |
+
+Liveness is faster than the SFU's. A store restart ends no call, but a frozen
+primary does harm until it is killed: the SFU keeps its connections to it,
+even after the replica is promoted, and new joins fail for all that time.
+
+### Change the passwords
+
+The pods read the Secret when they start, and pods with different passwords
+cannot reach each other. So change the Secret, then replace the 5 pods
+together, and restart the store's clients, in a window with no calls. A rolling
+restart would stop at the first pod.
+
+```sh
+kubectl -n livekit delete pod -l app.kubernetes.io/instance=tenant-a,app.kubernetes.io/name=livekit-sfu-store
+```
+
 ## Rules for future components
 
-Coturn (#1447), the store (#1534, #1535), the recorder (#1564) and the
-captioning worker (#1524) must follow the same rules when they are added:
+Coturn (#1447), the recorder (#1564) and the captioning worker (#1524) must follow the same rules when they are added:
 
 - Each one is turned on with its own `<component>.enabled` value.
 - Its image is in `<component>.image` with adjacent `repository` and `tag`
@@ -326,6 +450,24 @@ kubectl -n flux-system patch ocirepository livekit-sfu \
 
 The root bundle applies the same digest when its wait is over. This path is
 derived from the Flux settings and has not been tried on the cluster.
+
+### The store
+
+Nothing depends on the store until #1535, so it can be rolled back at any time
+and no call notices. Once the SFU uses it, take the SFU off the store first,
+in a window with no calls: an SFU whose store is gone does not start.
+
+- **Turn it off:** set `store.enabled: false`, or go back to a chart version
+  before 0.6.0. The SFU pod stays. The volumes stay too, and a store that is
+  turned on again continues with the old data. Delete them if it should not:
+
+  ```sh
+  kubectl -n livekit delete pvc -l app.kubernetes.io/instance=tenant-a,app.kubernetes.io/name=livekit-sfu-store
+  ```
+
+- **Go back to an earlier image:** restore `store.image.tag`. An earlier Valkey
+  may refuse data files written by a later one. Then turn the store off, delete
+  the volumes as above, and turn it on again: it starts empty.
 
 ### A release installed by hand for a tenant
 

@@ -61,7 +61,7 @@ until_primary() {
     sleep 0.3
   done
 }
-all_ready() { # [RELEASE]: 5 ready pods, and none still stopping
+all_ready() { # [RELEASE]: 5 ready pods, none still stopping, and one primary
   local deadline=$((SECONDS + 240))
   until [ "$(k get pods -l "app.kubernetes.io/instance=${1:-a},app.kubernetes.io/name=livekit-sfu-store" -o json | jq '[.items[]
       | select(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')" = 5 ]; do
@@ -69,8 +69,12 @@ all_ready() { # [RELEASE]: 5 ready pods, and none still stopping
     sleep 0.5
   done
   k rollout status "statefulset/${1:-a}-store" --timeout 180s >/dev/null
+  until [ "$(roles "${1:-a}" | tr ' ' '\n' | sed 's/.*=//' | sort | paste -sd, -)" = master,slave ]; do
+    [ $SECONDS -lt $deadline ] || fail "release ${1:-a} has no single primary"
+    sleep 0.5
+  done
 }
-roles() { for i in 0 1; do echo "a-store-$i=$(store "a-store-$i" ROLE | head -1)"; done | paste -sd' ' -; }
+roles() { for i in 0 1; do echo "${1:-a}-store-$i=$(store "${1:-a}-store-$i" ROLE | head -1)"; done | paste -sd' ' -; }
 keep() { [ "$(store "$(primary)" SET trial:marker "$1")" = OK ] || fail "the primary refuses writes"; }
 kept() { [ "$(store "$(primary)" GET trial:marker)" = "$1" ] || fail "the store lost what was written before: $1"; }
 # The process of a data pod, from the node.
@@ -102,8 +106,9 @@ for release in a b; do
 done
 
 start=$(now)
-install_release a tenant-a
-install_release b tenant-b
+# The port opens the SFU's own policy, so that the store's can be tried.
+install_release a tenant-a --set networkPolicy.storePort=6379
+install_release b tenant-b --set networkPolicy.storePort=6379
 all_ready
 all_ready b
 say "both stores ready after $(since "$start"), primary $(primary), $(roles)"
@@ -130,6 +135,9 @@ for port in 6379 26379; do
   expect_reach "the recorder of release b" app.kubernetes.io/instance=b,app.kubernetes.io/component=recorder $host $port closed
   expect_reach "an unrelated pod" app=unrelated $host $port closed
 done
+labels=app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance
+expect_reach "the SFU of release a" $labels=a a-store-0.a-store 6379 open
+expect_reach "the SFU of release b" $labels=b a-store-0.a-store 6379 closed
 
 say "== delete the primary's pod (as an update or a drain does)"
 old=$(primary) new=$(other "$(primary)")
@@ -169,21 +177,25 @@ say "$(roles)"
 
 # The second pod must be the primary now, or the next checks prove nothing:
 # a full restart has to bring back the last primary, not the first pod.
-if [ "$(primary)" = a-store-0 ]; then
+second_is_primary() {
+  [ "$(primary)" = a-store-1 ] && return
   k delete pod a-store-0 >/dev/null
   until_primary a-store-1
   all_ready
-fi
+}
+second_is_primary
 
-say "== delete all 5 pods at once"
-keep everything
-start=$(now)
-k delete pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --wait=false >/dev/null
-sleep 5
-all_ready
-until_primary a-store-1
-kept everything
-say "ready after $(since "$start"): $(roles)"
+say "== delete all 5 pods at once, 3 times"
+for round in 1 2 3; do
+  keep "everything $round"
+  start=$(now)
+  k delete pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --wait=false >/dev/null
+  sleep 5
+  all_ready
+  kept "everything $round"
+  say "ready after $(since "$start"): $(roles)"
+done
+second_is_primary
 
 say "== restart the node"
 keep node
@@ -210,7 +222,16 @@ all_ready
 touch "$work/stop"
 wait "$writer"
 kept updated
-say "updated, $(wc -l <"$work/refused" 2>/dev/null || echo 0) rounds of writes refused: $(roles)"
+say "updated, $(cat "$work/refused" 2>/dev/null | wc -l | tr -d ' ') rounds of writes refused: $(roles)"
+
+say "== change the passwords"
+k create secret generic a-store-auth --from-literal "password=$(openssl rand -hex 24)" \
+  --from-literal "sentinel-password=$(openssl rand -hex 24)" --dry-run=client -o yaml | k replace -f - >/dev/null
+k delete pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --wait=false >/dev/null
+sleep 5
+all_ready
+kept updated
+say "all pods use the new passwords: $(roles)"
 
 say "== turn the store off, and on again"
 helm upgrade a charts/livekit-sfu -n "$ns" -f cmd/testdata/livekit-sfu/tenant-a.yaml >/dev/null
