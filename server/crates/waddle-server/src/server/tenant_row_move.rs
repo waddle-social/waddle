@@ -99,12 +99,11 @@
 //!
 //! A room's type is an access setting too. Only an announcement room keeps
 //! those without a standing in it from posting, so a stranded `announcement`
-//! makes the tenant's `text` room one. Any other type of the tenant's stays:
-//! - `announcement` is the strictest already.
-//! - `forum` stays a forum even under a stranded `announcement`. In a forum
-//!   anyone who may enter may post.
-//! - `group-dm` and `meeting` take nothing from a stranded row. Only members
-//!   enter them, and members may post in an announcement room as well.
+//! makes the tenant's `text` or `forum` room one: a forum stops being one
+//! rather than open to everyone's posts. Otherwise the tenant's type stays,
+//! and its `group-dm` and `meeting` rows take nothing from a stranded one.
+//! Only members enter those, and members may post in an announcement room as
+//! well.
 //!
 //! A stranded `group-dm` or `meeting` row means members only and not listed,
 //! whatever its columns say, and the merge reads it so. Stranded `text` and
@@ -298,7 +297,7 @@ const KEEP_LATEST_PUSH_REVISION: &str = "ON CONFLICT (service_jid, node_name) DO
 /// Merge a stranded room into the tenant's row for it: the stricter access
 /// settings win (see the module documentation).
 const MERGE_ROOM: &str = "ON CONFLICT (tenant_id, id) DO UPDATE SET \
-    channel_type = CASE WHEN excluded.channel_type = 'announcement' AND channels.channel_type = 'text' THEN 'announcement' ELSE channels.channel_type END, \
+    channel_type = CASE WHEN excluded.channel_type = 'announcement' THEN 'announcement' ELSE channels.channel_type END, \
     members_only = MAX(excluded.members_only, channels.members_only, excluded.channel_type IN ('group-dm', 'meeting')), \
     public_room = MIN(excluded.public_room, channels.public_room, excluded.channel_type NOT IN ('group-dm', 'meeting')), \
     room_secret_hash = COALESCE(excluded.room_secret_hash, channels.room_secret_hash), \

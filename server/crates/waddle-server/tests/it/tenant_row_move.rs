@@ -1203,6 +1203,7 @@ async fn a_rooms_type_never_opens_it_when_two_rows_are_merged() {
         ("e", "text", "forum"),
         ("f", "group-dm", "text"),
         ("g", "meeting", "text"),
+        ("h", "announcement", "forum"),
     ] {
         for (db, channel_type) in [(&fixture.deployment, stranded), (&fixture.owned, tenants)] {
             let room = Room {
@@ -1232,6 +1233,7 @@ async fn a_rooms_type_never_opens_it_when_two_rows_are_merged() {
             "e Lab forum 0 1 - anyone 4",
             "f Lab text 1 0 - anyone 4",
             "g Lab text 1 0 - anyone 4",
+            "h Lab announcement 0 1 - anyone 4",
         ]
     );
 }
