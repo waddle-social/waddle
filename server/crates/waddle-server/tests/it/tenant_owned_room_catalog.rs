@@ -26,7 +26,17 @@ use std::path::Path;
 
 use minidom::Element;
 use waddle_server::test_support::make_server_owner;
+use waddle_xmpp::admin::{NS_ADMIN_CHANNELS_CREATE, NS_GROUP_DM_CREATE};
+use waddle_xmpp::muc::owner::{FIELD_PASSWORD_PROTECTED, FIELD_ROOM_SECRET};
+use waddle_xmpp::muc::presence::NS_MUC_USER;
+use waddle_xmpp::muc::NS_MUC_OWNER;
+use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType, ToElement};
+use waddle_xmpp::xep::xep0050::NS_COMMANDS;
+use waddle_xmpp::xep::xep0297::NS_FORWARD;
+use waddle_xmpp::xep::xep0433::{NS_CHANNEL_SEARCH, NS_CHANNEL_SEARCH_PARAMS};
+use waddle_xmpp::xep::xep_waddle_group_dm::NS_GROUP_DM;
+use waddle_xmpp::xep::NS_MAM;
 
 use crate::co_hosted_tenant_federation::{
     account_db, disco_info, disco_items, error_condition, features, item_jids, owner_form,
@@ -36,17 +46,13 @@ use crate::tenant_cohosted_admins::register_admin_channels_and_spaces;
 use crate::tenant_owned_support::{open_own_databases_in, rows, TENANT, TENANT_HOST};
 use crate::tenant_scoped_room_listings::member;
 
-const NS_MUC_OWNER: &str = "http://jabber.org/protocol/muc#owner";
-const NS_MUC_USER: &str = "http://jabber.org/protocol/muc#user";
-const NS_GROUP_DM: &str = "urn:waddle:group-dm:0";
-const NS_SEARCH: &str = "urn:xmpp:channel-search:0:search";
 pub(crate) const ROOM: &str = "lab@muc.rawkode.chat";
 const MUC_SERVICE: &str = "muc.rawkode.chat";
 /// What the owner of [`ROOM`] makes of it.
 const LABORATORY: &[(&str, &str)] = &[
     ("muc#roomconfig_roomname", "Laboratory"),
-    ("muc#roomconfig_passwordprotectedroom", "1"),
-    ("muc#roomconfig_roomsecret", "cauldronburn"),
+    (FIELD_PASSWORD_PROTECTED, "1"),
+    (FIELD_ROOM_SECRET, "cauldronburn"),
 ];
 
 /// The three-tenant server with `TENANT` on its database in `data`. Every
@@ -114,7 +120,7 @@ fn invitation(room: &str, id: &str, invitee: &str, history: Option<&str>) -> Ele
             .attr(attr!("mode"), mode)
             .build()
     });
-    Element::builder("message", "jabber:client")
+    Element::builder("message", JABBER_CLIENT)
         .attr(attr!("to"), room)
         .attr(attr!("id"), id)
         .append(
@@ -194,10 +200,10 @@ async fn a_restarted_server_lists_and_finds_the_tenants_rooms() {
     let items = owner.iq("get", MUC_SERVICE, "items", disco_items()).await;
     assert_eq!(item_jids(&items), [ROOM], "{items:?}");
 
-    let search = Element::builder("search", NS_SEARCH)
+    let search = Element::builder("search", NS_CHANNEL_SEARCH)
         .append(
             DataForm::new(FormType::Submit)
-                .add_field(Field::form_type("urn:xmpp:channel-search:0:search-params"))
+                .add_field(Field::form_type(NS_CHANNEL_SEARCH_PARAMS))
                 .add_field(Field::new("q", FieldType::TextSingle).with_value("Laboratory"))
                 .to_element(),
         )
@@ -220,7 +226,7 @@ async fn an_invitation_to_a_tenants_room_can_be_declined() {
     let mut bob = server.client(TENANT_HOST, TENANT, "bob", "web").await;
     owner.join(ROOM, "admin").await;
     let to_room = |name: &str, to: &str| {
-        Element::builder("message", "jabber:client")
+        Element::builder("message", JABBER_CLIENT)
             .attr(attr!("to"), ROOM)
             .append(
                 Element::builder("x", NS_MUC_USER)
@@ -259,7 +265,7 @@ async fn command(client: &mut Client, node: &str, fields: Vec<Field>, wanted: &s
         DataForm::new(FormType::Submit).add_field(Field::form_type(node)),
         DataForm::add_field,
     );
-    let command = Element::builder("command", "http://jabber.org/protocol/commands")
+    let command = Element::builder("command", NS_COMMANDS)
         .attr(attr!("node"), node)
         .attr(attr!("action"), "execute")
         .append(form.to_element())
@@ -284,7 +290,7 @@ async fn a_room_an_administrator_made_is_listed_and_joined_as_its_channel() {
     let mut owner = admin(&server).await;
     let room = command(
         &mut owner,
-        "urn:waddle:admin:channels:create:0",
+        NS_ADMIN_CHANNELS_CREATE,
         vec![
             Field::new("name", FieldType::TextSingle).with_value("Council"),
             Field::new("members_only", FieldType::Boolean).with_value("true"),
@@ -325,7 +331,7 @@ async fn conversation(server: &Server) -> (String, Client) {
     drop(server.client(TENANT_HOST, TENANT, "bea", "web").await);
     let room = command(
         &mut amy,
-        "urn:waddle:group-dm:create:0",
+        NS_GROUP_DM_CREATE,
         vec![
             Field::new("name", FieldType::TextSingle).with_value("Amy, Bea"),
             Field::new("member_jids", FieldType::ListMulti)
@@ -337,12 +343,12 @@ async fn conversation(server: &Server) -> (String, Client) {
     .await;
     amy.join(&room, "amy").await;
     amy.send(
-        Element::builder("message", "jabber:client")
+        Element::builder("message", JABBER_CLIENT)
             .attr(attr!("to"), room.as_str())
             .attr(attr!("type"), "groupchat")
             .attr(attr!("id"), "before")
             .append(
-                Element::builder("body", "jabber:client")
+                Element::builder("body", JABBER_CLIENT)
                     .append("before the others came")
                     .build(),
             )
@@ -371,10 +377,10 @@ async fn invited(client: &mut Client, id: &str) -> Option<String> {
 
 /// The bodies of `room`'s archive that `client` is shown (XEP-0313).
 async fn history(client: &mut Client, room: &str) -> Vec<String> {
-    let query = Element::builder("query", "urn:xmpp:mam:2").build();
+    let query = Element::builder("query", NS_MAM).build();
     client
         .send(
-            Element::builder("iq", "jabber:client")
+            Element::builder("iq", JABBER_CLIENT)
                 .attr(attr!("type"), "set")
                 .attr(attr!("id"), "history")
                 .attr(attr!("to"), room)
@@ -398,10 +404,10 @@ async fn history(client: &mut Client, room: &str) -> Vec<String> {
         .filter_map(|frame| frame.parse::<Element>().ok())
         .filter_map(|stanza| {
             let forwarded = stanza
-                .get_child("result", "urn:xmpp:mam:2")?
-                .get_child("forwarded", "urn:xmpp:forward:0")?;
-            let message = forwarded.get_child("message", "jabber:client")?;
-            Some(message.get_child("body", "jabber:client")?.text())
+                .get_child("result", NS_MAM)?
+                .get_child("forwarded", NS_FORWARD)?;
+            let message = forwarded.get_child("message", JABBER_CLIENT)?;
+            Some(message.get_child("body", JABBER_CLIENT)?.text())
         })
         .collect()
 }
