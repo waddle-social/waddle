@@ -8,7 +8,7 @@ the store, the SFU or the recorder. The result that chose Valkey is in
 
 Both scripts use generated media and random passwords, keep the recording in a
 temporary folder, and remove every container, volume, network and cluster they
-made, also when they fail. They never use your kubeconfig. Run one at a time:
+made, also when they fail, unless you ask them to keep it. They never use your kubeconfig. Run one at a time:
 they compete for the CPU.
 
 ## With a real call: `trial.py`
@@ -19,6 +19,8 @@ installed it also decodes the recording.
 ```sh
 python3 trial.py > report.json
 ```
+
+It exits with 0 only if every [required check](#required-checks) passed.
 
 It starts the store, the SFU and the recorder, joins a call with 2 cameras, a
 microphone and 2 listeners, and records it through a failover. Then it takes
@@ -32,8 +34,32 @@ store twice. It takes about 11 minutes.
 | `unreachable` | It loses its network for 60 s and keeps running. |
 | `handover` | It is stopped as Kubernetes stops a pod, and first hands over. |
 
-During each, a new participant joins the running call every quarter second,
-and another starts a new call. For both, the report has:
+### Required checks
+
+The trial names each failed check on stderr as `FAILED: …`, still prints the
+whole report, and exits with 1. A bump must not be merged then.
+
+- The store and the sentinels refuse a client without a password, and an SFU
+  without the sentinel password stops with `NOAUTH`.
+- The room is mapped to its SFU in the store, also after both restarts
+  (`call_still_mapped`).
+- Every failover keeps the last write (`last_write_kept`).
+- The recording goes on through a failover, completes without an error, and
+  can be decoded. Without `ffmpeg` only its size is checked.
+- The store takes writes without a replica.
+- Both publishers are still in the call at the end, without a reconnect.
+
+The trial also stops and exits with 1, without a report, if a step does not
+happen in time, such as a promotion within 90 s.
+
+### Measurements
+
+The rest of the report is measured and has no limit, because it depends on the
+computer. Compare it with the last result in
+[docs/research](../../../../docs/research/livekit-store-trial.md).
+
+During each failover and restart, a new participant joins the running call
+every quarter second, and another starts a new call. For both, the report has:
 
 - `failed`, `errors`: joins that were refused.
 - `affected_from_s`, `affected_until_s`: from the first to the end of the last
@@ -46,7 +72,14 @@ The store and the SFU are the images in the chart's `values.yaml`. The recorder
 is not in the chart before
 [#1564](https://github.com/waddle-social/waddle/issues/1564), so pass a new one
 with `--recorder-image`. `--store-image` and `--sfu-image` try other versions
-than the chart's. `--keep` leaves everything running to look at.
+than the chart's. `--keep` leaves everything running to look at, and prints the
+names and the folder with the recording. Remove them yourself afterwards.
+
+The tests of the script need no Docker:
+
+```sh
+python3 -B -m unittest
+```
 
 ## In Kubernetes: `cluster.sh`
 

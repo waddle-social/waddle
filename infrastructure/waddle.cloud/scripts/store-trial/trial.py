@@ -1,7 +1,8 @@
 """Run the chart's store with a real SFU and recorder in local Docker, break it, and measure calls.
 
-Prints one JSON report to stdout and progress to stderr. Media is generated,
-credentials are random for each run, and everything it creates is removed.
+Prints one JSON report to stdout and progress to stderr, and exits with 1 if a
+required check failed. Media is generated, credentials are random for each run,
+and everything it creates is removed, unless --keep is given.
 """
 
 import argparse
@@ -360,6 +361,11 @@ def trial_run(trial):
     report["images"] = {name: getattr(options, f"{name}_image") for name in ("store", "sfu", "recorder")}
     report["down_after_ms"], report["failover_timeout_ms"] = options.down_after_ms, options.failover_timeout_ms
 
+    for image in (*report["images"].values(), options.cli_image):
+        if run("docker", "image", "inspect", image, check=False).returncode:
+            log(f"pulling {image}")
+            run("docker", "pull", "--quiet", image, timeout=3600)
+
     run("docker", "network", "create", "--label", "social.waddle.trial=sfu-store", trial.id)
     started = time.monotonic()
     for pod in STORES:
@@ -443,15 +449,41 @@ def trial_run(trial):
     return report
 
 
+def failed_checks(report):
+    """The names of the required checks that the report fails. Everything else in it is a measurement."""
+    recording, end = report["recording"], report["call_at_end"]
+    checks = [
+        ("the store and the sentinels refuse a client without a password", report["refused_without_password"]),
+        ("an SFU without the sentinel password stops with NOAUTH", "NOAUTH" in report["sfu_without_sentinel_password"]),
+        ("the room is mapped to its SFU in the store", report["call_setup"]["room_mapped_to_node_in_store"]),
+        *((f"failover {number} ({failover['kind']}): the last write is kept", failover["last_write_kept"])
+          for number, failover in enumerate(report["failovers"], 1)),
+        ("the recording goes on through a failover", report["recording_through_failover"] == "EGRESS_ACTIVE"),
+        ("the recording completes without an error", recording["status"] == "EGRESS_COMPLETE" and not recording["error"]),
+        ("the recording can be played back", recording["bytes"] and not recording.get("decode_errors")),
+        *((f"restart of {restart['kind']}: the call is still mapped", restart["call_still_mapped"])
+          for restart in report["restarts"]),
+        ("the store takes writes without a replica", report["without_a_replica"]["write"] == "OK"),
+        ("the call goes on to the end without a reconnect", end["publishers_still_in_call"] == 2 and not end["reconnects"]),
+    ]
+    return [name for name, passed in checks if not passed]
+
+
 def played_back(path):
-    """Decode the whole file, if ffmpeg is installed."""
-    result = {"bytes": path.stat().st_size}
-    with contextlib.suppress(FileNotFoundError):
+    """Decode the whole file, if there is one and ffmpeg is installed."""
+    result = {"bytes": path.stat().st_size if path.exists() else 0}
+    if not result["bytes"]:
+        return result
+    try:
         streams = json.loads(run("ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)).stdout)
         decoded = run("ffmpeg", "-v", "error", "-i", str(path), "-f", "null", "-", check=False, timeout=600)
         result |= {"seconds": round(float(streams["format"]["duration"]), 1),
                    "codecs": [s["codec_name"] for s in streams["streams"]],
                    "decode_errors": decoded.stderr.strip().splitlines()[:3]}
+    except FileNotFoundError:
+        log("ffmpeg is not installed, so the recording is not decoded")
+    except RuntimeError as error:
+        result["decode_errors"] = [str(error)]
     return result
 
 
@@ -464,20 +496,25 @@ def main():
     parser.add_argument("--down-after-ms", type=int, default=5000)
     parser.add_argument("--failover-timeout-ms", type=int, default=5000)
     parser.add_argument("--rounds", type=int, default=3, help="failovers of each kind (default 3)")
-    parser.add_argument("--keep", action="store_true", help="leave everything running, to look at it")
+    parser.add_argument("--keep", action="store_true", help="leave everything running, and the recording, to look at it")
     options = parser.parse_args()
     # Python stops at these without running the cleanup below.
     for stop in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(stop, lambda number, _: sys.exit(128 + number))
-    with tempfile.TemporaryDirectory(prefix="store-trial-") as work:
+    with tempfile.TemporaryDirectory(prefix="store-trial-", delete=not options.keep) as work:
         trial = Trial(options, Path(work).resolve())
         try:
-            print(json.dumps(trial_run(trial), indent=2))
+            report = trial_run(trial)
+            print(json.dumps(report, indent=2))
         finally:
             if options.keep:
-                log(f"kept: containers, volumes and the network named {trial.id}*")
+                log(f"kept: containers, volumes and the network named {trial.id}*, and the files in {trial.work}")
             else:
                 trial.cleanup()
+    failed = failed_checks(report)
+    for name in failed:
+        log(f"FAILED: {name}")
+    sys.exit(1 if failed else 0)
 
 
 if __name__ == "__main__":
