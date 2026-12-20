@@ -3,15 +3,20 @@
 //! Each throwaway database is a full copy of the baseline template on
 //! memory-backed storage. A process that ends without dropping its handles
 //! (`process::exit`, a handle held by a detached task or a static, a timeout
-//! kill) used to leave its directory behind for good, and under nextest, where
-//! every test is a process, those directories filled `/dev/shm`. Directories now
-//! live under one per-process root named after the owner's pid and start time,
-//! and the first use in any process removes the roots of owners that are gone.
+//! kill) leaves its directory behind, and under nextest, where every test is a
+//! process, those directories fill the disk. Directories therefore live under
+//! one per-process root that its owner holds an advisory lock on. The kernel
+//! releases the lock however the owner ends, so the first use in any process
+//! removes every root it can lock.
 
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
-const ROOT_PREFIX: &str = "waddle-tenant-proc-";
+const ROOT_PREFIX: &str = "waddle-tenant-scratch-";
+/// Names a root whose owner has not locked it yet, which no sweep matches.
+const STAGING_PREFIX: &str = ".waddle-tenant-scratch-";
 
 /// Where throwaway databases live: memory-backed storage where the platform
 /// has it, so a "memory" database costs no disk writes or syncs.
@@ -24,60 +29,65 @@ pub(super) fn scratch_root() -> PathBuf {
     }
 }
 
-/// Start time of `pid` in clock ticks since boot (`/proc/<pid>/stat` field 22),
-/// which tells a live owner from a later process that reused its pid.
-fn start_ticks(pid: u32) -> Option<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The command name (field 2) may contain spaces; fields resume after `)`.
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
+/// A per-process root, owned for as long as its directory stays locked.
+struct ProcessRoot {
+    path: PathBuf,
+    _lock: File,
 }
 
-fn root_name(pid: u32, start: u64) -> String {
-    format!("{ROOT_PREFIX}{pid}-{start}")
+impl ProcessRoot {
+    /// Create a root under `base`. It is locked before it takes a name that
+    /// sweeps match, so no sweep can see a live root unlocked.
+    fn create(base: &Path) -> io::Result<Self> {
+        let id = uuid::Uuid::new_v4();
+        let staging = base.join(format!("{STAGING_PREFIX}{id}"));
+        let path = base.join(format!("{ROOT_PREFIX}{id}"));
+        std::fs::create_dir(&staging)?;
+        let lock = File::open(&staging)?;
+        lock.try_lock()?;
+        std::fs::rename(&staging, &path)?;
+        Ok(Self { path, _lock: lock })
+    }
 }
 
-/// Parse `waddle-tenant-proc-<pid>-<start>` back into its owner.
-fn parse_root_name(name: &str) -> Option<(u32, u64)> {
-    let (pid, start) = name.strip_prefix(ROOT_PREFIX)?.split_once('-')?;
-    Some((pid.parse().ok()?, start.parse().ok()?))
-}
-
-/// Remove every per-process root under `root` whose owner is gone. Returns how
-/// many were removed. Without `/proc` nothing can be proven dead, so nothing
-/// is removed.
-fn sweep_dead_roots(root: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else {
+/// Remove every per-process root under `base` whose owner is gone. Returns how
+/// many were removed. A root that cannot be locked is left alone.
+fn sweep_dead_roots(base: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(base) else {
         return 0;
     };
-    let mut removed = 0;
-    for entry in entries.flatten() {
-        let Some((pid, start)) = entry.file_name().to_str().and_then(parse_root_name) else {
-            continue;
-        };
-        if !Path::new("/proc/self/stat").is_file() || start_ticks(pid) == Some(start) {
-            continue;
-        }
-        if std::fs::remove_dir_all(entry.path()).is_ok() {
-            removed += 1;
-        }
-    }
-    removed
+    entries
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(ROOT_PREFIX))
+        })
+        .filter(|entry| {
+            // Held until the directory is gone, so concurrent sweeps skip it.
+            File::open(entry.path()).is_ok_and(|lock| {
+                lock.try_lock().is_ok() && std::fs::remove_dir_all(entry.path()).is_ok()
+            })
+        })
+        .count()
 }
 
 /// This process's scratch root, created (after sweeping dead owners' roots)
 /// on first use.
-pub(super) fn process_root() -> std::io::Result<&'static Path> {
-    static ROOT: OnceLock<PathBuf> = OnceLock::new();
+pub(super) fn process_root() -> io::Result<&'static Path> {
+    static ROOT: OnceLock<ProcessRoot> = OnceLock::new();
+    static INIT: Mutex<()> = Mutex::new(());
+
+    let _init = INIT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(root) = ROOT.get() {
-        return Ok(root);
+        return Ok(&root.path);
     }
     let base = scratch_root();
     sweep_dead_roots(&base);
-    let pid = std::process::id();
-    let dir = base.join(root_name(pid, start_ticks(pid).unwrap_or(0)));
-    std::fs::create_dir_all(&dir)?;
-    Ok(ROOT.get_or_init(|| dir))
+    let root = ProcessRoot::create(&base)?;
+    Ok(&ROOT.get_or_init(|| root).path)
 }
 
 #[cfg(test)]
@@ -85,28 +95,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn root_names_round_trip() {
-        assert_eq!(parse_root_name(&root_name(42, 9001)), Some((42, 9001)));
-        assert_eq!(parse_root_name("waddle-tenant-AbC123"), None);
-        assert_eq!(parse_root_name("waddle-tenant-proc-x-1"), None);
+    fn sweep_removes_dead_owners_and_keeps_live_and_foreign_dirs() {
+        let base = tempfile::tempdir().expect("base");
+        let live = ProcessRoot::create(base.path()).expect("live root");
+        let dead = ProcessRoot::create(base.path()).expect("dead root");
+        std::fs::create_dir_all(dead.path.join("tenant-x")).expect("mkdir");
+        let dead_path = dead.path.clone();
+        drop(dead); // releases the lock, as the owner's exit does
+        let foreign = base.path().join("waddle-tenant-template-v1-abc");
+        std::fs::create_dir(&foreign).expect("mkdir");
+
+        assert_eq!(sweep_dead_roots(base.path()), 1);
+        assert!(live.path.is_dir() && foreign.is_dir());
+        assert!(!dead_path.exists());
     }
 
     #[test]
-    fn sweep_removes_dead_owners_and_keeps_live_and_foreign_dirs() {
+    fn created_root_leaves_no_staging_directory() {
         let base = tempfile::tempdir().expect("base");
-        let pid = std::process::id();
-        let Some(start) = start_ticks(pid) else {
-            return; // no /proc: nothing can be proven dead
-        };
-        let live = base.path().join(root_name(pid, start));
-        let reused_pid = base.path().join(root_name(pid, start + 1));
-        let dead = base.path().join(root_name(u32::MAX - 1, 7));
-        let foreign = base.path().join("waddle-tenant-template-v1-abc");
-        for dir in [&live, &reused_pid, &dead, &foreign] {
-            std::fs::create_dir_all(dir.join("x")).expect("mkdir");
-        }
-        assert_eq!(sweep_dead_roots(base.path()), 2);
-        assert!(live.is_dir() && foreign.is_dir());
-        assert!(!dead.exists() && !reused_pid.exists());
+        let root = ProcessRoot::create(base.path()).expect("root");
+        let entries: Vec<_> = std::fs::read_dir(base.path())
+            .expect("read base")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        assert_eq!(entries, [root.path]);
     }
 }
