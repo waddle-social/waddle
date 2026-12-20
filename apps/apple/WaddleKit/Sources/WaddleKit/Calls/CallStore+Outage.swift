@@ -29,6 +29,7 @@ extension CallStore {
     /// The stream is gone; also told of every failed attempt to replace it,
     /// which does not start the limit over.
     func streamLost() {
+        isStreamLost = true
         groupPresence.streamLost()
         abandonSetup()
         guard outageTask == nil, state.isEstablished, let sid = state.sid else { return }
@@ -45,6 +46,7 @@ extension CallStore {
 
     /// A fresh stream: it carries what the last one could not.
     func streamReady() {
+        isStreamLost = false
         outageTask?.cancel()
         outageTask = nil
         let endings = owedEndings

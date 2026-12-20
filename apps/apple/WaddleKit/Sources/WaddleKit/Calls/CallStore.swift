@@ -134,6 +134,8 @@ import Observation
     @ObservationIgnored var sealedGroupRooms: Set<BareJID> = []
     @ObservationIgnored var outageTiming = CallOutageTiming()
     @ObservationIgnored var outageTask: Task<Void, Never>?
+    /// From the loss of one stream until the next is ready.
+    @ObservationIgnored var isStreamLost = false
     @ObservationIgnored var owedEndings: [OwedCallEnding] = []
     @ObservationIgnored private var finishedSids: [String] = []
     @ObservationIgnored private var declinedBeforeProposalSids: [String] = []
@@ -303,6 +305,12 @@ import Observation
     /// Proceed is claimed before sending so a second Accept cannot answer twice.
     public func acceptIncoming() async -> Bool {
         guard case .incoming(var target) = state, !target.isAccepting else { return false }
+        guard !isStreamLost else {
+            // The core queues it for a stream that may never come up, and
+            // the ring would go with that attempt.
+            lastError = "call proceed failed"
+            return false
+        }
         target.isAccepting = true
         state = .incoming(target)
         let epoch = generation
@@ -346,6 +354,7 @@ import Observation
         sealedGroupRooms.removeAll()
         outageTask?.cancel()
         outageTask = nil
+        isStreamLost = false
         owedEndings = []
         acceptInFlight?.outcome.cancel()
         acceptInFlight = nil

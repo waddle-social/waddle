@@ -202,17 +202,18 @@ import Testing
         await coordinator.stop()
     }
 
-    /// The answer has nowhere to go, so the ring is back to be answered again.
+    /// The answer fails and the ring is back to be answered again. The core
+    /// would take it while the next stream is being opened, but that stream
+    /// may never come up, so the answer is not handed over before then.
     @Test func anAnswerPressedDuringTheOutageLeavesTheRing() async {
         await bobRings()
         await loseTheStream()
-        port.callResults["proceed"] = false
+        port.callSends = []
 
         #expect(await !coordinator.calls.acceptIncoming())
+        #expect(coordinator.calls.lastError == "call proceed failed")
         // A failed reconnect after it does not end the ring either.
         port.emit(.disconnected)
-        port.callSends = []
-        port.callResults = [:]
         await bringTheStreamBack()
 
         #expect(coordinator.calls.state == .incoming(IncomingCall(from: callPeer, sid: "c1", media: callAudio)))
