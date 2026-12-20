@@ -348,7 +348,7 @@ fn item(presence: &Element) -> Option<(String, String, Option<String>)> {
     ))
 }
 
-fn error_condition(stanza: &Element) -> Option<String> {
+pub(crate) fn error_condition(stanza: &Element) -> Option<String> {
     let error = stanza.children().find(|child| child.name() == "error")?;
     error
         .children()
@@ -363,7 +363,7 @@ fn body(message: &Element) -> Option<String> {
         .map(Element::text)
 }
 
-fn owner_form(fields: &[(&str, &str)]) -> Element {
+pub(crate) fn owner_form(fields: &[(&str, &str)]) -> Element {
     let field = |var: &str, type_: Option<&str>, value: &str| {
         let mut field = Element::builder("field", "jabber:x:data").attr(attr!("var"), var);
         if let Some(type_) = type_ {
@@ -409,15 +409,15 @@ fn affiliation(jid: &str, affiliation: &str) -> Element {
         .build()
 }
 
-fn disco_info() -> Element {
+pub(crate) fn disco_info() -> Element {
     Element::builder("query", NS_DISCO_INFO).build()
 }
 
-fn disco_items() -> Element {
+pub(crate) fn disco_items() -> Element {
     Element::builder("query", NS_DISCO_ITEMS).build()
 }
 
-fn item_jids(result: &Element) -> Vec<String> {
+pub(crate) fn item_jids(result: &Element) -> Vec<String> {
     result
         .children()
         .filter(|child| child.is("query", NS_DISCO_ITEMS))
@@ -427,7 +427,7 @@ fn item_jids(result: &Element) -> Vec<String> {
         .collect()
 }
 
-fn features(result: &Element) -> Vec<String> {
+pub(crate) fn features(result: &Element) -> Vec<String> {
     result
         .children()
         .filter(|child| child.is("query", NS_DISCO_INFO))

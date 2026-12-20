@@ -782,6 +782,8 @@ pub async fn get_managed_channel_for_room(
     let Some(catalog) = state.deps.app_state.tenant_key_for_room(room_jid) else {
         return Ok(None);
     };
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     get_xmpp_channel(actor, &catalog, &channel_id).await
 }

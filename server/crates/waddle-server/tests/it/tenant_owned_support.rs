@@ -94,7 +94,18 @@ pub(crate) async fn open_own_databases(
     tenants: &[&str],
 ) -> tempfile::TempDir {
     let data = tempfile::tempdir().expect("data dir");
-    let factory = TenantServicesFactory::new(data.path());
+    open_own_databases_in(state, tenants, data.path()).await;
+    data
+}
+
+/// [`open_own_databases`] in `data`, which may hold the databases of an
+/// earlier server.
+pub(crate) async fn open_own_databases_in(
+    state: &WebSocketState,
+    tenants: &[&str],
+    data: &std::path::Path,
+) {
+    let factory = TenantServicesFactory::new(data);
     for tenant in tenants {
         state
             .deps
@@ -103,7 +114,6 @@ pub(crate) async fn open_own_databases(
             .await
             .expect("the tenant's own database opens");
     }
-    data
 }
 
 /// Register `username@domain` with [`PASSWORD`] on `db`.

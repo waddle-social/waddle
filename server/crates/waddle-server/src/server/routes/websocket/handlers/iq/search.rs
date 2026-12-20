@@ -2,7 +2,7 @@ use super::{
     bad_request_iq_error, build_iq_error_xml_typed, build_iq_result_xml,
     build_search_form_response, build_search_response_with_rsm, channel_search_iq_error,
     internal_server_error_iq_error, iq_to_xml, is_search_form_request, item_not_found_iq_error,
-    parse_search_request, warn, ChannelResult, Element, RsmRequest, RsmResponse,
+    parse_search_request, warn, BareJid, ChannelResult, Element, RsmRequest, RsmResponse,
     SearchRequestError, Searchable, SortKey, WebSocketState, SERVICE_TYPE_MUC,
 };
 use crate::server::xmpp_channels::list_public_xmpp_channels;
@@ -63,16 +63,18 @@ pub(super) async fn handle_channel_search_iq(
     let default_limit = request.max.unwrap_or(50).clamp(1, 200);
     // The service holds the rooms of its own tenant's catalog only.
     let resolver = &state.deps.app_state.tenant_resolver;
-    let Some(catalog) = resolver
-        .tenant_for_muc_domain(muc_domain)
-        .map(|tenant| resolver.tenant_key(&tenant))
-    else {
+    let (Some(tenant), Ok(service)) = (
+        resolver.tenant_for_muc_domain(muc_domain),
+        BareJid::new(muc_domain),
+    ) else {
         let empty = RsmResponse::new().with_count(0);
         return vec![iq_to_xml(build_search_response_with_rsm(iq, &[], &empty))];
     };
     let channels = match list_public_xmpp_channels(
-        state.deps.app_state.db_pool.global_actor().clone(),
-        &catalog,
+        crate::server::routes::websocket::handlers::tenant_stores::db(state, &service)
+            .global_actor()
+            .clone(),
+        &resolver.tenant_key(&tenant),
         500,
         0,
     )

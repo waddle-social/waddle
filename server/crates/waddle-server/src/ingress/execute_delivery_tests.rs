@@ -628,7 +628,7 @@ async fn invite_quota_recovers_generated_notification(
     let registry = ConnectionRegistry::new();
     let target: jid::FullJid = "juliet@example.com/phone".parse().expect("target");
     let invite = OutstandingInvite {
-        room: "room@conference.example.com".parse().expect("room"),
+        room: "room@muc.example.com".parse().expect("room"),
         invitee: target.to_bare(),
         inviter: fixture.principal.bare_jid().clone(),
     };
