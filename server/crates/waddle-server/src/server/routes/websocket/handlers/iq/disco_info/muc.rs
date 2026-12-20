@@ -14,7 +14,7 @@ use super::super::room_commands::{
 };
 use super::super::waiting_room_level;
 use crate::server::xmpp_channels::XmppChannelRecord;
-use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_GROUP_DM_RENAME};
+use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_CALL_WAITING_ROOM, NS_GROUP_DM_RENAME};
 use waddle_xmpp::muc::roominfo::MucRoomInfo;
 use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep0503::build_meeting_room_metadata_form;
@@ -664,7 +664,9 @@ async fn room_command_info<'a>(
             let mut features = vec![Feature::disco_info(), Feature::commands()];
             match node {
                 NODE_COMMANDS => features.push(Feature::disco_items()),
-                NS_GROUP_DM_RENAME | NS_CALL_REMOVE => features.push(Feature::new(DATA_FORMS_NS)),
+                NS_GROUP_DM_RENAME | NS_CALL_REMOVE | NS_CALL_WAITING_ROOM => {
+                    features.push(Feature::new(DATA_FORMS_NS));
+                }
                 _ => {}
             }
             DiscoInfoResponse::iq(build_disco_info_response(

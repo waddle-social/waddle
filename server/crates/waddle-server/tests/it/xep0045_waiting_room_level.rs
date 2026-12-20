@@ -224,3 +224,24 @@ async fn only_an_owner_sets_the_level() {
     );
     assert_eq!(public_level(&mut owner).await.as_deref(), Some("outsiders"));
 }
+
+/// A tenant without calls of its own has no call to raise the level for.
+#[tokio::test]
+async fn a_tenant_without_calls_has_no_level_to_raise() {
+    let data = tempfile::tempdir().expect("data dir");
+    let server = serve(data.path()).await;
+    let mut owner = admin(&server).await;
+    owner.join(ROOM, "admin").await;
+    configure(&mut owner, &[]).await;
+
+    let command = Element::builder("command", "http://jabber.org/protocol/commands")
+        .attr(attr!("node"), "urn:waddle:call:waiting-room:0")
+        .build();
+    let refused = owner.iq("set", ROOM, "raise", command).await;
+
+    assert_eq!(
+        error_condition(&refused).as_deref(),
+        Some("item-not-found"),
+        "{refused:?}"
+    );
+}

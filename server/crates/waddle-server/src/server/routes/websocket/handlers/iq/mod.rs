@@ -135,6 +135,7 @@ mod pubsub_dispatch;
 mod room_call_lock;
 mod room_call_mute_all;
 mod room_call_remove;
+mod room_call_waiting_room;
 pub(crate) use room_call_mute_all::register_room_host_controls;
 mod push;
 mod room_commands;

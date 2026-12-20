@@ -36,8 +36,8 @@ use crate::audit_trail::{
     RoomOccupant,
 };
 use crate::call_binding::{
-    BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
-    ProviderDescriptor, ProviderKind, ProviderState,
+    BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore, CallWaitingRoom,
+    ProviderDescriptor, ProviderKind, ProviderState, WaitingRoomRaise,
 };
 use crate::call_binding_authority::{
     CallBindingAuthority, CallBindingAuthorityError, RecheckedProviderAction, TokenAdmissions,
@@ -56,6 +56,7 @@ use crate::server::tenant_sfu::{
     TenantSfuEnvironment,
 };
 use crate::server::AppState;
+use waddle_xmpp::muc::WaitingRoomLevel;
 
 /// Poll as well as listening for explicit manifest publications: another
 /// replica can accept or end calls without changing our routing table.
@@ -1173,6 +1174,33 @@ impl CallBindingManager {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         Ok(entry.store.locked(binding.id).await?)
+    }
+
+    /// The waiting-room level in force for `binding`, for the gate that
+    /// admits people to the call.
+    pub async fn waiting_room(
+        &self,
+        binding: &CallBinding,
+    ) -> Result<CallWaitingRoom, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry.authority.waiting_room(binding).await?)
+    }
+
+    pub(crate) async fn raise_waiting_room(
+        &self,
+        binding: &CallBinding,
+        moderator: &Identity,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+        level: WaitingRoomLevel,
+    ) -> Result<WaitingRoomRaise, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        let actor = self.host_actor(binding, moderator, occupant_secret)?;
+        Ok(entry
+            .authority
+            .raise_waiting_room(binding, actor, level)
+            .await?)
     }
 
     fn host_actor(

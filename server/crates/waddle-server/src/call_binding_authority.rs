@@ -19,6 +19,7 @@ use waddle_sfu::{
     TenantSfu, MAX_TOKEN_TTL_SECONDS, RECONCILE_GRACE_SECONDS,
 };
 
+use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
 
 use crate::audit_trail::{
@@ -27,9 +28,9 @@ use crate::audit_trail::{
     ParticipantLeaveReason, ParticipantObservation, ParticipantSnapshot, SfuId,
 };
 use crate::call_binding::{
-    BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore,
+    BindingEndReason, BindingId, CallBinding, CallBindingError, CallBindingStore, CallWaitingRoom,
     ProviderDescriptor, ProviderId, ProviderOperationClaim, ProviderOperationKey, ProviderRecord,
-    ProviderState, TerminationCause,
+    ProviderState, TerminationCause, WaitingRoomRaise,
 };
 use crate::call_notices::{active_notices, update_active, ActiveNotice, NoticeStateError};
 use crate::call_teardown_outbox::{
@@ -882,6 +883,69 @@ impl CallBindingAuthority {
                     &AuditRecord::for_binding(now, &current, trace, event)?,
                 )?;
                 Ok(true)
+            })
+            .await
+    }
+
+    /// The waiting-room level in force for a call of this tenant.
+    pub(crate) async fn waiting_room(
+        &self,
+        binding: &CallBinding,
+    ) -> Result<CallWaitingRoom, CallBindingAuthorityError> {
+        Ok(self
+            .store
+            .read_waiting_room(binding, &self.account_domain)
+            .await?)
+    }
+
+    /// Raise the waiting-room level of a live call for as long as it lasts.
+    /// The decision reads the level in force on the tenant's writer, so
+    /// neither another moderator's raise nor the owner's setting is undone.
+    pub(crate) async fn raise_waiting_room(
+        &self,
+        binding: &CallBinding,
+        actor: AuditActor,
+        level: WaitingRoomLevel,
+    ) -> Result<WaitingRoomRaise, CallBindingAuthorityError> {
+        self.check_owner(&binding.call_id)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let expected = binding.clone();
+        let tenant = self.account_domain.clone();
+        let trace = current_trace_id();
+        self.db
+            .write(move |tx| {
+                let Some(current) = Self::host_binding(tx, &expected)? else {
+                    return Ok(WaitingRoomRaise::CallEnded);
+                };
+                let CallWaitingRoom::Level(from) =
+                    CallBindingStore::waiting_room(tx, &current, &tenant)?
+                else {
+                    return Err(CallBindingAuthorityError::NotARoomCall);
+                };
+                match level.cmp(&from) {
+                    std::cmp::Ordering::Less => return Ok(WaitingRoomRaise::Below),
+                    std::cmp::Ordering::Equal => return Ok(WaitingRoomRaise::AlreadyThere),
+                    std::cmp::Ordering::Greater => {}
+                }
+                if !CallBindingStore::store_waiting_room_raise(tx, current.id, level)? {
+                    return Err(CallBindingError::InvalidRecord.into());
+                }
+                AuditTrailStore::append(
+                    tx,
+                    &AuditRecord::for_binding(
+                        crate::time::now_ms(),
+                        &current,
+                        trace,
+                        CallAuditEvent::HostRaiseWaitingRoom {
+                            actor,
+                            sfu: SfuId::of(&current),
+                            from,
+                            to: level,
+                        },
+                    )?,
+                )?;
+                Ok(WaitingRoomRaise::Raised)
             })
             .await
     }
