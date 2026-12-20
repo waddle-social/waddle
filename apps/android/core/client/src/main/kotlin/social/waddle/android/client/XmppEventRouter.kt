@@ -91,7 +91,6 @@ internal class XmppEventRouter(
             // single-consumer dispatch path, so accept/reject can never
             // interleave with tie-break sends (web single-thread parity).
             is XmppEvent.Call -> callStore.onCallEvent(event.event)
-            is XmppEvent.StreamConflict -> callStore.onStreamConflict()
             is XmppEvent.AvatarChanged -> onAvatarChanged(event.jid, event.avatarId)
             is XmppEvent.StatusPreferenceChanged -> onStatusPreference(event.preference)
             else -> Unit

@@ -72,17 +72,11 @@ extension CallStore {
         }
     }
 
-    /// Another session took our place on the server: the call ends now, though
-    /// the app goes on to reconnect.
-    func streamReplaced() {
-        abandonSetup()
-        if state.isEstablished, let sid = state.sid { endForOutage(sid: sid) }
-    }
-
     /// The server turned the account away: no stream will carry this call
     /// again, nor the answer to a ring.
     func signInRejected() {
-        streamReplaced()
+        abandonSetup()
+        if state.isEstablished, let sid = state.sid { endForOutage(sid: sid) }
         if case .incoming(let call) = state { transition(.ended(sid: call.sid, reason: .error)) }
     }
 

@@ -24,14 +24,6 @@ sealed interface XmppEvent {
     /** The event stream closed; no further events will fire. */
     data object Disconnected : XmppEvent
 
-    /**
-     * Another session took over our full JID, so the server ended this
-     * stream (RFC 6120 §4.9.3.3); [Disconnected] follows. The conflict our
-     * own reconnect causes lands on the retired attempt's bridge, which
-     * nobody reads any more.
-     */
-    data object StreamConflict : XmppEvent
-
     data class Message(val message: WaddleMessage) : XmppEvent
 
     data class Presence(val presence: WaddlePresence) : XmppEvent

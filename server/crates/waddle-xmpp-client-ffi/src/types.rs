@@ -1579,11 +1579,6 @@ pub enum WaddleClientEvent {
     /// The room address is unverified. Verify that it belongs to a known room
     /// service before trusting the invitation's `inviter`.
     MucInvitation { event: WaddleMucInvitationEvent },
-    /// RFC 6120 §4.9.3.3 `<conflict/>`: another session took over this
-    /// stream's full JID, so the server ended the stream. `Disconnected`
-    /// follows. Only the session's own stream reports it: the conflict our
-    /// next stream causes on the one it replaces is never surfaced.
-    StreamConflict,
 }
 
 #[uniffi::export(callback_interface)]

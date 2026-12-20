@@ -107,6 +107,12 @@ class CallOutageTest {
         streamReady(harness)
     }
 
+    /** The server closes the stream with the network up, so the client retries at once and goes on retrying. */
+    private fun TestScope.serverClosesTheStream(harness: Harness) {
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        runCurrent()
+    }
+
     private fun TestScope.pass(millis: Long) {
         advanceTimeBy(millis)
         runCurrent()
@@ -210,6 +216,63 @@ class CallOutageTest {
         assertEquals(CallState.Idle, harness.state)
         assertEquals(CallMediaConnection.Idle, harness.media.connection.value)
         harness.manager.logout()
+    }
+
+    @Test
+    fun `a call outlives a stream the server closes, and is still there after the reconnect`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+
+        serverClosesTheStream(harness)
+        pass(2_000)
+        assertEquals("the first retry is due within two seconds", 2, harness.factory.clients.size)
+        assertEquals(call, harness.state)
+
+        streamReady(harness)
+        pass(10 * MINUTE)
+        assertEquals(call, harness.state)
+        assertEquals(CallMediaConnection.Connected, harness.media.connection.value)
+        assertEquals("the media was never rejoined", listOf(JOIN), harness.media.joins)
+        assertEquals("the peer was told nothing", emptyList<RecordedCallVerb>(), harness.client.callVerbs)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `retries that keep failing do not start the six minutes over`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+
+        serverClosesTheStream(harness)
+        pass(6 * MINUTE - 1)
+        val retries = harness.factory.clients.size - 1
+        val stateBefore = harness.state
+        pass(1)
+        val stateAfter = harness.state
+        harness.manager.logout()
+
+        assertTrue("retried $retries times", retries > 1)
+        assertEquals(call, stateBefore)
+        assertEquals(CallState.Idle, stateAfter)
+        assertEquals(CallMediaConnection.Idle, harness.media.connection.value)
+    }
+
+    @Test
+    fun `retries that keep failing do not put off the media check`() = runTest {
+        val harness = signedIn()
+        harness.media.connectsTo = CallMediaConnection.Connecting
+        val call = answeredCall(harness)
+
+        serverClosesTheStream(harness)
+        pass(MINUTE - 1)
+        val retries = harness.factory.clients.size - 1
+        val stateBefore = harness.state
+        pass(1)
+        val stateAfter = harness.state
+        harness.manager.logout()
+
+        assertTrue("retried $retries times", retries > 1)
+        assertEquals(call, stateBefore)
+        assertEquals(CallState.Idle, stateAfter)
     }
 
     @Test
@@ -460,41 +523,6 @@ class CallOutageTest {
 
         assertEquals(CallState.Idle, harness.state)
         assertEquals(CallMediaConnection.Idle, harness.media.connection.value)
-    }
-
-    @Test
-    fun `a resource conflict ends the call at once, and the client still reconnects`() = runTest {
-        val harness = signedIn()
-        val call = answeredCall(harness)
-
-        harness.factory.emit(WaddleClientEvent.StreamConflict)
-        runCurrent()
-        assertEquals(CallState.Idle, harness.state)
-        assertEquals(CallMediaConnection.Idle, harness.media.connection.value)
-        val told = RecordedCallVerb.SessionTerminateWithOutcome(PEER, call.sid, WaddleJingleReason.GONE)
-        assertTrue(told in harness.client.callVerbs)
-
-        harness.factory.emit(WaddleClientEvent.Disconnected)
-        pass(2_000)
-        assertEquals("the first retry is due within two seconds", 2, harness.factory.clients.size)
-        streamReady(harness)
-        harness.manager.logout()
-    }
-
-    /** Our new stream binds the same full JID, so the server ends the one it replaces with a conflict. */
-    @Test
-    fun `the conflict our own reconnect causes on the old stream leaves the call alone`() = runTest {
-        val harness = signedIn()
-        val call = answeredCall(harness)
-        goOffline(harness)
-        backOnline(harness)
-
-        harness.factory.emitOn(attempt = 0, WaddleClientEvent.StreamConflict)
-        runCurrent()
-
-        assertEquals(call, harness.state)
-        assertEquals(CallMediaConnection.Connected, harness.media.connection.value)
-        harness.manager.logout()
     }
 
     @Test

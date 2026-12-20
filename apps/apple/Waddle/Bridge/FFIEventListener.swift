@@ -29,8 +29,6 @@ final class FFIEventListener: WaddleEventListener {
         case .disconnected:
             signals.setConnected(false)
             return .disconnected
-        case .streamConflict:
-            return .streamConflict
         case let .message(message):
             if let room = FFIInbound.roomConfigurationChange(message) { return .roomConfigurationChanged(room) }
             return FFIInbound.wireMessage(message, mediaOrigin: linkPreviewMediaOrigin).map(XmppEvent.message)

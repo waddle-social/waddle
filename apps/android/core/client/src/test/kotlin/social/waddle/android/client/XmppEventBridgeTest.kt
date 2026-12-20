@@ -69,9 +69,6 @@ class XmppEventBridgeTest {
         bridge.onEvent(WaddleClientEvent.Error("boom"))
         assertEquals(XmppEvent.Error("boom"), received())
 
-        bridge.onEvent(WaddleClientEvent.StreamConflict)
-        assertEquals(XmppEvent.StreamConflict, received())
-
         bridge.onEvent(WaddleClientEvent.Disconnected)
         assertEquals(XmppEvent.Disconnected, received())
 

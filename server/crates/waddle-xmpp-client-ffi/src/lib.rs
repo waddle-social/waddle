@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use jid::{BareJid, FullJid};
 use minidom::Element;
-use tokio::sync::{broadcast, Mutex};
+use tokio::sync::Mutex;
 use url::Url;
 
 mod blocking;
@@ -175,7 +175,7 @@ use convert::{dispatch_event, ends_session};
 use waddle_xmpp_client::messaging::SendMessageOptions;
 use waddle_xmpp_client::messaging::SessionId;
 use waddle_xmpp_client::{
-    AccessToken, ClientConfig, ClientEvent, ClientHandle, ConnectionConfig, DisplayNameDirectory,
+    AccessToken, ClientConfig, ClientHandle, ConnectionConfig, DisplayNameDirectory,
     OAuthBearerConfig, WebSocketConfig,
 };
 use waddle_xmpp_client::{ClientResource, XmppClient};
@@ -314,21 +314,36 @@ impl WaddleClient {
             }
         };
 
-        let events = client_handle.events();
+        let mut events = client_handle.events();
         let account_bare_jid = self.config.jid.split('/').next().unwrap_or("").to_string();
         let listener = Arc::clone(&self.listener);
         let remote_spaces = Arc::clone(&self.remote_spaces);
         let session_handle = client_handle.clone();
         tokio::spawn(async move {
-            forward_events(events, &account_bare_jid, &**listener, |event| {
-                remote_spaces::observe_event(
-                    &remote_spaces,
-                    &session_handle,
-                    &account_bare_jid,
-                    event,
-                );
-            })
-            .await;
+            loop {
+                match events.recv().await {
+                    Ok(event) => {
+                        // Stop at the session's end so `Disconnected` is
+                        // reported once, whichever side closed.
+                        let ended = ends_session(&event);
+                        remote_spaces::observe_event(
+                            &remote_spaces,
+                            &session_handle,
+                            &account_bare_jid,
+                            &event,
+                        );
+                        dispatch_event(event, &account_bare_jid, &**listener);
+                        if ended {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                        listener.on_event(WaddleClientEvent::Disconnected);
+                        break;
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                }
+            }
         });
 
         self.services.lock().await.reset();
@@ -345,34 +360,6 @@ impl WaddleClient {
             // the FFI handle has already ended. Surface the terminal state so
             // its normal reconnect loop can proceed.
             self.listener.on_event(WaddleClientEvent::Disconnected);
-        }
-    }
-}
-
-/// Forward one stream's events to the app until that stream ends, so
-/// `Disconnected` is reported once, whichever side closed, and nothing the
-/// server says about a stream we have replaced is taken for the next one.
-async fn forward_events(
-    mut events: broadcast::Receiver<ClientEvent>,
-    account_bare_jid: &str,
-    listener: &dyn WaddleEventListener,
-    observe: impl Fn(&ClientEvent),
-) {
-    loop {
-        match events.recv().await {
-            Ok(event) => {
-                let ended = ends_session(&event);
-                observe(&event);
-                dispatch_event(event, account_bare_jid, listener);
-                if ended {
-                    break;
-                }
-            }
-            Err(broadcast::error::RecvError::Closed) => {
-                listener.on_event(WaddleClientEvent::Disconnected);
-                break;
-            }
-            Err(broadcast::error::RecvError::Lagged(_)) => continue,
         }
     }
 }

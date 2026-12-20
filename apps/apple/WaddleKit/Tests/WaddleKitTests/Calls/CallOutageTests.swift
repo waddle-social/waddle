@@ -42,23 +42,6 @@ import Testing
         await coordinator.stop()
     }
 
-    /// Our own reconnect takes the full JID over too, but the bridge never
-    /// reports the conflict that causes: it stops listening to a stream at
-    /// its `.disconnected` (`a_conflict_on_a_stream_we_already_left_is_not_reported`).
-    @Test func aResourceConflictEndsTheCallAtOnceAndTheAppStillReconnects() async {
-        await talkToBob()
-
-        port.emit(.streamConflict)
-        await eventually { !coordinator.calls.state.isLive }
-        #expect(coordinator.calls.state == .ended(sid: "c1", reason: .finished(.gone)))
-        await eventually { media.calls.last == .disconnect }
-        #expect(media.calls.last == .disconnect)
-
-        await loseTheStream()
-        #expect(coordinator.reconnectTask != nil)
-        await coordinator.stop()
-    }
-
     @Test func aCallWithMediaOutlivesTheStream() async {
         await talkToBob()
 

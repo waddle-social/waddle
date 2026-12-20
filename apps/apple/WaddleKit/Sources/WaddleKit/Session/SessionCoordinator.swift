@@ -638,8 +638,6 @@ public final class SessionCoordinator {
             } else if !isStopped, status.connection != .authenticationFailed {
                 scheduleReconnect()
             }
-        case .streamConflict:
-            calls.streamReplaced()
         case let .call(event):
             _ = receiveCall(event)
         case let .message(message):

@@ -160,14 +160,15 @@ class FakeClientFactory : ClientFactory {
     val clients = CopyOnWriteArrayList<FakeWaddleClient>()
     val configs = CopyOnWriteArrayList<WaddleConfig>()
 
-    private val listeners = CopyOnWriteArrayList<WaddleEventListener>()
+    @Volatile
+    private var listener: WaddleEventListener? = null
 
     /** Applied to every new [FakeWaddleClient] before the attempt sees it. */
     @Volatile
     var onCreate: (FakeWaddleClient) -> Unit = {}
 
     override fun create(config: WaddleConfig, listener: WaddleEventListener): WaddleClientInterface {
-        listeners += listener
+        this.listener = listener
         configs += config
         return FakeWaddleClient().also {
             onCreate(it)
@@ -176,17 +177,13 @@ class FakeClientFactory : ClientFactory {
     }
 
     /**
-     * Fire an FFI event at the MOST RECENT attempt's listener. A test about
-     * an earlier attempt's stream needs [emitOn]: here its events would
-     * reach the wrong listener without any failure.
+     * Fire an FFI event at the MOST RECENT attempt's listener. Only the
+     * latest attempt is addressable: a test that drives a reconnection
+     * while asserting on the previous attempt's event flow would deliver
+     * here to the wrong listener without any failure.
      */
     fun emit(event: WaddleClientEvent) {
-        checkNotNull(listeners.lastOrNull()) { "no client created yet" }.onEvent(event)
-    }
-
-    /** Fire an FFI event on the stream of [attempt], counted from 0. */
-    fun emitOn(attempt: Int, event: WaddleClientEvent) {
-        listeners[attempt].onEvent(event)
+        checkNotNull(listener) { "no client created yet" }.onEvent(event)
     }
 }
 
