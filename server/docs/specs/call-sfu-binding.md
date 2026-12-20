@@ -180,15 +180,25 @@ asked, so calls may be off there.
 
 - The room must seat the visitor, and must be on the MUC service of the mixer's
   tenant. The answer is the same for a room that does not exist.
+- A visitor does not only join a running call: as any occupant of the room, it
+  can start one there. That call counts against the owner's limit of
+  concurrent rooms, and the visitor against the owner's limit of participants.
+  This follows from the limits rule of #3349.
 - `calls.visitorsEnabled` of the owner is read when the request arrives and
   again just before the token is published. The refusal is `forbidden` with a
-  text.
+  text. It comes before the room is asked for the seat, so an account of
+  another tenant that is in no room can tell that visitors are switched off.
+- The visitor's own account is charged once for each Jingle request other than
+  a hang-up (below), in the same per-account limit as a member's room-call
+  requests (60 in 30 seconds), before the request costs the owner a metric, an
+  ask of the room or a read. A malformed request is charged too.
 - With the switch off, a new call marker from a visitor is refused with an
   error presence. A visitor already in the call keeps its place and its marker.
   Once it drops out, it cannot rejoin.
 - A `session-terminate` is taken, whatever the switch says, for a session the
-  visitor started on this process or a room that seats it. Any other one is
-  answered `unknown-session`.
+  visitor started on this process, for a call it has a place in, or for a room
+  that seats it. Any other one is answered `unknown-session`. Only the last
+  case needs the room to be asked, so only there is it charged.
 - The room must be held by the process the visitor is connected to, as for its
   MUC join.
 

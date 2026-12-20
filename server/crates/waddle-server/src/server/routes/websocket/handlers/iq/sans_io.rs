@@ -1006,9 +1006,39 @@ pub(super) async fn handle_sans_io_iq(
         authenticated_session,
         phase,
         conn_state,
+        MujiActionCharge::Due,
         None,
     ))
     .await
+}
+
+/// [`handle_sans_io_iq`] for a Jingle request whose caller had to do work of
+/// its own first, and so charged the sender with [`charge_muji_action`]
+/// before that work.
+pub(super) async fn handle_charged_jingle_iq(
+    ctx: IqHandlerContext<'_>,
+    state: &WebSocketState,
+    authenticated_session: Option<&Session>,
+    phase: &ConnectionPhase,
+    conn_state: &mut IqConnState<'_>,
+) -> Option<Vec<String>> {
+    Box::pin(handle_sans_io_iq_with_relay_override(
+        ctx,
+        state,
+        authenticated_session,
+        phase,
+        conn_state,
+        MujiActionCharge::Taken,
+        None,
+    ))
+    .await
+}
+
+/// Whether the sender of a request is still to be charged for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MujiActionCharge {
+    Due,
+    Taken,
 }
 
 async fn handle_sans_io_iq_with_relay_override(
@@ -1017,6 +1047,7 @@ async fn handle_sans_io_iq_with_relay_override(
     authenticated_session: Option<&Session>,
     phase: &ConnectionPhase,
     conn_state: &mut IqConnState<'_>,
+    charge: MujiActionCharge,
     muji_relay_override: Option<MujiRelayOutcome>,
 ) -> Option<Vec<String>> {
     let iq = ctx.iq;
@@ -1117,8 +1148,11 @@ async fn handle_sans_io_iq_with_relay_override(
                     }
                 }]);
             }
-            if let Some(rate_limit_error) = pre_dispatch_muji_rate_limit_error(state, full_jid, iq)
-            {
+            let refused = match charge {
+                MujiActionCharge::Due => pre_dispatch_muji_rate_limit_error(state, full_jid, iq),
+                MujiActionCharge::Taken => None,
+            };
+            if let Some(rate_limit_error) = refused {
                 return Some(vec![build_iq_error_xml_typed(
                     id,
                     response_from,
@@ -1775,39 +1809,45 @@ pub(super) fn pre_dispatch_muji_rate_limit_error(
     let action = xmpp_parsers::jingle::Jingle::try_from(payload.clone())
         .ok()
         .map(|jingle| jingle.action)?;
+    // Terminates are NOT charged here (#1612 review round 10): a
+    // pre-dispatch charge cannot be refunded when the local Jingle
+    // handler later rejects an unknown session, so bogus terminates
+    // would exhaust the shared bucket. The charge instead happens
+    // where the bounded work is: at the clustered relay entry
+    // (token-refunded on no-relay outcomes) and on the authorized
+    // mutating branch inside the local Muji terminate handler.
+    if action == xmpp_parsers::jingle::Action::SessionTerminate {
+        return None;
+    }
+    charge_muji_action(state, sender)
+}
+
+/// Charge `sender` for one Muji action, or return why it may not make
+/// another now.
+pub(super) fn charge_muji_action(
+    state: &WebSocketState,
+    sender: &FullJid,
+) -> Option<xmpp_parsers::stanza_error::StanzaError> {
     let sender_bare = sender.to_bare();
-    let rate_limited = match action {
-        // Terminates are NOT charged here (#1612 review round 10): a
-        // pre-dispatch charge cannot be refunded when the local Jingle
-        // handler later rejects an unknown session, so bogus terminates
-        // would exhaust the shared bucket. The charge instead happens
-        // where the bounded work is: at the clustered relay entry
-        // (token-refunded on no-relay outcomes) and on the authorized
-        // mutating branch inside the local Muji terminate handler.
-        xmpp_parsers::jingle::Action::SessionTerminate => return None,
-        _ => state
-            .deps
-            .protocol
-            .muji_pre_dispatch_action_rate_limit
-            .check_and_record(&sender_bare)
-            .err()
-            .map(|exceeded| {
-                tracing::warn!(
-                    jid = %sender_bare,
-                    %exceeded,
-                    "rate-limit dropped Muji control work before membership, preparation or relay checks"
-                );
-                waddle_xmpp::telemetry::call::increment_call_control_rate_limited(
-                    waddle_xmpp::telemetry::attributes::CallControlRateLimitedSurface::MujiAction,
-                );
-                "Muji action rate limit exceeded"
-            }),
-    }?;
+    let exceeded = state
+        .deps
+        .protocol
+        .muji_pre_dispatch_action_rate_limit
+        .check_and_record(&sender_bare)
+        .err()?;
+    tracing::warn!(
+        jid = %sender_bare,
+        %exceeded,
+        "rate-limit dropped Muji control work before membership, preparation or relay checks"
+    );
+    waddle_xmpp::telemetry::call::increment_call_control_rate_limited(
+        waddle_xmpp::telemetry::attributes::CallControlRateLimitedSurface::MujiAction,
+    );
     Some(xmpp_parsers::stanza_error::StanzaError::new(
         xmpp_parsers::stanza_error::ErrorType::Cancel,
         xmpp_parsers::stanza_error::DefinedCondition::PolicyViolation,
         "en",
-        rate_limited,
+        "Muji action rate limit exceeded",
     ))
 }
 
@@ -2435,6 +2475,7 @@ mod tests {
             authenticated_session.as_ref(),
             &phase,
             &mut conn_state,
+            super::MujiActionCharge::Due,
             Some(super::MujiRelayOutcome::ProcessLocally {
                 enqueue_owner_cleanup: true,
             }),

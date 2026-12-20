@@ -15,8 +15,9 @@ use waddle_server::call_binding::{BindingEndReason, CallBinding};
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
-    attach_co_hosted_room_hosts, call_fixture_room_registry, livekit_application_router,
-    publish_authorized_call_participant_with, reload_tenants,
+    account_resources, attach_co_hosted_room_hosts, call_fixture_room_registry,
+    livekit_application_router, make_server_owner, publish_authorized_call_participant_with,
+    reload_tenants, remove_tenant, run_session_expiry_sweep,
     websocket_state_with_durable_calls_across_tenants,
 };
 use waddle_sfu::{CallId, Identity, ParticipantAttributes, SfuService, VideoGrant};
@@ -79,7 +80,19 @@ fn home() -> TenantManifestSpec {
     .expect("visitor's home manifest")
 }
 
-/// One server with the room's owner and the visitor's home.
+/// Another tenant that offers calls to visitors, with a room of its own.
+const THIRD: &str = "third.example";
+const THIRD_MIXER: &str = "calls.third.example";
+const DEN: &str = "den@muc.third.example";
+
+fn third() -> TenantManifestSpec {
+    serde_json::from_value(serde_json::json!({
+        "tenantId": THIRD, "admins": [], "hostnames": [THIRD], "calls": {"enabled": true}
+    }))
+    .expect("third tenant's manifest")
+}
+
+/// One server with the room's owner, the visitor's home and a third tenant.
 struct Visit {
     fixture: Fixture,
     home_database: Database,
@@ -95,6 +108,9 @@ impl Visit {
         let home_database = Database::in_memory("visitor-home")
             .await
             .expect("home database");
+        let third_database = Database::in_memory("visited-third")
+            .await
+            .expect("third database");
         let (state, owner_database, manager) = websocket_state_with_durable_calls_across_tenants(
             descriptor,
             provider,
@@ -102,7 +118,7 @@ impl Visit {
             Default::default(),
             owner_database,
             Duration::from_secs(60),
-            &[(home(), home_database.clone())],
+            &[(home(), home_database.clone()), (third(), third_database)],
         )
         .await;
         attach_co_hosted_room_hosts(&state);
@@ -115,7 +131,7 @@ impl Visit {
 
     /// The operator publishes other settings for the owning tenant.
     fn reload(&self, owner: &TenantManifestSpec) {
-        reload_tenants(&self.fixture.state, &[owner.clone(), home()]);
+        reload_tenants(&self.fixture.state, &[owner.clone(), home(), third()]);
     }
 
     async fn visitor(&self, localpart: &str) -> Client {
@@ -123,10 +139,14 @@ impl Visit {
     }
 
     fn in_call(&self, participant: &FullJid) -> bool {
+        self.in_call_of(&call(), participant)
+    }
+
+    fn in_call_of(&self, call: &CallId, participant: &FullJid) -> bool {
         self.fixture
             .manager
             .router()
-            .has_call_participant(&call(), &Identity::from_jid(participant.clone()))
+            .has_call_participant(call, &Identity::from_jid(participant.clone()))
     }
 
     /// The occupancy the room holds for `occupant`.
@@ -376,14 +396,17 @@ async fn the_mixer_takes_room_calls_of_its_own_tenant_only() {
     assert!(!visit.in_call(&full_jid(&bob.0)));
 }
 
+/// The server writes the sender's address, so a forged one changes nothing:
+/// the call is the visitor's own.
 #[tokio::test]
-async fn a_visitor_cannot_call_as_someone_else() {
+async fn a_visitor_calls_as_itself_whatever_sender_it_writes() {
     let visit = Visit::start(&owner(true, true)).await;
-    let alice = visit.fixture.creator().await;
+    let alice = full_jid(&visit.fixture.creator().await);
     let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
 
     let mut request: Element = jingle_iq(
-        &full_jid(&alice),
+        &full_jid(&bob.0),
         MIXER.parse().expect("mixer"),
         "spoof",
         Action::SessionInitiate,
@@ -393,20 +416,26 @@ async fn a_visitor_cannot_call_as_someone_else() {
     request.set_attr(
         minidom::rxml::Namespace::NONE,
         attr!("from"),
-        full_jid(&alice).to_string(),
+        alice.to_string(),
     );
     bob.send(request).await;
 
-    let answered = bob
-        .receives(ARRIVES, |stanza| {
-            stanza.attr("type") == Some("error") || stanza.name() != "iq"
-        })
-        .await;
-    assert!(
-        answered.is_none_or(|stanza| stanza.get_child("jingle", NS_JINGLE).is_none()),
-        "no call for a forged sender"
-    );
-    assert!(!visit.in_call(&full_jid(&alice)));
+    let mut answers = Vec::new();
+    while token(&answers).is_none() {
+        let answer = bob
+            .receives(ARRIVES, |stanza| {
+                stanza.name() == "iq" && stanza.attr("from") == Some(MIXER)
+            })
+            .await
+            .expect("the answers to the request");
+        assert_ne!(answer.attr("type"), Some("error"), "{answer:?}");
+        assert_eq!(answer.attr("to"), Some("bob@other.example/web"));
+        answers.push(String::from(&answer));
+    }
+    let token = token(&answers).expect("visitor token");
+    assert_eq!(token.sub, "bob@other.example/web");
+    assert!(visit.in_call(&full_jid(&bob.0)));
+    assert!(!visit.in_call(&alice));
 }
 
 /// The nickname the room seats `bob@other.example` under (XEP-0045 §7.2.9).
@@ -739,6 +768,22 @@ async fn report(
     assert_eq!(status, axum::http::StatusCode::OK);
 }
 
+/// LiveKit's report that the call's room is closed.
+async fn room_finished(app: &axum::Router) {
+    let status = deliver_audit_webhook(
+        app,
+        serde_json::json!({
+            "event": "room_finished",
+            "id": "EV_finished",
+            // A report has whole seconds and must be after the last join.
+            "createdAt": (chrono::Utc::now().timestamp() + 2).to_string(),
+            "room": {"name": ROOM, "sid": "RM_visit"}
+        }),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+}
+
 #[tokio::test]
 async fn livekits_reports_about_a_visitor_are_the_owners() {
     let visit = Visit::start(&owner(true, true)).await;
@@ -901,7 +946,7 @@ async fn a_switch_turned_off_during_the_setup_wins() {
     // The SFU is asked who is there after the request was let in and before
     // its token is signed.
     visit.livekit.on_next_occupancy_probe(move || {
-        reload_tenants(&state, &[owner(true, false), home()]);
+        reload_tenants(&state, &[owner(true, false), home(), third()]);
     });
 
     let refused = jingle(&mut bob, MIXER, "race", Action::SessionInitiate, Some(ROOM)).await;
@@ -948,4 +993,404 @@ async fn a_visitors_call_setups_count_for_the_owner() {
 
     assert_eq!(count(ATTEMPTED, OWNER), before + 2);
     assert_eq!(count(ATTEMPTED, HOME), home);
+}
+
+/// The Jingle requests one account may make of the mixers in 30 seconds.
+const MAX_REQUESTS: usize = 60;
+
+/// Send `request` once more than the limit allows and return the conditions
+/// of the last answer within it and of the one over it, with how many call
+/// setups each of the two counted as failed for the owner.
+async fn flood(
+    client: &mut Client,
+    metrics: &waddle_xmpp::telemetry::test_support::MetricsTestGuard,
+    request: &Element,
+) -> [(Option<String>, u64); 2] {
+    let failed = || {
+        metrics
+            .counter_sum(FAILED, &[("tenant", OWNER)])
+            .unwrap_or(0)
+    };
+    let mut last = [(None, 0), (None, 0)];
+    for _ in 0..=MAX_REQUESTS {
+        let before = failed();
+        let answer = client.iq("set", MIXER, "flood", request.clone()).await;
+        let answered = condition(&answer).map(str::to_owned);
+        last = [last[1].clone(), (answered, failed() - before)];
+    }
+    last
+}
+
+/// A Jingle payload that names `room`, or no room.
+fn request(action: &str, room: Option<&str>) -> Element {
+    let payload = Element::builder("jingle", NS_JINGLE)
+        .attr(attr!("action"), action)
+        .attr(attr!("sid"), "flood");
+    match room {
+        Some(room) => payload.append(
+            Element::builder("muji", NS_MUJI)
+                .attr(attr!("room"), room)
+                .build(),
+        ),
+        None => payload,
+    }
+    .build()
+}
+
+/// The limit bounds the work a request may cause, so it comes before any of
+/// it, as it does for a local member.
+#[tokio::test]
+async fn a_flood_of_call_requests_is_stopped_before_it_costs_the_owner_anything() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let visit = Visit::start(&owner(true, true)).await;
+    let _alice = visit.fixture.creator().await;
+    let malformed = Element::builder("jingle", NS_JINGLE)
+        .attr(attr!("action"), "session-initiate")
+        .build();
+    for (localpart, request, within, failures) in [
+        ("malformed", malformed, "bad-request", 0),
+        (
+            "roomless",
+            request("session-initiate", None),
+            "bad-request",
+            1,
+        ),
+        (
+            "foreign",
+            request("session-initiate", Some("den@muc.other.example")),
+            "bad-request",
+            1,
+        ),
+        (
+            "info",
+            request("session-info", Some(ROOM)),
+            "item-not-found",
+            0,
+        ),
+        (
+            "transport",
+            request("transport-info", Some(ROOM)),
+            "item-not-found",
+            0,
+        ),
+    ] {
+        let mut account = visit.visitor(localpart).await;
+        let [last, over] = flood(&mut account, &metrics, &request).await;
+        assert_eq!(last, (Some(within.to_owned()), failures), "{localpart}");
+        assert_eq!(
+            over,
+            (Some("policy-violation".to_owned()), 0),
+            "{localpart}"
+        );
+    }
+
+    visit.reload(&owner(true, false));
+    let mut late = visit.visitor("late").await;
+    let request = request("session-initiate", Some(ROOM));
+    let [last, over] = flood(&mut late, &metrics, &request).await;
+    assert_eq!(last, (Some("forbidden".to_owned()), 1));
+    assert_eq!(over, (Some("policy-violation".to_owned()), 0));
+}
+
+/// A visitor has the whole limit, and a hang-up is outside it.
+#[tokio::test]
+async fn a_visitor_in_a_call_is_charged_once_for_each_request_and_not_for_its_hang_up() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let visit = Visit::start(&owner(true, true)).await;
+    let _alice = visit.fixture.creator().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let mut info = request("session-info", Some(ROOM));
+    info.set_attr(minidom::rxml::Namespace::NONE, attr!("sid"), "visit");
+    for _ in 1..MAX_REQUESTS {
+        let answer = bob.iq("set", MIXER, "info", info.clone()).await;
+        assert_ne!(condition(&answer), Some("policy-violation"), "{answer:?}");
+    }
+    // The last request within the limit.
+    join_call(&mut bob.0, "visit").await;
+    assert!(visit.in_call(&full_jid(&bob.0)));
+    let over = bob.iq("set", MIXER, "over", info).await;
+    assert_eq!(condition(&over), Some("policy-violation"));
+    assert_eq!(
+        metrics.counter_sum(
+            "waddle.call.control.rate_limited",
+            &[("surface", "muji_action")]
+        ),
+        Some(1)
+    );
+
+    let ended = hang_up(&mut bob, "visit", None).await;
+
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+/// A hang-up that names a session or a place in the call is not charged. One
+/// that names neither has the room asked whether it seats the sender, so it
+/// is charged before that.
+#[tokio::test]
+async fn hang_ups_of_calls_the_sender_is_not_in_are_limited_once_they_cost_anything() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut eve = visit.visitor("eve").await;
+
+    // Refused from the words of the request alone.
+    for room in [None, Some("den@muc.other.example")] {
+        let [last, over] = flood(&mut eve, &metrics, &request("session-terminate", room)).await;
+        assert_eq!(last, (Some("item-not-found".to_owned()), 0));
+        assert_eq!(over, (Some("item-not-found".to_owned()), 0));
+    }
+    let hang_ups = request("session-terminate", Some(ROOM));
+    let [last, over] = flood(&mut eve, &metrics, &hang_ups).await;
+    assert_eq!(last, (Some("item-not-found".to_owned()), 0));
+    assert_eq!(over, (Some("policy-violation".to_owned()), 0));
+    assert!(visit.in_call(&full_jid(&alice)));
+}
+
+#[tokio::test]
+async fn a_mixer_does_not_touch_a_visitors_call_at_another_tenant() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let failed = |tenant: &str| {
+        metrics
+            .counter_sum(FAILED, &[("tenant", tenant)])
+            .unwrap_or(0)
+    };
+    let visit = Visit::start(&owner(true, true)).await;
+    make_server_owner(&visit.fixture.state, "dave@third.example").await;
+    let mut dave = Client(visit.fixture.client_at(THIRD, "dave").await);
+    dave.join(DEN, "dave").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(DEN, "bob").await;
+    let jid = full_jid(&bob.0);
+    let den = CallId::try_new(DEN).expect("the third tenant's call");
+    let joined = jingle(
+        &mut bob,
+        THIRD_MIXER,
+        "den",
+        Action::SessionInitiate,
+        Some(DEN),
+    )
+    .await;
+    assert!(matches!(joined, Iq::Result { .. }), "{joined:?}");
+    assert!(visit.in_call_of(&den, &jid));
+
+    // The visitor does own this session and this place in the call, but not
+    // at this mixer.
+    for action in [Action::SessionTerminate, Action::SessionInfo] {
+        for (sid, room) in [("den", Some(DEN)), ("den", None), ("unknown", Some(DEN))] {
+            let answer = jingle(&mut bob, MIXER, sid, action.clone(), room).await;
+            assert_eq!(
+                refusal(answer).0,
+                DefinedCondition::ItemNotFound,
+                "{action:?} {sid} {room:?}"
+            );
+            assert!(visit.in_call_of(&den, &jid), "{action:?} {sid} {room:?}");
+        }
+    }
+    let before = (failed(OWNER), failed(THIRD));
+    let answer = jingle(&mut bob, MIXER, "again", Action::SessionInitiate, Some(DEN)).await;
+    assert_eq!(refusal(answer).0, DefinedCondition::BadRequest);
+    assert!(visit.in_call_of(&den, &jid));
+    // The refusal is the addressed mixer's, not the room's.
+    assert_eq!((failed(OWNER), failed(THIRD)), (before.0 + 1, before.1));
+
+    let ended = jingle(&mut bob, THIRD_MIXER, "den", Action::SessionTerminate, None).await;
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    assert!(!visit.in_call_of(&den, &jid));
+}
+
+const NS_SM: &str = "urn:xmpp:sm:3";
+
+/// Let the stream of `client` be resumed for `seconds` after it is lost
+/// (XEP-0198 §5), and return the id to resume it by.
+async fn resumable(client: &mut Client, seconds: &str) -> String {
+    client
+        .send(
+            Element::builder("enable", NS_SM)
+                .attr(attr!("resume"), "true")
+                .attr(attr!("max"), seconds)
+                .build(),
+        )
+        .await;
+    let enabled = client
+        .receives(ARRIVES, |stanza| {
+            stanza.is("enabled", NS_SM) || stanza.is("failed", NS_SM)
+        })
+        .await
+        .expect("an answer to <enable/>");
+    enabled.attr("id").expect("a resumable stream").to_owned()
+}
+
+/// Lose the connection of `client` without closing its stream, and wait
+/// until the server has noticed.
+async fn lose(visit: &Visit, client: Client) {
+    let account = full_jid(&client.0).to_bare();
+    drop(client);
+    let deadline = tokio::time::Instant::now() + ARRIVES;
+    while !account_resources(&visit.fixture.state, &account)
+        .await
+        .is_empty()
+    {
+        assert!(tokio::time::Instant::now() < deadline, "still connected");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_visitor_that_resumes_its_stream_is_still_in_the_call() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    join_call(&mut alice.0, "host").await;
+    let mut bob = bob_in_call(&visit).await;
+    while marker(&bobs_presence(&mut alice).await).is_none() {}
+    let jid = full_jid(&bob.0);
+    let seat = visit.seat(&jid).await;
+    let previd = resumable(&mut bob, "60").await;
+
+    lose(&visit, bob).await;
+    run_session_expiry_sweep(&visit.fixture.state).await;
+    assert!(visit.in_call(&jid), "its window to resume is open");
+    let mut bob = Client(visit.fixture.authenticated_at(HOME, "bob").await);
+    bob.send(
+        Element::builder("resume", NS_SM)
+            .attr(attr!("previd"), previd.as_str())
+            .attr(attr!("h"), "0")
+            .build(),
+    )
+    .await;
+    let resumed = bob
+        .receives(ARRIVES, |stanza| {
+            stanza.is("resumed", NS_SM) || stanza.is("failed", NS_SM)
+        })
+        .await
+        .expect("an answer to <resume/>");
+    assert!(resumed.is("resumed", NS_SM), "{resumed:?}");
+
+    assert!(visit.in_call(&jid));
+    assert_eq!(visit.seat(&jid).await, seat);
+    let ended = round_trip(
+        &mut bob.0,
+        jingle_iq(
+            &jid,
+            MIXER.parse().expect("mixer"),
+            "visit",
+            Action::SessionTerminate,
+            None,
+        ),
+    )
+    .await;
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    assert!(!visit.in_call(&jid));
+    // The first the others hear of it: it left the call, not the room.
+    let seen = bobs_presence(&mut alice).await;
+    assert_eq!((seen.attr("type"), marker(&seen)), (None, None));
+}
+
+#[tokio::test]
+async fn a_visitor_that_does_not_resume_in_time_leaves_the_call() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    join_call(&mut alice.0, "host").await;
+    let mut bob = bob_in_call(&visit).await;
+    while marker(&bobs_presence(&mut alice).await).is_none() {}
+    let jid = full_jid(&bob.0);
+    resumable(&mut bob, "1").await;
+
+    lose(&visit, bob).await;
+    assert!(visit.in_call(&jid), "its window to resume is open");
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    run_session_expiry_sweep(&visit.fixture.state).await;
+
+    assert!(!visit.in_call(&jid));
+    assert!(visit.in_call(&full_jid(&alice.0)));
+    let seen = bobs_presence(&mut alice).await;
+    assert_eq!(seen.attr("type"), Some("unavailable"), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_destroyed_room_takes_the_visitor_out_of_its_call_and_frees_its_place() {
+    let mut settings = owner(true, true);
+    settings.calls.as_mut().expect("calls").max_concurrent_rooms = Some(1);
+    let visit = Visit::start(&settings).await;
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    let mut alice = Client(visit.fixture.creator().await);
+    // The visitor alone is in the call, which it started.
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
+    let jid = full_jid(&bob.0);
+    report(&app, "participant_joined", &jid, &token.attributes).await;
+    let elsewhere = CallId::try_new("elsewhere@muc.example.com").expect("call");
+    let manager = &visit.fixture.manager;
+    assert!(manager.admit(&elsewhere, true).await.is_err());
+
+    let destroy = Element::builder("query", "http://jabber.org/protocol/muc#owner")
+        .append(Element::builder("destroy", "http://jabber.org/protocol/muc#owner").build())
+        .build();
+    let destroyed = alice.iq("set", ROOM, "destroy", destroy).await;
+    assert_eq!(destroyed.attr("type"), Some("result"), "{destroyed:?}");
+
+    leaves(&visit, &jid).await;
+    let told = bobs_presence(&mut bob).await;
+    assert_eq!(told.attr("type"), Some("unavailable"), "{told:?}");
+    let refused = refusal(hang_up(&mut bob, "visit", Some(ROOM)).await);
+    assert_eq!(refused.0, DefinedCondition::ItemNotFound);
+    let back = join_call_response(&mut bob.0, "back").await;
+    assert!(self::token(&back).is_none(), "{back:?}");
+    // LiveKit closes its room once the last participant is out.
+    room_finished(&app).await;
+    manager
+        .admit(&elsewhere, true)
+        .await
+        .expect("the place of the ended call");
+}
+
+/// The operator removes the visitor's home from the server: its accounts
+/// are disconnected, and nothing of them stays behind at the other tenants.
+#[tokio::test]
+async fn a_visitor_whose_home_is_removed_leaves_the_call() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    join_call(&mut alice.0, "host").await;
+    let bob = bob_in_call(&visit).await;
+    while marker(&bobs_presence(&mut alice).await).is_none() {}
+
+    remove_tenant(&visit.fixture.state, HOME, &[owner(true, true), third()]).await;
+
+    leaves(&visit, &full_jid(&bob.0)).await;
+    assert!(visit.in_call(&full_jid(&alice.0)));
+    let seen = bobs_presence(&mut alice).await;
+    assert_eq!(seen.attr("type"), Some("unavailable"), "{seen:?}");
+}
+
+/// A visitor may stay in the media after its home is removed. Once LiveKit
+/// reports that it left, nothing of it holds the owner's call.
+#[tokio::test]
+async fn livekits_report_ends_the_visit_of_an_account_whose_home_is_removed() {
+    let mut settings = owner(true, true);
+    settings.calls.as_mut().expect("calls").max_concurrent_rooms = Some(1);
+    let visit = Visit::start(&settings).await;
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    let _alice = visit.fixture.creator().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
+    let jid = full_jid(&bob.0);
+    report(&app, "participant_joined", &jid, &token.attributes).await;
+    resumable(&mut bob, "60").await;
+    lose(&visit, bob).await;
+
+    remove_tenant(&visit.fixture.state, HOME, &[settings, third()]).await;
+    report(&app, "participant_left", &jid, &token.attributes).await;
+    room_finished(&app).await;
+
+    assert!(!visit.in_call(&jid));
+    let elsewhere = CallId::try_new("elsewhere@muc.example.com").expect("call");
+    let manager = &visit.fixture.manager;
+    manager
+        .admit(&elsewhere, true)
+        .await
+        .expect("the place of the ended call");
 }

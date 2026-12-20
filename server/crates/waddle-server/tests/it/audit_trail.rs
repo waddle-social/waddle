@@ -1809,6 +1809,42 @@ mod call_settings {
     }
 
     #[tokio::test]
+    async fn switching_visitors_off_and_on_is_recorded() {
+        let store = AuditTrailStore::new(
+            Database::in_memory("audit-settings-visitors")
+                .await
+                .expect("db"),
+        );
+        let closed = TenantCallSettings {
+            visitors_enabled: false,
+            ..defaults()
+        };
+        for (settings, at) in [(&defaults(), 1), (&closed, 2), (&defaults(), 3)] {
+            store
+                .record_call_settings(settings, at)
+                .await
+                .expect("record");
+        }
+
+        let mut recorded = store.read_call_setting_changes(10).await.expect("read");
+        recorded.sort_by_key(|record| record.occurred_at_ms);
+        let changes: Vec<_> = recorded.into_iter().map(|record| record.change).collect();
+        assert_eq!(
+            changes,
+            [
+                CallSettingChange::VisitorsEnabled {
+                    old: true,
+                    new: false
+                },
+                CallSettingChange::VisitorsEnabled {
+                    old: false,
+                    new: true
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn each_tenant_database_records_its_own_changes() {
         let a = AuditTrailStore::new(Database::in_memory("audit-settings-a").await.expect("a"));
         let b = AuditTrailStore::new(Database::in_memory("audit-settings-b").await.expect("b"));

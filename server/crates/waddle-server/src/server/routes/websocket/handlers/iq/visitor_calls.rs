@@ -16,7 +16,9 @@
 //!   addressed;
 //! - an action on a running call is taken for a session the visitor started
 //!   on this process, or for a room that seats it. Anything else names an
-//!   unknown session, and costs no database read.
+//!   unknown session, and costs no database read;
+//! - the visitor is charged in the limiter a local member's room-call
+//!   requests are, before a request costs the owner anything.
 //!
 //! Switching visitors off closes calls to new visitors. It removes nobody:
 //! a visitor in a call stays in it and can hang up, but cannot rejoin.
@@ -47,7 +49,8 @@ use super::errors::{
     bad_request_iq_error, forbidden_iq_error, item_not_found_iq_error, service_unavailable_iq_error,
 };
 use super::jingle_muji_gate::relayed_muji_room;
-use super::{build_iq_error_xml_typed, handle_sans_io_iq, IqConnState, IqHandlerContext};
+use super::sans_io::{charge_muji_action, handle_charged_jingle_iq};
+use super::{build_iq_error_xml_typed, IqConnState, IqHandlerContext};
 use crate::server::routes::websocket::frame::ResponseBatch;
 use crate::server::routes::websocket::tenancy::TenantContext;
 use crate::server::routes::websocket::{get_room_actor_result, iq_to_xml, Session, WebSocketState};
@@ -170,6 +173,12 @@ fn list(iq: &Iq, owner: &TenantContext, state: &WebSocketState) -> Result<Iq, Bo
 /// Whether the Jingle request `payload` is about a room call of `owner` the
 /// visitor may act on. Its seat, its voice and the call's own limits are
 /// decided by the handlers behind this, as for a local occupant.
+///
+/// Every request is charged to the visitor once, before it costs the owner a
+/// metric, an ask or a read. A hang-up is charged only when the room has to
+/// be asked whether it seats the visitor: one for a session or a place in
+/// the call that this process knows is always let through, and one that
+/// names neither that nor a room of the owner is refused for nothing.
 async fn admit(
     iq: &Iq,
     payload: &Element,
@@ -177,7 +186,12 @@ async fn admit(
     owner: &TenantContext,
     state: &WebSocketState,
 ) -> Result<(), Box<StanzaError>> {
-    let Ok(jingle) = Jingle::try_from(payload.clone()) else {
+    let jingle = Jingle::try_from(payload.clone());
+    let hang_up = matches!(&jingle, Ok(jingle) if jingle.action == Action::SessionTerminate);
+    if !hang_up {
+        charge(state, sender)?;
+    }
+    let Ok(jingle) = jingle else {
         return Err(bad_request_iq_error("malformed <jingle/> stanza").into());
     };
     let on_owner = |room: &BareJid| {
@@ -206,19 +220,31 @@ async fn admit(
         };
     }
     let started = state.muji_session_rooms.room_of(sender, &jingle.sid.0);
-    match (named, started) {
-        (Some(named), Some(started)) if named == started && on_owner(&named) => Ok(()),
-        (None, Some(started)) if on_owner(&started) => Ok(()),
-        (Some(room), _) if on_owner(&room) && takes_part(state, &room, sender).await => Ok(()),
-        _ => Err(unknown_session_error().into()),
+    let room = match (named, started) {
+        (Some(named), Some(started)) if named == started && on_owner(&named) => return Ok(()),
+        (None, Some(started)) if on_owner(&started) => return Ok(()),
+        (Some(named), _) if on_owner(&named) => named,
+        _ => return Err(unknown_session_error().into()),
+    };
+    if in_call(state, &room, sender) {
+        return Ok(());
+    }
+    if hang_up {
+        charge(state, sender)?;
+    }
+    if seats(state, &room, sender).await {
+        Ok(())
+    } else {
+        Err(unknown_session_error().into())
     }
 }
 
-/// Whether `visitor` is in the call of `room`, or the room seats it.
-async fn takes_part(state: &WebSocketState, room: &BareJid, visitor: &FullJid) -> bool {
-    if in_call(state, room, visitor) {
-        return true;
-    }
+fn charge(state: &WebSocketState, visitor: &FullJid) -> Result<(), Box<StanzaError>> {
+    charge_muji_action(state, visitor).map_or(Ok(()), |error| Err(error.into()))
+}
+
+/// Whether `room` seats `visitor` now.
+async fn seats(state: &WebSocketState, room: &BareJid, visitor: &FullJid) -> bool {
     let Ok(Some(actor)) = get_room_actor_result(state, room).await else {
         return false;
     };
@@ -279,7 +305,7 @@ async fn negotiate(
         active_inference_sessions: conn_state.active_inference_sessions.as_deref_mut(),
         tenant: owner,
     };
-    handle_sans_io_iq(request, state, authenticated_session, phase, &mut visiting)
+    handle_charged_jingle_iq(request, state, authenticated_session, phase, &mut visiting)
         .await
         .map_or_else(|| refused(iq, unavailable()), Into::into)
 }
