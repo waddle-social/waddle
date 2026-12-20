@@ -201,7 +201,7 @@ fn invocation(account: &str) -> ExtensionInvocation {
 
 /// Make `account` a member of the channel `id` in the authorization store
 /// of `tenant`.
-async fn member(state: &WebSocketState, tenant: &str, id: &str, account: &str) {
+pub(crate) async fn member(state: &WebSocketState, tenant: &str, id: &str, account: &str) {
     state
         .deps
         .app_state
