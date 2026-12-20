@@ -24,11 +24,18 @@ pub(crate) fn write_manifests(dir: &std::path::Path) {
 }
 
 async fn count(path: &std::path::Path, table: &str) -> i64 {
+    count_where(path, table, "1 = 1").await
+}
+
+async fn count_where(path: &std::path::Path, table: &str, condition: &str) -> i64 {
     let db = TenantDb::open(path, TenantDbOptions::default())
         .await
         .expect("open tenant database");
     let rows = db
-        .query(format!("SELECT count(*) FROM {table}"), tenant_params![])
+        .query(
+            format!("SELECT count(*) FROM {table} WHERE {condition}"),
+            tenant_params![],
+        )
         .await
         .expect("count");
     let n = rows[0].i64(0).expect("integer");
@@ -84,6 +91,23 @@ async fn two_tenants_write_to_different_files() {
         0,
         "the second tenant's file holds none of the default tenant's accounts"
     );
+    // Each tenant's declared rooms are seeded in its own file only.
+    for (file, seeded, other) in [
+        (&default_file, "localhost", "second.test"),
+        (&second_file, "second.test", "localhost"),
+    ] {
+        let chat_of = |tenant: &str| format!("id = 'chat' AND tenant_id = '{tenant}'");
+        assert_eq!(
+            count_where(file, "channels", &chat_of(seeded)).await,
+            1,
+            "the rooms of {seeded} are in its file"
+        );
+        assert_eq!(
+            count_where(file, "channels", &chat_of(other)).await,
+            0,
+            "no room of {other} is in the file of {seeded}"
+        );
+    }
     // Both files were attested at startup (enrolled under the deployment).
     for file in [&default_file, &second_file] {
         assert_eq!(count(file, "_lineage").await, 1, "{}", file.display());

@@ -10,6 +10,7 @@
 //! ([`start_tenant_provisioning`]). Seeding is idempotent.
 
 use crate::db::actor::{DbActor, DbExecute};
+use crate::db::DatabasePool;
 use crate::permissions::{
     Object, ObjectType, PermissionError, Relation, Subject, SubjectType, Tuple,
 };
@@ -77,12 +78,20 @@ pub(crate) async fn bootstrap_fresh_xmpp_topology(
         services: services.clone(),
         account_domain: account_domain.clone(),
     };
-    bootstrap_tenant_xmpp_topology(state, pubsub_storage, &topology, room_registry).await
+    // The default tenant's catalog is on its runtime's database, the
+    // deployment's in production (ADR-0022).
+    let db = state.tenant_runtime_for_scope(&topology.scope).map_or_else(
+        || Arc::clone(&state.db_pool),
+        |runtime| Arc::clone(&runtime.db),
+    );
+    bootstrap_tenant_xmpp_topology(state, &db, pubsub_storage, &topology, room_registry).await
 }
 
-/// Seed one tenant's topology. Idempotent.
+/// Seed one tenant's topology, its room catalog on `db`, the tenant's own
+/// database. Idempotent.
 pub(crate) async fn bootstrap_tenant_xmpp_topology(
     state: &Arc<AppState>,
+    db: &DatabasePool,
     pubsub_storage: Arc<dyn PubSubStorage>,
     topology: &TenantTopology,
     room_registry: &ActorRef<RoomRegistryActor>,
@@ -106,7 +115,7 @@ pub(crate) async fn bootstrap_tenant_xmpp_topology(
         .parse()
         .map_err(|error| anyhow::anyhow!("invalid spaces service JID: {error}"))?;
 
-    let actor = state.db_pool.global_actor().clone();
+    let actor = db.global_actor().clone();
     seed_initial_xmpp_topology(
         &actor,
         state,
@@ -751,7 +760,8 @@ pub(crate) async fn provision_tenant(
     )
     .await
     .map_err(|error| anyhow::anyhow!("failed to reconcile tenant memberships: {error}"))?;
-    bootstrap_tenant_xmpp_topology(state, pubsub_storage, &topology, room_registry).await?;
+    bootstrap_tenant_xmpp_topology(state, &runtime.db, pubsub_storage, &topology, room_registry)
+        .await?;
     info!(tenant_id = %tenant.tenant_id, "Provisioned tenant XMPP topology");
     Ok(())
 }
