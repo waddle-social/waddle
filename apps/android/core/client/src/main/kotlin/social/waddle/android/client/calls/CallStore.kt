@@ -417,8 +417,9 @@ class CallStore internal constructor(
 
     /**
      * The XMPP stream is gone: a call still being set up ends now, as on
-     * the web ("setup phases fail fast"). An active call is left to the
-     * media layer, which alone knows whether it still has media.
+     * the web ("setup phases fail fast"). A ring nobody answered keeps
+     * ringing, and an active call is left to the media layer, which alone
+     * knows whether it still has media.
      */
     suspend fun abandonSetup() {
         teardown.claimSetup()?.let { teardown.sendClaimedHangUp(it) }

@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -162,6 +163,15 @@ class CallOutageTest {
         runCurrent()
     }
 
+    private fun TestScope.roomRefuses(harness: Harness) {
+        harness.factory.emit(
+            WaddleClientEvent.Presence(
+                testPresence(from = "$ROOM/$NICK", presenceType = "error").copy(errorCondition = "forbidden"),
+            ),
+        )
+        runCurrent()
+    }
+
     private fun inCall(handRaised: Boolean) = RecordedCallVerb.UpdateMujiPresence(
         roomJid = ROOM, nick = NICK,
         active = true, preparing = false, video = false,
@@ -218,6 +228,22 @@ class CallOutageTest {
     }
 
     @Test
+    fun `media that starts reconnecting after the first minute has until the next`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+
+        goOffline(harness)
+        pass(MINUTE)
+        harness.media.connection.value = CallMediaConnection.Reconnecting
+        pass(MINUTE - 1)
+        assertEquals(call, harness.state)
+        pass(1)
+
+        assertEquals(CallState.Idle, harness.state)
+        harness.manager.logout()
+    }
+
+    @Test
     fun `media that drops during the outage ends the call`() = runTest {
         val harness = signedIn()
         answeredCall(harness)
@@ -245,20 +271,68 @@ class CallOutageTest {
         harness.manager.logout()
     }
 
-    @Test
-    fun `a ringing call ends with the stream without declining it for the other devices`() = runTest {
-        val harness = signedIn()
+    private fun TestScope.bobRings(harness: Harness): CallState.Incoming {
         harness.factory.emit(
-            WaddleClientEvent.Call(WaddleCallEvent(PEER, null, "c-ring", WaddleCallEventKind.Propose(AUDIO))),
+            WaddleClientEvent.Call(WaddleCallEvent(PEER, null, RING, WaddleCallEventKind.Propose(AUDIO))),
         )
         runCurrent()
-        assertEquals("c-ring", (harness.state as CallState.Incoming).sid)
+        return harness.state as CallState.Incoming
+    }
+
+    @Test
+    fun `a ring nobody answered outlives the stream and is answered on the next one`() = runTest {
+        val harness = signedIn()
+        val ring = bobRings(harness)
 
         goOffline(harness)
-        assertEquals(CallState.Ended("c-ring", CallEndReason.Error), harness.state)
+        pass(10 * MINUTE)
+        assertEquals(ring, harness.state)
 
         backOnline(harness)
-        assertEquals(emptyList<RecordedCallVerb>(), harness.client.callVerbs)
+        assertTrue(harness.manager.callStore.acceptIncoming())
+        assertEquals(listOf(RecordedCallVerb.Proceed(PEER, RING)), harness.client.callVerbs)
+        harness.factory.emit(
+            WaddleClientEvent.Call(
+                WaddleCallEvent(PEER, null, RING, WaddleCallEventKind.SessionInitiate(JOIN, AUDIO)),
+            ),
+        )
+        runCurrent()
+        assertEquals(RING, (harness.state as CallState.Active).sid)
+        assertEquals(listOf(JOIN), harness.media.joins)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `an answer pressed during the outage leaves the ring to be answered again`() = runTest {
+        val harness = signedIn()
+        val ring = bobRings(harness)
+
+        goOffline(harness)
+        assertFalse(harness.manager.callStore.acceptIncoming())
+        runCurrent()
+        assertEquals(ring, harness.state)
+
+        backOnline(harness)
+        assertEquals("the failed answer is not sent late", emptyList<RecordedCallVerb>(), harness.client.callVerbs)
+        assertTrue(harness.manager.callStore.acceptIncoming())
+        assertEquals(listOf(RecordedCallVerb.Proceed(PEER, RING)), harness.client.callVerbs)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `an answered call still being set up ends with the stream, and the peer hears of it`() = runTest {
+        val harness = signedIn()
+        bobRings(harness)
+        assertTrue(harness.manager.callStore.acceptIncoming())
+
+        goOffline(harness)
+        assertEquals(CallState.Ended(RING, CallEndReason.Error), harness.state)
+
+        backOnline(harness)
+        assertEquals(
+            listOf(RecordedCallVerb.FinishWithReason(PEER, RING, WaddleJingleReason.CANCEL)),
+            harness.client.callVerbs,
+        )
         harness.manager.logout()
     }
 
@@ -312,16 +386,33 @@ class CallOutageTest {
         goOffline(harness)
         backOnline(harness)
         repeat(2) {
-            harness.factory.emit(
-                WaddleClientEvent.Presence(
-                    testPresence(from = "$ROOM/$NICK", presenceType = "error").copy(errorCondition = "forbidden"),
-                ),
-            )
+            roomRefuses(harness)
             pass(5_000)
         }
 
         assertEquals(CallState.Idle, harness.state)
         assertTrue(RecordedCallVerb.MujiSessionTerminate(ROOM, call.sid) in harness.client.callVerbs)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a stream lost while the room is being restored does not end its call`() = runTest {
+        val harness = signedIn()
+        val call = roomCall(harness)
+
+        goOffline(harness)
+        backOnline(harness)
+        assertEquals("the room was asked", listOf(ROOM), harness.client.joinRoomCalls.map { it.first })
+        roomRefuses(harness)
+        goOffline(harness)
+        pass(MINUTE / 2)
+        assertEquals(call, harness.state)
+
+        // The next stream starts over, and this time the room answers.
+        backOnline(harness)
+        roomAnswers(harness)
+        assertEquals(listOf(inCall(handRaised = false)), harness.client.callVerbs)
+        assertEquals(call, harness.state)
         harness.manager.logout()
     }
 
@@ -390,6 +481,7 @@ class CallOutageTest {
         const val MINUTE = 60_000L
         const val ROOM = "general@muc.waddle.test"
         const val NICK = "icepuma"
+        const val RING = "c-ring"
         const val PEER_BARE = "bob@waddle.test"
         const val PEER = "bob@waddle.test/phone"
         val AUDIO = WaddleCallMedia(audio = true, video = false)

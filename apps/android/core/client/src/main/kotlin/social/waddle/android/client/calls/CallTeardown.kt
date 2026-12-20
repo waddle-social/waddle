@@ -38,19 +38,19 @@ internal class CallTeardown(
 
     /**
      * The stream died under a call that was still being set up: nothing is
-     * left to carry its signalling, so it ends. A ring nobody answered is
-     * dropped without a word: a reject would also silence the account's
-     * other devices, which may still answer it.
+     * left to carry its signalling, so it ends. A ring nobody answered has
+     * none under way; it stays, to be answered on the next stream.
      */
     fun claimSetup(): CallTeardownRequest? {
         val sender = signaling.captureActiveConnection() ?: return null
         return synchronized(stateLock) {
             val claimed = state.value
+            val isSetup = claimed is CallState.Outgoing || claimed is CallState.MucPending ||
+                (claimed is CallState.Incoming && claimed.accepting)
             val sid = claimed.sidOrNull
-            if (sid == null || claimed is CallState.Active || claimed is CallState.Ended) return@synchronized null
+            if (!isSetup || sid == null) return@synchronized null
             callbacks.cancelTimers()
             state.value = CallState.Ended(sid, CallEndReason.Error)
-            if (claimed is CallState.Incoming && !claimed.accepting) return@synchronized null
             CallTeardownRequest(claimed, sender, ownFullJid(), WaddleJingleReason.GONE)
         }
     }

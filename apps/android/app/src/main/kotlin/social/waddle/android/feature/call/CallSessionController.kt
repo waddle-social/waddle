@@ -195,17 +195,19 @@ class CallSessionController(
      * One rule with the web (call-transport-recovery.ts): media runs over
      * LiveKit, so losing the XMPP stream alone does not end a call. A call
      * still being set up ends at once, and one whose media is not connected
-     * after [MEDIA_GRACE_MILLIS] has nothing left to keep it. The
+     * has nothing left to keep it: that is looked at every
+     * [MEDIA_GRACE_MILLIS], for as long as there is no stream. The
      * connection loop never gives up, so [OUTAGE_LIMIT_MILLIS] stands in
      * for the web's last attempt: past it a hang-up by the peer has been
      * out of reach for too long to keep the microphone open.
      */
     private suspend fun judgeCallWithoutStream() {
         sessionManager.callStore.abandonSetup()
-        delay(MEDIA_GRACE_MILLIS)
-        if (media.connection.value != CallMediaConnection.Connected) endCallForOutage()
-        delay(OUTAGE_LIMIT_MILLIS - MEDIA_GRACE_MILLIS)
-        endCallForOutage()
+        for (waited in MEDIA_GRACE_MILLIS..OUTAGE_LIMIT_MILLIS step MEDIA_GRACE_MILLIS) {
+            delay(MEDIA_GRACE_MILLIS)
+            val isConnected = media.connection.value == CallMediaConnection.Connected
+            if (!isConnected || waited == OUTAGE_LIMIT_MILLIS) endCallForOutage()
+        }
     }
 
     private fun endCallForOutage() {
