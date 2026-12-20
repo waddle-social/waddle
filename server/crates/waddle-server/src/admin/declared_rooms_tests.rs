@@ -530,6 +530,7 @@ async fn an_identity_only_tenant_started_with_rooms_in_its_catalog_loses_them() 
                 pin_permission: Default::default(),
                 members_only: false,
                 public_room: true,
+                waiting_room: None,
             },
         )
         .await

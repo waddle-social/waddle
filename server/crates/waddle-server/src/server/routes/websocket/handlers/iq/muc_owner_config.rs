@@ -1,9 +1,10 @@
 use super::permissions::write_channel_tuple_if_absent;
+use super::waiting_room_level::{LevelChange, LevelRefusal};
 use super::{
     chrono, get_room_actor, get_xmpp_channel, response_batch_from_inline_room_effect_frames, warn,
-    BareJid, DbExecute, Element, EnforceMembersOnly, EnforceMembersOnlyAffiliations, FullJid,
-    GetSnapshot, Object, ObjectType, Relation, ResponseBatch, Session, Stanza, Subject, Tuple,
-    UpdateConfig, WebSocketState, DATA_FORMS_NS,
+    BareJid, Element, EnforceMembersOnly, EnforceMembersOnlyAffiliations, FullJid, GetSnapshot,
+    Object, ObjectType, Relation, ResponseBatch, Session, Stanza, Subject, Tuple, UpdateConfig,
+    WebSocketState, DATA_FORMS_NS,
 };
 use crate::admin::channels::{
     acquire_room_config_lock, acquire_room_config_lock_within,
@@ -630,6 +631,9 @@ pub(super) enum OwnerConfigError {
     /// password, and the room has none (XEP-0045 §10.1.3: a service policy
     /// violation such as a blank password is `<not-acceptable/>`).
     BlankRoomSecret,
+    /// The form names the waiting-room level and cannot set it (XEP-0045
+    /// §10.1.3, `<not-acceptable/>`). Nothing in the form was applied.
+    WaitingRoom(LevelRefusal),
     Failed(String),
 }
 
@@ -647,6 +651,7 @@ impl std::fmt::Display for OwnerConfigError {
             Self::Busy => f.write_str("the room's configuration lock is held"),
             Self::DeclaredRoom => f.write_str(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
             Self::BlankRoomSecret => f.write_str(BLANK_ROOM_SECRET_REFUSAL),
+            Self::WaitingRoom(refusal) => refusal.fmt(f),
             Self::Failed(error) => f.write_str(error),
         }
     }
@@ -749,6 +754,8 @@ async fn apply_muc_owner_config_form(
         .map(|occupant| occupant.real_jid.to_bare())
         .collect();
     let mut config = previous_config.clone();
+    let level_change = LevelChange::requested(state, room_jid, iq, initiator)
+        .map_err(OwnerConfigError::WaitingRoom)?;
 
     if let xmpp_parsers::iq::Iq::Set { payload: query, .. } = iq {
         if let Some(form) = query.get_child("x", DATA_FORMS_NS) {
@@ -1105,13 +1112,34 @@ async fn apply_muc_owner_config_form(
     };
 
     let now = chrono::Utc::now().to_rfc3339();
-    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
-        .global_actor()
+    let database = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global()
         .clone();
     let channel_type = existing_channel_type.unwrap_or_else(|| channel_type_from_config(&config));
-    if let Err(error) = actor
-        .ask(DbExecute {
-            sql: r#"
+    let params = crate::db_params![
+        catalog.as_str(),
+        channel_id.clone(),
+        config.name.clone(),
+        config.description.clone(),
+        channel_type.as_str(),
+        config.pin_permission.as_form_value(),
+        config.members_only,
+        config.public_room,
+        config
+            .room_secret
+            .as_ref()
+            .map(|hash| hash.as_stored().to_owned()),
+        now.clone(),
+        now,
+    ];
+    let row_id = channel_id.clone();
+    let stored = database
+        .write(move |tx| {
+            // The waiting-room level is not a column of this statement: the
+            // row holds its only copy, and only a form that names it may
+            // change it.
+            tx.execute(
+                r#"
                 INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, room_secret_hash, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tenant_id, id) DO UPDATE SET
@@ -1123,44 +1151,35 @@ async fn apply_muc_owner_config_form(
                     public_room = excluded.public_room,
                     room_secret_hash = excluded.room_secret_hash,
                     updated_at = excluded.updated_at
-            "#
-            .to_string(),
-            params: vec![
-                catalog.as_str().into(),
-                channel_id.clone().into(),
-                config.name.clone().into(),
-                config.description.clone().into(),
-                channel_type.as_str().into(),
-                config.pin_permission.as_form_value().into(),
-                config.members_only.into(),
-                config.public_room.into(),
-                config
-                    .room_secret
-                    .as_ref()
-                    .map(|hash| hash.as_stored().to_owned())
-                    .into(),
-                now.clone().into(),
-                now.into(),
-            ],
+                "#,
+                params,
+            )?;
+            match level_change {
+                Some(change) => change.store(tx, &catalog, &row_id),
+                None => Ok(false),
+            }
         })
-        .await
-    {
-        // If we have to compensate the committed config write, invalidate the
-        // deferred members-only sweep before awaiting rollback. Otherwise the
-        // guard's Drop would still spawn the stale 322 enforcement after the
-        // actor restored the previous config.
-        config_reservation.clear_members_only_enforcement();
-        rollback_config_or_arm_reservation(
-            state,
-            &room_actor,
-            expected_revision,
-            previous_config,
-            config_reservation.reservation(),
-        )
         .await;
-        config_reservation.clear();
-        return Err(format!("channel upsert failed: {error}").into());
-    }
+    let level_changed = match stored {
+        Ok(changed) => changed,
+        Err(error) => {
+            // If we have to compensate the committed config write, invalidate the
+            // deferred members-only sweep before awaiting rollback. Otherwise the
+            // guard's Drop would still spawn the stale 322 enforcement after the
+            // actor restored the previous config.
+            config_reservation.clear_members_only_enforcement();
+            rollback_config_or_arm_reservation(
+                state,
+                &room_actor,
+                expected_revision,
+                previous_config,
+                config_reservation.reservation(),
+            )
+            .await;
+            config_reservation.clear();
+            return Err(format!("channel upsert failed: {error}").into());
+        }
+    };
 
     // The channel#owner tuple was written before the config update/upsert so the
     // creator can always rejoin after restart, before a Space bookmark is
@@ -1235,18 +1254,35 @@ async fn apply_muc_owner_config_form(
         .ask(GetSnapshot)
         .await
         .map_err(|error| format!("post-config snapshot failed: {error:?}"))?;
-    let response = drain_or_broadcast_config_change(
+    let broadcast_room = recovered_broadcast_room
+        .as_ref()
+        .unwrap_or(&post_update_snapshot.room);
+    let mut response = drain_or_broadcast_config_change(
         state,
         room_jid,
-        recovered_broadcast_room
-            .as_ref()
-            .unwrap_or(&post_update_snapshot.room),
+        broadcast_room,
         &config_status_codes,
         config_reservation.reservation(),
         initiator,
     )
     .await;
     config_reservation.clear();
+    // The level is not in the room's configuration, so a change of it alone
+    // is not among the codes above.
+    let level_code = waddle_xmpp::muc::MucConfigStatusCode::NonPrivacyConfigurationChange;
+    if level_changed && !config_status_codes.contains(&level_code) {
+        response.append_batch(
+            drain_or_broadcast_config_change(
+                state,
+                room_jid,
+                broadcast_room,
+                &[level_code],
+                None,
+                initiator,
+            )
+            .await,
+        );
+    }
     Ok(response)
 }
 

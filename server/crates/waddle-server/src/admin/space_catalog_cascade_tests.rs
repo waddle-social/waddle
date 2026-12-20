@@ -6,7 +6,7 @@ use super::{
 use crate::db::{DatabaseConfig, DatabasePool};
 use crate::permissions::ListSubjects;
 use crate::server::xmpp_state::{upsert_xmpp_channel, XmppChannelUpsert};
-use waddle_xmpp::muc::PinPermission;
+use waddle_xmpp::muc::{PinPermission, WaitingRoomLevel};
 
 async fn fresh_state() -> AppState {
     let pool = DatabasePool::try_new(DatabaseConfig::default())
@@ -44,6 +44,7 @@ async fn catalog_channel(state: &AppState) -> BareJid {
             pin_permission: PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: Some(WaitingRoomLevel::Everyone),
         },
     )
     .await
@@ -136,6 +137,7 @@ async fn failed_cascade_restores_catalog_link_bookmark_and_parent_tuple() {
     assert_eq!(record.pin_permission, PinPermission::Anyone);
     assert!(record.members_only);
     assert!(!record.public_room);
+    assert_eq!(record.waiting_room, WaitingRoomLevel::Everyone);
     assert_eq!(
         state
             .channel_space_link_store

@@ -959,6 +959,7 @@ mod tests {
                 pin_permission: Default::default(),
                 members_only: true,
                 public_room: false,
+                waiting_room: None,
             },
         )
         .await

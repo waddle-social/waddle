@@ -1721,7 +1721,9 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         }
 
         if matches!(iq, xmpp_parsers::iq::Iq::Get { .. }) {
-            match build_muc_owner_config_response(state, &room_jid, id, response_to).await {
+            match build_muc_owner_config_response(state, &room_jid, id, response_to, requester.jid)
+                .await
+            {
                 Ok(response) => return vec![response].into(),
                 Err(error) => {
                     warn!(
@@ -1768,6 +1770,15 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     super::errors::not_acceptable_iq_error(
                         super::muc_owner_config::BLANK_ROOM_SECRET_REFUSAL,
                     ),
+                )]
+                .into();
+            }
+            Err(super::muc_owner_config::OwnerConfigError::WaitingRoom(refusal)) => {
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    response_from,
+                    response_to,
+                    super::errors::not_acceptable_iq_error(&refusal.to_string()),
                 )]
                 .into();
             }

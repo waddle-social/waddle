@@ -26,6 +26,7 @@ mod room_secret;
 pub mod roominfo;
 mod subject;
 pub mod voice;
+pub mod waiting_room;
 
 pub use admin::{
     build_admin_result, build_admin_set_result, build_role_result, is_affiliation_change_query,
@@ -74,6 +75,7 @@ pub use subject::{
     is_groupchat_subject_change, is_groupchat_subject_change_message, RoomSubjectTexts,
     SubjectState,
 };
+pub use waiting_room::{UnknownWaitingRoomLevel, WaitingRoomLevel};
 
 /// True when `ns` is a MUC *service* namespace whose payloads are
 /// authored by the room service, never by an occupant client:

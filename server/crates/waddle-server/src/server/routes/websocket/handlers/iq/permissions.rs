@@ -596,6 +596,7 @@ pub(super) async fn build_muc_owner_config_response(
     room_jid: &BareJid,
     id: &str,
     response_to: Option<&str>,
+    requester: Option<&FullJid>,
 ) -> Result<String, XmppError> {
     let room_actor = get_room_actor_result(state, room_jid)
         .await
@@ -613,7 +614,12 @@ pub(super) async fn build_muc_owner_config_response(
     {
         super::muc_owner_config::project_channel_type_to_config(&mut room.config, channel_type);
     }
-    let form = build_config_form(&room);
+    let channel = super::super::presence::get_managed_channel_for_room(state, room_jid)
+        .await
+        .map_err(XmppError::internal)?;
+    let waiting_room = super::waiting_room_level::of_room(state, room_jid, channel.as_ref())
+        .filter(|_| super::waiting_room_level::settable_by(state, room_jid, requester));
+    let form = build_config_form(&room, waiting_room);
     let query = Element::builder("query", waddle_xmpp::muc::NS_MUC_OWNER)
         .append(form)
         .build();

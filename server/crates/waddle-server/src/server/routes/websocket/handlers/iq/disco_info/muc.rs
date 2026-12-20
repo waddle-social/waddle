@@ -12,9 +12,11 @@ use super::super::managed_channel_standing;
 use super::super::room_commands::{
     offered_room_commands, room_command_eligibility, RoomCommandEligibility, RoomCommandError,
 };
+use super::super::waiting_room_level;
 use crate::server::xmpp_channels::XmppChannelRecord;
 use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_GROUP_DM_RENAME};
 use waddle_xmpp::muc::roominfo::MucRoomInfo;
+use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep0503::build_meeting_room_metadata_form;
 
 /// Private event titles require the current owner's membership decision.
@@ -94,11 +96,16 @@ async fn meeting_room_discovery_denial<'a>(
 }
 
 /// The Waddle room metadata form of a room of `channel_type`.
-fn room_metadata_form(channel_type: &str, pin_permission: &str, archived: bool) -> Element {
+fn room_metadata_form(
+    channel_type: &str,
+    pin_permission: &str,
+    waiting_room: Option<WaitingRoomLevel>,
+    archived: bool,
+) -> Element {
     if channel_type == waddle_xmpp::ChannelType::Meeting.as_str() {
-        build_meeting_room_metadata_form(pin_permission, archived)
+        build_meeting_room_metadata_form(pin_permission, waiting_room, archived)
     } else {
-        build_room_metadata_form(channel_type, pin_permission)
+        build_room_metadata_form(channel_type, pin_permission, waiting_room)
     }
 }
 
@@ -497,6 +504,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 channel_type,
                 snapshot.config.pin_permission.as_form_value(),
+                waiting_room_level::of_room(state, &room_jid, managed_channel.as_ref()),
                 // The catalog knows before an actor loaded on another node
                 // is told.
                 snapshot.config.archived
@@ -592,6 +600,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 &channel.channel_type,
                 channel.pin_permission.as_form_value(),
+                waiting_room_level::of_room(state, &room_jid, Some(&channel)),
                 channel.archived,
             ),
         );

@@ -2195,6 +2195,7 @@ async fn upsert_channel_catalog(
         pin_permission: config.pin_permission,
         members_only: config.members_only,
         public_room: config.public_room,
+        waiting_room: None,
     };
     upsert_xmpp_channel(db_actor.clone(), &scope.tenant, &record)
         .await
@@ -2228,6 +2229,7 @@ async fn upsert_group_dm_catalog(
         pin_permission: config.pin_permission,
         members_only: config.members_only,
         public_room: config.public_room,
+        waiting_room: None,
     };
     upsert_xmpp_channel(runtime.db.global_actor().clone(), catalog, &record)
         .await
@@ -2254,6 +2256,7 @@ pub(super) async fn restore_channel_catalog_record(
         pin_permission: record.pin_permission,
         members_only: record.members_only,
         public_room: record.public_room,
+        waiting_room: Some(record.waiting_room),
     };
     let restored = match upsert_xmpp_channel(db_actor.clone(), tenant, &upsert).await {
         Ok(()) => {
@@ -6823,6 +6826,7 @@ mod tests {
             pin_permission: PinPermission::Anyone,
             members_only: false,
             public_room: true,
+            waiting_room: Default::default(),
             created_at: "2026-06-21T00:00:00Z".to_string(),
             updated_at: None,
         };

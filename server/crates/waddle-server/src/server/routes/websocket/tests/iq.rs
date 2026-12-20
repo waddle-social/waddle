@@ -5586,6 +5586,7 @@ async fn upsert_test_channel(state: &WebSocketState, id: &str, members_only: boo
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only,
             public_room: !members_only,
+            waiting_room: None,
         },
     )
     .await

@@ -34,7 +34,7 @@ use crate::tenant_owned_support::{open_own_databases_in, rows, TENANT, TENANT_HO
 const NS_MUC_OWNER: &str = "http://jabber.org/protocol/muc#owner";
 const NS_MUC_USER: &str = "http://jabber.org/protocol/muc#user";
 const NS_SEARCH: &str = "urn:xmpp:channel-search:0:search";
-const ROOM: &str = "lab@muc.rawkode.chat";
+pub(crate) const ROOM: &str = "lab@muc.rawkode.chat";
 const MUC_SERVICE: &str = "muc.rawkode.chat";
 /// What the owner of [`ROOM`] makes of it.
 const LABORATORY: &[(&str, &str)] = &[
@@ -46,25 +46,25 @@ const LABORATORY: &[(&str, &str)] = &[
 /// The three-tenant server with `TENANT` on its database in `data`. Every
 /// call is a new process as far as the rooms go: no room is loaded, and the
 /// deployment's own database is new and empty.
-async fn serve(data: &Path) -> Server {
+pub(crate) async fn serve(data: &Path) -> Server {
     let server = Server::hosting().await;
     open_own_databases_in(&server.state, &[TENANT], data).await;
     server
 }
 
 /// The tenant's administrator, who may own its rooms.
-async fn admin(server: &Server) -> Client {
+pub(crate) async fn admin(server: &Server) -> Client {
     make_server_owner(&server.state, &format!("admin@{TENANT}")).await;
     server.client(TENANT_HOST, TENANT, "admin", "desk").await
 }
 
-async fn configure(owner: &mut Client, fields: &[(&str, &str)]) {
+pub(crate) async fn configure(owner: &mut Client, fields: &[(&str, &str)]) {
     let saved = owner.iq("set", ROOM, "configure", owner_form(fields)).await;
     assert_eq!(saved.attr("type"), Some("result"), "{saved:?}");
 }
 
 /// The room's name: that of its XEP-0045 §6.4 disco#info identity.
-fn room_name(info: &Element) -> Option<&str> {
+pub(crate) fn room_name(info: &Element) -> Option<&str> {
     info.children()
         .flat_map(Element::children)
         .find(|child| child.name() == "identity")?
