@@ -20,6 +20,11 @@ macro_rules! attr {
 use minidom::Element;
 use waddle_server::db::DatabasePool;
 use waddle_server::test_support::make_server_owner;
+use waddle_xmpp::admin::NS_CALL_WAITING_ROOM;
+use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
+use waddle_xmpp::muc::{DATA_FORMS_NS, NS_MUC_ADMIN, NS_MUC_OWNER};
+use waddle_xmpp::ns::JABBER_CLIENT;
+use waddle_xmpp::xep::xep0050::NS_COMMANDS;
 
 use crate::co_hosted_tenant_federation::{
     account_db, disco_info, error_condition, owner_form, statuses, tenant, Client, Server, ARRIVES,
@@ -27,27 +32,23 @@ use crate::co_hosted_tenant_federation::{
 use crate::tenant_owned_room_catalog::{admin, configure, room_name, serve, ROOM};
 use crate::tenant_owned_support::{open_own_databases_in, TENANT, TENANT_HOST};
 
-const LEVEL: &str = "{urn:waddle:roomconfig}waitingroom";
-const NS_MUC_OWNER: &str = "http://jabber.org/protocol/muc#owner";
-const NS_MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
-const NS_DATA: &str = "jabber:x:data";
-
 fn fields(form: &Element) -> impl Iterator<Item = &Element> {
-    form.children()
-        .filter(|child| child.is("field", NS_DATA) && child.attr("var") == Some(LEVEL))
+    form.children().filter(|child| {
+        child.is("field", DATA_FORMS_NS) && child.attr("var") == Some(FIELD_WAITING_ROOM)
+    })
 }
 
 /// The level field of a data form anywhere in `iq`'s query.
 fn level_field(iq: &Element) -> Option<&Element> {
     iq.children()
         .flat_map(Element::children)
-        .filter(|child| child.is("x", NS_DATA))
+        .filter(|child| child.is("x", DATA_FORMS_NS))
         .flat_map(fields)
         .next()
 }
 
 fn value(field: &Element) -> Option<String> {
-    field.get_child("value", NS_DATA).map(Element::text)
+    field.get_child("value", DATA_FORMS_NS).map(Element::text)
 }
 
 async fn public_level(client: &mut Client) -> Option<String> {
@@ -116,11 +117,11 @@ async fn an_owners_level_is_public_recorded_and_outlives_the_process() {
 
     owner
         .send(
-            Element::builder("iq", "jabber:client")
+            Element::builder("iq", JABBER_CLIENT)
                 .attr(attr!("type"), "set")
                 .attr(attr!("id"), "level")
                 .attr(attr!("to"), ROOM)
-                .append(owner_form(&[(LEVEL, "everyone")]))
+                .append(owner_form(&[(FIELD_WAITING_ROOM, "everyone")]))
                 .build(),
         )
         .await;
@@ -131,7 +132,7 @@ async fn an_owners_level_is_public_recorded_and_outlives_the_process() {
         .await
         .expect("occupants are told that the configuration changed");
     // A form that names the level it has already changes nothing.
-    configure(&mut owner, &[(LEVEL, "everyone")]).await;
+    configure(&mut owner, &[(FIELD_WAITING_ROOM, "everyone")]).await;
     let form = owners_form(&mut owner).await;
     assert_eq!(
         level_field(&form).and_then(value).as_deref(),
@@ -191,7 +192,7 @@ async fn a_level_the_service_does_not_know_refuses_the_whole_form() {
         &["everyone", "everyone"],
     ] {
         let mut form = vec![("muc#roomconfig_roomname", "Renamed")];
-        form.extend(levels.iter().map(|level| (LEVEL, *level)));
+        form.extend(levels.iter().map(|level| (FIELD_WAITING_ROOM, *level)));
         let refused = owner.iq("set", ROOM, "refused", owner_form(&form)).await;
         assert_eq!(
             error_condition(&refused).as_deref(),
@@ -244,7 +245,12 @@ async fn only_an_owner_sets_the_level() {
 
     for client in [&mut stranger, &mut moderator, &mut room_admin] {
         let refused = client
-            .iq("set", ROOM, "level", owner_form(&[(LEVEL, "off")]))
+            .iq(
+                "set",
+                ROOM,
+                "level",
+                owner_form(&[(FIELD_WAITING_ROOM, "off")]),
+            )
             .await;
         assert_eq!(
             error_condition(&refused).as_deref(),
@@ -274,7 +280,7 @@ async fn an_owner_from_a_co_hosted_tenant_is_recorded_with_their_tenant() {
         .await;
     alice.join(ROOM, "alice").await;
 
-    configure(&mut alice, &[(LEVEL, "everyone")]).await;
+    configure(&mut alice, &[(FIELD_WAITING_ROOM, "everyone")]).await;
 
     let conn = account_db(&server.state, TENANT);
     let conn = conn.global().guard().await.expect("tenant database");
@@ -317,7 +323,10 @@ async fn a_change_that_cannot_be_recorded_is_not_made() {
         .await
         .expect("inject audit failure");
 
-    let form = owner_form(&[("muc#roomconfig_roomname", "Renamed"), (LEVEL, "everyone")]);
+    let form = owner_form(&[
+        ("muc#roomconfig_roomname", "Renamed"),
+        (FIELD_WAITING_ROOM, "everyone"),
+    ]);
     let refused = owner.iq("set", ROOM, "level", form).await;
 
     assert_eq!(
@@ -353,7 +362,10 @@ async fn the_level_is_offered_only_where_its_changes_can_be_read() {
     let form = owners_form(&mut owner).await;
     assert_eq!(form.attr("type"), Some("result"), "{form:?}");
     assert!(level_field(&form).is_none(), "{form:?}");
-    let submitted = owner_form(&[("muc#roomconfig_roomname", "Renamed"), (LEVEL, "everyone")]);
+    let submitted = owner_form(&[
+        ("muc#roomconfig_roomname", "Renamed"),
+        (FIELD_WAITING_ROOM, "everyone"),
+    ]);
     let refused = owner.iq("set", ROOM, "level", submitted).await;
     assert_eq!(
         error_condition(&refused).as_deref(),
@@ -372,7 +384,7 @@ async fn the_level_is_offered_only_where_its_changes_can_be_read() {
     let query = Element::builder("query", NS_MUC_OWNER).build();
     let form = alice.iq("get", room, "form", query).await;
     assert!(level_field(&form).is_some(), "{form:?}");
-    let form = owner_form(&[(LEVEL, "everyone")]);
+    let form = owner_form(&[(FIELD_WAITING_ROOM, "everyone")]);
     let saved = alice.iq("set", room, "level", form).await;
     assert_eq!(saved.attr("type"), Some("result"), "{saved:?}");
     assert_eq!(
@@ -390,8 +402,8 @@ async fn a_tenant_without_calls_has_no_level_to_raise() {
     owner.join(ROOM, "admin").await;
     configure(&mut owner, &[]).await;
 
-    let command = Element::builder("command", "http://jabber.org/protocol/commands")
-        .attr(attr!("node"), "urn:waddle:call:waiting-room:0")
+    let command = Element::builder("command", NS_COMMANDS)
+        .attr(attr!("node"), NS_CALL_WAITING_ROOM)
         .build();
     let refused = owner.iq("set", ROOM, "raise", command).await;
 

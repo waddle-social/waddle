@@ -50,6 +50,7 @@ use waddle_server::s2s::route::{
 };
 use waddle_server::s2s::verify::TrustProfileKind;
 use waddle_server::test_support::websocket_state_running_s2s;
+use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
 use waddle_xmpp::xep::xep0372::{add_reference, Reference, NS_REFERENCE};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
@@ -1422,7 +1423,6 @@ async fn an_owner_of_a_trusted_home_configures_and_destroys_the_room() {
 /// here, so that owner is not offered the level and cannot set it.
 #[tokio::test]
 async fn an_owner_from_another_deployment_is_not_offered_the_waiting_room() {
-    const LEVEL: &str = "{urn:waddle:roomconfig}waitingroom";
     let (hosted, mut alice, _own) = room_with_remote_occupant(RouterLimits::default(), |spec| {
         spec.trusted_homes = vec![HOME_B];
     })
@@ -1436,13 +1436,16 @@ async fn an_owner_from_another_deployment_is_not_offered_the_waiting_room() {
         .await;
     let form = hosted.answered("config-1").await;
     assert_eq!(form.attr("type"), Some("result"), "{form:?}");
-    assert!(!String::from(&form).contains(LEVEL), "{form:?}");
+    assert!(
+        !String::from(&form).contains(FIELD_WAITING_ROOM),
+        "{form:?}"
+    );
     hosted
         .peer_sends(remote_set(
             BOB,
             ROOM,
             "config-2",
-            owner_form(&[(LEVEL, "off")]),
+            owner_form(&[(FIELD_WAITING_ROOM, "off")]),
         ))
         .await;
     let refused = hosted.answered("config-2").await;
