@@ -77,3 +77,43 @@ API keys secret name.
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+The store's data pods, their Service and their ConfigMap. The sentinels add
+"-sentinel".
+*/}}
+{{- define "livekit-sfu.store.fullname" -}}
+{{- printf "%s-store" (include "livekit-sfu.fullname" .) -}}
+{{- end -}}
+
+{{/*
+Selector labels of the store's pods. The name differs from the SFU's, whose
+Services select by name and instance. Pass (dict "root" $ "component" ...).
+*/}}
+{{- define "livekit-sfu.store.selectorLabels" -}}
+app.kubernetes.io/name: {{ printf "%s-store" (include "livekit-sfu.name" .root | trunc 57 | trimSuffix "-") | quote }}
+app.kubernetes.io/instance: {{ .root.Release.Name | quote }}
+app.kubernetes.io/component: {{ .component }}
+{{- end -}}
+
+{{- define "livekit-sfu.store.labels" -}}
+helm.sh/chart: {{ include "livekit-sfu.chart" .root }}
+{{ include "livekit-sfu.store.selectorLabels" . }}
+app.kubernetes.io/version: {{ splitList "@" .root.Values.store.image.tag | first | quote }}
+app.kubernetes.io/managed-by: {{ .root.Release.Service }}
+{{- end -}}
+
+{{/*
+How the release's SFU and recorder reach the store: the `redis` block of their
+configuration, without the two passwords. They come from the Secret in
+store.auth. The SFU reads them from LIVEKIT_REDIS_PASSWORD and
+LIVEKIT_REDIS_SENTINEL_PASSWORD.
+*/}}
+{{- define "livekit-sfu.store.redis" -}}
+sentinel_master_name: {{ .Release.Name | quote }}
+sentinel_addresses:
+{{- $sentinels := printf "%s-sentinel" (include "livekit-sfu.store.fullname" .) }}
+{{- range until 3 }}
+  - {{ printf "%s-%d.%s.%s.svc:26379" $sentinels . $sentinels $.Release.Namespace | quote }}
+{{- end }}
+{{- end -}}

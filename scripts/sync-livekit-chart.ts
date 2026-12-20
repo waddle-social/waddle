@@ -30,8 +30,8 @@ for (const component of ["sfu", ...companions] as const) {
   const tag = image(defaults)?.tag;
   const override = image(production.spec.values)?.tag;
   if (tag === undefined && override === undefined && components[component] === "not included") continue;
-  // The chart refuses an SFU tag that is not a version pinned by digest; the companions are not pinned yet.
-  const pinned = component === "sfu" ? /^v?\d[\w.-]*@sha256:[a-f0-9]{64}$/ : /^[\w.-]+(@sha256:[a-f0-9]{64})?$/;
+  // The chart refuses an SFU or store tag that is not a version pinned by digest; the other companions are not pinned yet.
+  const pinned = component === "sfu" || component === "store" ? /^v?\d[\w.-]*@sha256:[a-f0-9]{64}$/ : /^[\w.-]+(@sha256:[a-f0-9]{64})?$/;
   if (typeof tag !== "string" || !pinned.test(tag) ||
       ((component === "sfu" || override !== undefined) && override !== tag)) {
     throw new Error("Missing or inconsistent " + component + " image tag");

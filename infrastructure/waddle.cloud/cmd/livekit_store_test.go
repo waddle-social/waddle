@@ -1,0 +1,436 @@
+package cmd
+
+import (
+	"io"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+)
+
+var livekitStoreOn = []string{"store.enabled=true", "store.auth.existingSecret=tenant-a-store-auth"}
+
+// renderLivekitObjects renders tenant-a and returns its resources by kind and
+// name, with anything that is not a Kubernetes object left out.
+func renderLivekitObjects(t *testing.T, overrides ...string) map[string]map[string]any {
+	t.Helper()
+	args := []string{"-f", "testdata/livekit-sfu/tenant-a.yaml"}
+	for _, override := range overrides {
+		args = append(args, "--set", override)
+	}
+	out, err := renderLivekitRelease(t, "tenant-a", args...)
+	if err != nil {
+		t.Fatalf("render %v: %v\n%s", overrides, err, out)
+	}
+	objects := map[string]map[string]any{}
+	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(out), 4096)
+	for {
+		var object map[string]any
+		if err := decoder.Decode(&object); err == io.EOF {
+			return objects
+		} else if err != nil {
+			t.Fatalf("decode render: %v", err)
+		}
+		if object != nil {
+			objects[object["kind"].(string)+"/"+object["metadata"].(map[string]any)["name"].(string)] = object
+		}
+	}
+}
+
+// livekitObject converts one rendered resource to its Kubernetes type.
+func livekitObject[T any](t *testing.T, objects map[string]map[string]any, key string) T {
+	t.Helper()
+	var typed T
+	object, ok := objects[key]
+	if !ok {
+		t.Fatalf("no %s in %v", key, slices.Sorted(maps.Keys(objects)))
+	}
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructuredWithValidation(object, &typed, true); err != nil {
+		t.Fatalf("decode %s: %v", key, err)
+	}
+	return typed
+}
+
+func TestLivekitStoreRunsAPrimaryAReplicaAndThreeSentinels(t *testing.T) {
+	objects := renderLivekitObjects(t, livekitStoreOn...)
+	for name, replicas := range map[string]int32{"tenant-a-store": 2, "tenant-a-store-sentinel": 3} {
+		set := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+name)
+		if *set.Spec.Replicas != replicas {
+			t.Errorf("%s has %d replicas, want %d", name, *set.Spec.Replicas, replicas)
+		}
+		// The pods find each other while none of them is ready yet, and each
+		// waits for another one: they must start together and be in DNS early.
+		if set.Spec.PodManagementPolicy != appsv1.ParallelPodManagement {
+			t.Errorf("%s starts its pods one at a time", name)
+		}
+		service := livekitObject[corev1.Service](t, objects, "Service/"+set.Spec.ServiceName)
+		if service.Name != name || service.Spec.ClusterIP != "None" || !service.Spec.PublishNotReadyAddresses {
+			t.Errorf("%s needs a headless Service of its own name that lists unready pods, got %+v", name, service.Spec)
+		}
+		if !policySelects(service.Spec.Selector, set.Spec.Template.Labels) || !maps.Equal(set.Spec.Selector.MatchLabels, service.Spec.Selector) {
+			t.Errorf("%s: Service %v and StatefulSet %v must select pods labelled %v", name, service.Spec.Selector, set.Spec.Selector.MatchLabels, set.Spec.Template.Labels)
+		}
+		// What a pod knows about its role and the dataset outlives the pod.
+		if claims := set.Spec.VolumeClaimTemplates; len(claims) != 1 || claims[0].Name != "data" {
+			t.Errorf("%s needs one data volume per pod, got %+v", name, claims)
+		}
+	}
+}
+
+// Services select pods by label: the SFU's must never match a store pod.
+func TestLivekitStorePodsAreNotSFUPods(t *testing.T) {
+	objects := renderLivekitObjects(t, livekitStoreOn...)
+	for _, service := range []string{"tenant-a", "tenant-a-rtc", "tenant-a-turn", "tenant-a-turn-udp"} {
+		selector := livekitObject[corev1.Service](t, objects, "Service/"+service).Spec.Selector
+		for _, set := range []string{"tenant-a-store", "tenant-a-store-sentinel"} {
+			labels := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+set).Spec.Template.Labels
+			if policySelects(selector, labels) {
+				t.Errorf("Service %s sends SFU traffic to %s", service, set)
+			}
+		}
+	}
+}
+
+// Nothing is connected to the store yet (#1535). Turning it on must not touch
+// the SFU: a new SFU pod ends every call.
+func TestLivekitStoreLeavesTheSFUAlone(t *testing.T) {
+	off, on := renderLivekitObjects(t), renderLivekitObjects(t, livekitStoreOn...)
+	for key := range off {
+		if strings.Contains(key, "store") {
+			t.Errorf("%s is rendered with the store off", key)
+		}
+		if !reflect.DeepEqual(off[key], on[key]) {
+			t.Errorf("turning the store on changes %s", key)
+		}
+	}
+	var added []string
+	for key := range on {
+		if _, ok := off[key]; !ok {
+			added = append(added, key)
+		}
+	}
+	slices.Sort(added)
+	want := []string{
+		"CiliumNetworkPolicy/tenant-a-store-policy",
+		"ConfigMap/tenant-a-store", "ConfigMap/tenant-a-store-connection",
+		"Service/tenant-a-store", "Service/tenant-a-store-sentinel",
+		"StatefulSet/tenant-a-store", "StatefulSet/tenant-a-store-sentinel",
+	}
+	if !slices.Equal(added, want) {
+		t.Errorf("the store adds %v, want %v", added, want)
+	}
+}
+
+func TestLivekitStoreResourcesMatchTheirSchemas(t *testing.T) {
+	validate := livekitSchemaValidator(t)
+	for key, object := range renderLivekitObjects(t, livekitStoreOn...) {
+		if err := validate(object); err != nil {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}
+
+func livekitStorePods(t *testing.T, overrides ...string) map[string]corev1.PodSpec {
+	t.Helper()
+	objects := renderLivekitObjects(t, append(slices.Clone(livekitStoreOn), overrides...)...)
+	pods := map[string]corev1.PodSpec{}
+	for _, name := range []string{"tenant-a-store", "tenant-a-store-sentinel"} {
+		pods[name] = livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+name).Spec.Template.Spec
+	}
+	return pods
+}
+
+func TestLivekitStorePodsAreHardened(t *testing.T) {
+	for name, pod := range livekitStorePods(t) {
+		container := pod.Containers[0]
+		if !livekitImageDigestRE.MatchString(container.Image) || !strings.HasPrefix(container.Image, "valkey/valkey:") {
+			t.Errorf("%s image %q is not Valkey pinned by digest", name, container.Image)
+		}
+		if s := container.SecurityContext; s == nil || !*s.RunAsNonRoot || !*s.ReadOnlyRootFilesystem || *s.AllowPrivilegeEscalation ||
+			!slices.Equal(s.Capabilities.Drop, []corev1.Capability{"ALL"}) || len(s.Capabilities.Add) != 0 {
+			t.Errorf("%s container security context is too wide: %+v", name, s)
+		}
+		if pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault || *pod.AutomountServiceAccountToken {
+			t.Errorf("%s needs the default seccomp profile and no API token", name)
+		}
+		for _, list := range []corev1.ResourceList{container.Resources.Requests, container.Resources.Limits} {
+			if list.Cpu().IsZero() || list.Memory().IsZero() {
+				t.Errorf("%s needs CPU and memory requests and limits, got %+v", name, container.Resources)
+			}
+		}
+	}
+}
+
+func TestLivekitStoreProbesAreDistinctAndAskTheStore(t *testing.T) {
+	for name, pod := range livekitStorePods(t) {
+		container := pod.Containers[0]
+		probes := map[string]*corev1.Probe{"startup": container.StartupProbe, "readiness": container.ReadinessProbe, "liveness": container.LivenessProbe}
+		for kind, probe := range probes {
+			if probe == nil || probe.Exec == nil || !slices.Contains(probe.Exec.Command, "probe") {
+				t.Fatalf("%s %s probe must ask the store itself, not only find an open port: %+v", name, kind, probe)
+			}
+			if probe.TimeoutSeconds <= 0 || probe.TimeoutSeconds >= probe.PeriodSeconds || probe.FailureThreshold <= 0 {
+				t.Errorf("%s %s probe needs explicit timings with the timeout below the period, got %+v", name, kind, probe)
+			}
+		}
+		if reflect.DeepEqual(probes["readiness"].Exec, probes["liveness"].Exec) || reflect.DeepEqual(probes["startup"], probes["liveness"]) {
+			t.Errorf("%s probes must be distinct", name)
+		}
+		// Loading a full 128 MB, after up to 70 s of asking for the primary.
+		if budget := probes["startup"].PeriodSeconds * (probes["startup"].FailureThreshold - 1); budget < 120 {
+			t.Errorf("%s has only %ds to start", name, budget)
+		}
+		// The SFU cannot leave a frozen primary until this probe ends it, and
+		// new joins fail until then.
+		if silent := probes["liveness"].PeriodSeconds*probes["liveness"].FailureThreshold + probes["liveness"].TimeoutSeconds; silent > 40 {
+			t.Errorf("%s can stay frozen for %ds", name, silent)
+		}
+	}
+}
+
+// The passwords reach the pods from the named Secret and appear nowhere else.
+func TestLivekitStorePasswordsComeFromTheSecret(t *testing.T) {
+	for name, pod := range livekitStorePods(t, "store.auth.passwordKey=data-key", "store.auth.sentinelPasswordKey=sentinel-key") {
+		got := map[string]string{}
+		for _, env := range pod.Containers[0].Env {
+			if env.ValueFrom != nil && env.ValueFrom.SecretKeyRef != nil {
+				got[env.Name] = env.ValueFrom.SecretKeyRef.Name + "/" + env.ValueFrom.SecretKeyRef.Key
+			}
+		}
+		want := map[string]string{"STORE_PASSWORD": "tenant-a-store-auth/data-key", "STORE_SENTINEL_PASSWORD": "tenant-a-store-auth/sentinel-key"}
+		if !maps.Equal(got, want) {
+			t.Errorf("%s reads %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A chart bump that does not change the store must not restart it.
+func TestLivekitStorePodsDoNotFollowTheChartVersion(t *testing.T) {
+	chart := readYAML[struct {
+		Version string `yaml:"version"`
+	}](t, livekitChartPath+"/Chart.yaml")
+	objects := renderLivekitObjects(t, livekitStoreOn...)
+	for _, name := range []string{"tenant-a-store", "tenant-a-store-sentinel"} {
+		set := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+name)
+		for key, value := range set.Spec.Template.Labels {
+			if strings.Contains(value, chart.Version) {
+				t.Errorf("%s pod label %s carries the chart version", name, key)
+			}
+		}
+		for key, value := range set.Spec.Template.Annotations {
+			if strings.Contains(value, chart.Version) {
+				t.Errorf("%s pod annotation %s carries the chart version", name, key)
+			}
+		}
+	}
+}
+
+func TestLivekitStoreConnectionDetails(t *testing.T) {
+	data := livekitObject[corev1.ConfigMap](t, renderLivekitObjects(t, livekitStoreOn...), "ConfigMap/tenant-a-store-connection").Data
+	want := map[string]string{
+		"redis.yaml": `sentinel_master_name: "tenant-a"
+sentinel_addresses:
+  - "tenant-a-store-sentinel-0.tenant-a-store-sentinel.livekit-test.svc:26379"
+  - "tenant-a-store-sentinel-1.tenant-a-store-sentinel.livekit-test.svc:26379"
+  - "tenant-a-store-sentinel-2.tenant-a-store-sentinel.livekit-test.svc:26379"
+`,
+		"secretName":          "tenant-a-store-auth",
+		"passwordKey":         "password",
+		"sentinelPasswordKey": "sentinel-password",
+	}
+	if !maps.Equal(data, want) {
+		t.Errorf("connection details\n%v\nwant\n%v", data, want)
+	}
+}
+
+// Who may open which port of the store. The recorder's labels are those that
+// the chart's component rules give it (#1564).
+func TestLivekitStorePolicyAdmitsOnlyThisRelease(t *testing.T) {
+	objects := renderLivekitObjects(t, livekitStoreOn...)
+	policy := livekitObject[livekitStorePolicy](t, objects, "CiliumNetworkPolicy/tenant-a-store-policy").Spec
+	pod := func(name, instance, component string) map[string]string {
+		labels := map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/instance": instance}
+		if component != "" {
+			labels["app.kubernetes.io/component"] = component
+		}
+		return labels
+	}
+	for _, component := range []string{"store", "store-sentinel"} {
+		if !policy.EndpointSelector.matches(pod("livekit-sfu-store", "tenant-a", component)) {
+			t.Errorf("the policy does not cover %s", component)
+		}
+	}
+	for name, test := range map[string]struct {
+		labels map[string]string
+		admit  bool
+	}{
+		"the SFU":                    {livekitObject[appsv1.Deployment](t, objects, "Deployment/tenant-a").Spec.Template.Labels, true},
+		"the recorder":               {pod("livekit-sfu-recorder", "tenant-a", "recorder"), true},
+		"a data pod":                 {pod("livekit-sfu-store", "tenant-a", "store"), true},
+		"a sentinel":                 {pod("livekit-sfu-store", "tenant-a", "store-sentinel"), true},
+		"another release's SFU":      {pod("livekit-sfu", "tenant-b", ""), false},
+		"another release's recorder": {pod("livekit-sfu-recorder", "tenant-b", "recorder"), false},
+		"another release's store":    {pod("livekit-sfu-store", "tenant-b", "store"), false},
+		"this release's coturn":      {pod("livekit-sfu-coturn", "tenant-a", "coturn"), false},
+		"an unrelated pod":           {map[string]string{"app": "web"}, false},
+	} {
+		admitted := []string{}
+		for _, rule := range policy.Ingress {
+			for _, from := range rule.FromEndpoints {
+				if from.matches(test.labels) {
+					for _, port := range rule.ToPorts[0].Ports {
+						admitted = append(admitted, port.Port+"/"+port.Protocol)
+					}
+				}
+			}
+		}
+		want := []string{}
+		if test.admit {
+			want = []string{"26379/TCP", "6379/TCP"}
+		}
+		slices.Sort(admitted)
+		if got := slices.Compact(admitted); !slices.Equal(got, want) {
+			t.Errorf("%s may open %v, want %v", name, got, want)
+		}
+	}
+	// The store's pods reach each other and DNS, and nothing else.
+	var egress []string
+	for _, rule := range policy.Egress {
+		for _, to := range rule.ToEndpoints {
+			target := "other"
+			if to.matches(pod("livekit-sfu-store", "tenant-a", "store")) && to.matches(pod("livekit-sfu-store", "tenant-a", "store-sentinel")) &&
+				!to.matches(pod("livekit-sfu-store", "tenant-b", "store")) {
+				target = "store"
+			} else if to.MatchLabels["k8s:k8s-app"] == "kube-dns" {
+				target = "dns"
+			}
+			for _, port := range rule.ToPorts[0].Ports {
+				egress = append(egress, target+":"+port.Port)
+			}
+		}
+	}
+	slices.Sort(egress)
+	if want := []string{"dns:53", "store:26379", "store:6379"}; !slices.Equal(egress, want) {
+		t.Errorf("the store may reach %v, want %v", egress, want)
+	}
+}
+
+// livekitStorePolicy is the part of a CiliumNetworkPolicy the store uses.
+// Any other field fails the strict decoding: a rule this test does not know
+// could admit more than it sees.
+type livekitStorePolicy struct {
+	APIVersion string         `json:"apiVersion"`
+	Kind       string         `json:"kind"`
+	Metadata   map[string]any `json:"metadata"`
+	Spec       struct {
+		EndpointSelector livekitStoreSelector `json:"endpointSelector"`
+		Ingress          []struct {
+			FromEndpoints []livekitStoreSelector `json:"fromEndpoints"`
+			ToPorts       []livekitStorePorts    `json:"toPorts"`
+		} `json:"ingress"`
+		Egress []struct {
+			ToEndpoints []livekitStoreSelector `json:"toEndpoints"`
+			ToPorts     []livekitStorePorts    `json:"toPorts"`
+		} `json:"egress"`
+	} `json:"spec"`
+}
+
+type livekitStorePorts struct {
+	Ports []struct {
+		Port     string `json:"port"`
+		Protocol string `json:"protocol"`
+	} `json:"ports"`
+}
+
+type livekitStoreSelector struct {
+	MatchLabels map[string]string `json:"matchLabels"`
+}
+
+// An endpoint selector without a namespace means the policy's own.
+func (s livekitStoreSelector) matches(labels map[string]string) bool {
+	if len(s.MatchLabels) == 0 {
+		return true
+	}
+	for key, value := range s.MatchLabels {
+		if actual, ok := labels[strings.TrimPrefix(key, "k8s:")]; !ok || actual != value {
+			return false
+		}
+	}
+	return true
+}
+
+func TestLivekitStoreRejectsUnusableValues(t *testing.T) {
+	for _, test := range []struct{ override, want string }{
+		{"store.auth.existingSecret=", "store.auth.existingSecret is required"},
+		{"store.auth.passwordKey=", "store.auth.passwordKey"},
+		{"store.auth.sentinelPasswordKey=", "store.auth.sentinelPasswordKey"},
+		{"store.image.tag=9.2.2", "store.image.tag must be a version tag pinned by digest"},
+		{"store.image.tag=latest@sha256:" + strings.Repeat("a", 64), "store.image.tag must be a version tag pinned by digest"},
+		{"store.probes.readiness.terminationGracePeriodSeconds=5", "store.probes.readiness.terminationGracePeriodSeconds"},
+		{"store.probes.liveness=null", "store.probes.liveness"},
+		{"store.probes.startup.tcpSocket.port=6379", "store.probes.startup.tcpSocket"},
+	} {
+		t.Run(test.override, func(t *testing.T) {
+			args := []string{"-f", "testdata/livekit-sfu/tenant-a.yaml"}
+			for _, override := range append(slices.Clone(livekitStoreOn), test.override) {
+				args = append(args, "--set", override)
+			}
+			out, err := renderLivekitRelease(t, "tenant-a", args...)
+			if err == nil || !strings.Contains(out, test.want) {
+				t.Fatalf("expected a failure naming %q, got %v:\n%s", test.want, err, out)
+			}
+		})
+	}
+}
+
+// A StatefulSet names its pods and revisions after itself, in labels of at
+// most 63 characters: "<release>-store-sentinel-<10-character hash>".
+func TestLivekitStoreLimitsTheReleaseName(t *testing.T) {
+	args := []string{"-f", "testdata/livekit-sfu/tenant-a.yaml", "--set", livekitStoreOn[0], "--set", livekitStoreOn[1]}
+	if out, err := renderLivekitRelease(t, strings.Repeat("a", 37), args...); err != nil {
+		t.Fatalf("37 characters must fit: %v\n%s", err, out)
+	}
+	if out, err := renderLivekitRelease(t, strings.Repeat("a", 38), args...); err == nil || !strings.Contains(out, "37 characters") {
+		t.Fatalf("expected a release name of 38 characters to fail, got %v:\n%s", err, out)
+	}
+}
+
+// Two releases in one namespace: no shared name, and neither store admits or
+// selects anything of the other.
+func TestLivekitStoresOfTwoReleasesDoNotClash(t *testing.T) {
+	a := renderLivekitFixture(t, "tenant-a", "tenant-a", "store.enabled=true", "store.auth.existingSecret=tenant-a-store-auth")
+	b := renderLivekitFixture(t, "tenant-b", "tenant-b", "store.enabled=true", "store.auth.existingSecret=tenant-b-store-auth")
+	if len(a.storePods) != 2 || len(a.storeAdmits) == 0 || a.storePrimary != "tenant-a" {
+		t.Fatalf("incomplete store inventory: %+v", a)
+	}
+	if err := checkLivekitReleaseClashes(a, b); err != nil {
+		t.Fatal(err)
+	}
+	shared := renderLivekitFixture(t, "tenant-b", "tenant-b", "store.enabled=true", "store.auth.existingSecret=tenant-a-store-auth")
+	if err := checkLivekitReleaseClashes(a, shared); err == nil || !strings.Contains(err.Error(), "store Secret clash: tenant-a-store-auth") {
+		t.Fatalf("wanted a store Secret clash, got %v", err)
+	}
+}
+
+func TestLivekitChartListsTheStoreVersion(t *testing.T) {
+	chart := readYAML[struct {
+		Annotations map[string]string `yaml:"annotations"`
+	}](t, livekitChartPath+"/Chart.yaml")
+	values := readYAML[struct {
+		Store struct {
+			Image struct {
+				Tag string `yaml:"tag"`
+			} `yaml:"image"`
+		} `yaml:"store"`
+	}](t, livekitChartPath+"/values.yaml")
+	version, _, _ := strings.Cut(values.Store.Image.Tag, "@")
+	if listed := chart.Annotations["waddle.social/component-versions"]; !strings.Contains(listed, "store: "+version+"\n") {
+		t.Errorf("the chart carries store %s but lists:\n%s", version, listed)
+	}
+}
