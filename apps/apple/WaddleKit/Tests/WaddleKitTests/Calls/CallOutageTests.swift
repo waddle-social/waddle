@@ -354,6 +354,7 @@ import Testing
         port.callSends = []
 
         await loseTheStreamWithTheNextOneOpening()
+        await theStreamBeingOpenedTakes(.terminate(callPeer, sid, .gone))
         await loseTheStream()
 
         await expectOnTheNextStream([.terminate(callPeer, sid, .gone), .finish(callPeer, sid, nil)])
@@ -366,7 +367,7 @@ import Testing
         port.openStream()
 
         let hangingUp = Task { await coordinator.calls.hangUp() }
-        await eventually { coordinator.calls.state == .idle }
+        await theStreamBeingOpenedTakes(.terminate(callPeer, "c1", .success))
         await loseTheStream()
         await hangingUp.value
 
@@ -381,7 +382,7 @@ import Testing
         port.openStream()
 
         let hangingUp = Task { await coordinator.calls.hangUp() }
-        await eventually { coordinator.calls.state == .idle }
+        await theStreamBeingOpenedTakes(.groupTerminate(groupRoom, sid))
         await loseTheStream()
         await hangingUp.value
 
@@ -551,6 +552,11 @@ import Testing
         port.openStream()
         await eventually { if case .offline = coordinator.connection { true } else { false } }
         for _ in 0..<20 { await Task.yield() }
+    }
+
+    private func theStreamBeingOpenedTakes(_ send: CallSend) async {
+        await eventually { port.openingCallSends?.contains { $0.send == send } == true }
+        #expect(port.openingCallSends?.contains { $0.send == send } == true)
     }
 
     private func loseTheStream() async {
