@@ -392,16 +392,10 @@ class CallStore internal constructor(
         }
         val declined = target ?: return false
         if (!claimed) return false
-        val answered = if (declined.accepting) {
-            connection.finishWithReason(declined.from, declined.sid, WaddleJingleReason.CANCEL)
-        } else {
-            connection.reject(declined.from, declined.sid)
-        }
-        if (!answered) {
-            reportError(if (declined.accepting) "call finish failed" else "call reject failed")
-            return false
-        }
-        return true
+        return teardown.sendDecline(
+            declined,
+            CallTeardownRequest(declined, connection, ownFullJid(), WaddleJingleReason.CANCEL),
+        )
     }
 
     /** Best-effort teardown for the live slot (web `tearDownActiveCall`). */

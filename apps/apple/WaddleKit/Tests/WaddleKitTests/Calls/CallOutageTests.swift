@@ -293,19 +293,136 @@ import Testing
         await coordinator.stop()
     }
 
-    @Test func aCallBeingPlacedWhenTheStreamDiedIsTakenBackOnTheNextOne() async {
+    /// The core takes a stanza for a stream that is still being opened, and
+    /// loses it with that attempt.
+    @Test func aDeclineOutlivesAnAttemptToReconnectThatFails() async {
+        await bobRings()
+        await loseTheStream()
+        port.callSends = []
+        port.openStream()
+
+        _ = await coordinator.calls.declineIncoming()
+        #expect(coordinator.calls.state == .idle)
+        await loseTheStream()
+        #expect(port.callSends.isEmpty)
+
+        await expectOnTheNextStream([.reject(callPeer, "c1", false)])
+        await coordinator.stop()
+    }
+
+    @Test func aDeclineIsSaidOnceWhenTheStreamBeingOpenedComesUp() async {
+        await bobRings()
+        await loseTheStream()
+        port.callSends = []
+        port.openStream()
+
+        _ = await coordinator.calls.declineIncoming()
+
+        await expectOnTheNextStream([.reject(callPeer, "c1", false)])
+        await coordinator.stop()
+    }
+
+    @Test func aCallTakenBackOutlivesAnAttemptToReconnectThatFails() async {
         #expect(await coordinator.calls.startCall(to: callPeer.bare, media: callAudio))
         let sid = coordinator.calls.state.sid ?? ""
-        port.callResults["retract"] = false
-        await loseTheStream()
-        await eventually { port.callSends.last == .retract(callPeer.bare, sid) }
         port.callSends = []
-        port.callResults["retract"] = true
 
+        await loseTheStreamWithTheNextOneOpening()
+        await loseTheStream()
+
+        await expectOnTheNextStream([.retract(callPeer.bare, sid)])
+        await coordinator.stop()
+    }
+
+    @Test func anAnsweredCallGivenUpOutlivesAnAttemptToReconnectThatFails() async {
+        await bobRings()
+        #expect(await coordinator.calls.acceptIncoming())
+        port.callSends = []
+
+        await loseTheStreamWithTheNextOneOpening()
+        await loseTheStream()
+
+        await expectOnTheNextStream([.finish(callPeer, "c1", .cancel)])
+        await coordinator.stop()
+    }
+
+    @Test func aCallBobAnsweredGivenUpOutlivesAnAttemptToReconnectThatFails() async {
+        #expect(await coordinator.calls.startCall(to: callPeer.bare, media: callAudio))
+        let sid = coordinator.calls.state.sid ?? ""
+        port.emit(.call(CallEvent(from: callPeer, sid: sid, kind: .proceed)))
+        await eventually { port.callSends.last == .initiate(callPeer, callOwn, sid, callAudio) }
+        port.callSends = []
+
+        await loseTheStreamWithTheNextOneOpening()
+        await loseTheStream()
+
+        await expectOnTheNextStream([.terminate(callPeer, sid, .gone), .finish(callPeer, sid, nil)])
+        await coordinator.stop()
+    }
+
+    @Test func aHangUpOutlivesAnAttemptToReconnectThatFails() async {
+        await talkToBob()
+        await loseTheStream()
+        port.openStream()
+
+        let hangingUp = Task { await coordinator.calls.hangUp() }
+        await eventually { coordinator.calls.state == .idle }
+        await loseTheStream()
+        await hangingUp.value
+
+        await expectOnTheNextStream([.terminate(callPeer, "c1", .success), .finish(callPeer, "c1", nil)])
+        await coordinator.stop()
+    }
+
+    @Test func leavingARoomsCallOutlivesAnAttemptToReconnectThatFails() async throws {
+        let sid = try await joinTheRoomsCall()
+        await loseTheStream()
+        port.callSends = []
+        port.openStream()
+
+        let hangingUp = Task { await coordinator.calls.hangUp() }
+        await eventually { coordinator.calls.state == .idle }
+        await loseTheStream()
+        await hangingUp.value
+
+        await expectOnTheNextStream([.groupTerminate(groupRoom, sid)])
+        await coordinator.stop()
+    }
+
+    /// The session is over on the server; only the finish is missing.
+    @Test func aFinishLostWithTheStreamIsSentOnTheNextOne() async {
+        await talkToBob()
+        port.heldCallVerbs = ["terminate"]
+        let hangingUp = Task { await coordinator.calls.hangUp() }
+        await eventually { !port.heldCallSends.isEmpty }
+        #expect(port.callSends == [.terminate(callPeer, "c1", .success)])
+        port.heldCallVerbs = []
+        port.callSends = []
+
+        await loseTheStreamWithTheNextOneOpening()
+        port.releaseCallSends()
+        await hangingUp.value
+        await loseTheStream()
+
+        await expectOnTheNextStream([.finish(callPeer, "c1", nil)])
+        await coordinator.stop()
+    }
+
+    @Test func aFinishThatFailsWhenTheHangUpIsSentAgainIsStillOwed() async {
+        await talkToBob()
+        await loseTheStream()
+        port.callResults["terminate"] = false
+        await coordinator.calls.hangUp()
+        port.callSends = []
+        port.callResults = ["finish": false]
         await bringTheStreamBack()
-        await eventually { !port.callSends.isEmpty }
+        await eventually { port.callSends.count == 2 }
+        #expect(port.callSends == [.terminate(callPeer, "c1", .success), .finish(callPeer, "c1", nil)])
+        await loseTheStream()
+        port.callSends = []
+        port.callResults = [:]
 
-        #expect(port.callSends == [.retract(callPeer.bare, sid)])
+        await expectOnTheNextStream([.finish(callPeer, "c1", nil)])
         await coordinator.stop()
     }
 
@@ -412,6 +529,28 @@ import Testing
     private func bringTheStreamBack() async {
         port.emit(.connected)
         await eventually { coordinator.connection == .online }
+    }
+
+    /// The next stream says `endings`, and the one after it nothing more.
+    private func expectOnTheNextStream(_ endings: [CallSend]) async {
+        await bringTheStreamBack()
+        await eventually { port.callSends.count >= endings.count }
+        for _ in 0..<20 { await Task.yield() }
+        #expect(port.callSends == endings)
+
+        port.callSends = []
+        await loseTheStream()
+        await bringTheStreamBack()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(port.callSends.isEmpty)
+    }
+
+    /// The app hears of the loss only once the core takes stanzas again.
+    private func loseTheStreamWithTheNextOneOpening() async {
+        port.emit(.disconnected)
+        port.openStream()
+        await eventually { if case .offline = coordinator.connection { true } else { false } }
+        for _ in 0..<20 { await Task.yield() }
     }
 
     private func loseTheStream() async {

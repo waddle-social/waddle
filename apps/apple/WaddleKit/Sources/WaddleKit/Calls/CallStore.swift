@@ -189,17 +189,15 @@ import Observation
     /// Reduce arrivals synchronously; only remote-originated effects enter the serial queue.
     public func handle(_ event: CallEvent) {
         elsewhere.apply(event, own: ownBareJID, device: ownJID(), at: Date())
-        if case .propose = event.kind, isFinished(sid: event.sid) {
+        if case .propose(let media) = event.kind, isFinished(sid: event.sid) {
             if let index = declinedBeforeProposalSids.firstIndex(of: event.sid) {
                 declinedBeforeProposalSids.remove(at: index)
                 // Only the stream proposal can supply the reject's destination.
                 if event.from.bare != ownBareJID, event.from.resource != nil {
                     let epoch = generation
                     enqueue { [weak self] in
-                        guard let self else { return }
-                        _ = await self.send(epoch: epoch, error: "call reject failed") {
-                            await self.port.sendCallReject(to: event.from, sid: event.sid, tieBreak: false)
-                        }
+                        guard let self, self.generation == epoch else { return }
+                        await self.answerDeclined(IncomingCall(from: event.from, sid: event.sid, media: media))
                     }
                 }
             }

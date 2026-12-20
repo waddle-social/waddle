@@ -38,11 +38,12 @@ extension CallStore {
             await teardownGroup(claimed, identity: ownJID(), epoch: epoch)
             return
         }
-        if case .incoming(let call) = claimed { _ = await answerDeclined(call) }
+        if case .incoming(let call) = claimed { await answerDeclined(call) }
         if case .outgoing(let call) = claimed {
             guard let responder = call.responder else {
-                let sent = await port.sendCallRetract(to: call.to, sid: call.sid)
-                if !sent { owe(.direct(claimed, reason), error: "call retract failed", epoch: epoch) }
+                await send(orOwe: .direct(claimed, reason), error: "call retract failed", epoch: epoch) {
+                    await port.sendCallRetract(to: call.to, sid: call.sid)
+                }
                 return
             }
             // A device has answered and may already be in the session, where
@@ -52,13 +53,15 @@ extension CallStore {
             let outcome = await port.sendCallSessionTerminate(to: responder, sid: call.sid, reason: reason)
             guard generation == epoch else { return }
             if outcome == .error { reportError("call session terminate failed", epoch: epoch) }
-            let sent = await port.sendCallFinish(to: responder, sid: call.sid, reason: nil)
-            if !sent { owe(.direct(claimed, reason), error: "call finish failed", epoch: epoch) }
+            await sendFinish(
+                to: responder, sid: call.sid, orOwe: outcome == .error ? .direct(claimed, reason) : nil, epoch: epoch)
         }
         if case .active(let call) = claimed { await terminate(call, reason: reason, epoch: epoch) }
     }
 
-    /// Ends the Jingle session, then sends the XEP-0353 finish.
+    /// Ends the Jingle session, then sends the XEP-0353 finish. The terminate
+    /// is an IQ, so its outcome is the server's word even on a stream that is
+    /// still being opened.
     private func terminate(_ call: ActiveCall, reason: JingleReason, epoch: Int) async {
         let outcome = await port.sendCallSessionTerminate(to: call.peer, sid: call.sid, reason: reason)
         guard generation == epoch else { return }
@@ -66,26 +69,43 @@ extension CallStore {
             owe(.direct(.active(call), reason), error: "call session terminate failed", epoch: epoch)
             return
         }
-        let sent = await port.sendCallFinish(to: call.peer, sid: call.sid, reason: nil)
-        if !sent { reportError("call finish failed", epoch: epoch) }
+        await sendFinish(to: call.peer, sid: call.sid, epoch: epoch)
+    }
+
+    /// The last word of a call whose session is over: all that is owed when
+    /// it fails, unless `ending` is owed as a whole.
+    func sendFinish(to peer: JID, sid: String, orOwe ending: OwedCallEnding? = nil, epoch: Int) async {
+        await send(orOwe: ending ?? .finish(peer, sid: sid), error: "call finish failed", epoch: epoch) {
+            await port.sendCallFinish(to: peer, sid: sid, reason: nil)
+        }
     }
 
     /// Once our `<proceed/>` is out, the abandon verb is `<finish/>` with
     /// `<cancel/>`; a reject would contradict the proceed.
+    @discardableResult
     func answerDeclined(_ call: IncomingCall) async -> Bool {
-        let epoch = generation
-        let sent: Bool
+        let ending = OwedCallEnding.direct(.incoming(call), .cancel)
         if call.isAccepting {
-            sent = await port.sendCallFinish(to: call.from, sid: call.sid, reason: .cancel)
-        } else {
-            sent = await port.sendCallReject(to: call.from, sid: call.sid, tieBreak: false)
+            return await send(orOwe: ending, error: "call finish failed", epoch: generation) {
+                await port.sendCallFinish(to: call.from, sid: call.sid, reason: .cancel)
+            }
         }
+        return await send(orOwe: ending, error: "call reject failed", epoch: generation) {
+            await port.sendCallReject(to: call.from, sid: call.sid, tieBreak: false)
+        }
+    }
+
+    /// For a stanza nobody answers. The core takes it for a stream that is
+    /// still being opened, and loses it if that attempt fails: without a
+    /// stream it is owed and not sent.
+    @discardableResult
+    private func send(
+        orOwe ending: OwedCallEnding, error: String, epoch: Int, _ stanza: () async -> Bool
+    ) async -> Bool {
         guard generation == epoch else { return false }
-        if !sent {
-            owe(
-                .direct(.incoming(call), .cancel), error: call.isAccepting ? "call finish failed" : "call reject failed",
-                epoch: epoch)
-        }
+        let sent = isStreamLost ? false : await stanza()
+        guard generation == epoch else { return false }
+        if !sent { owe(ending, error: error, epoch: epoch) }
         return sent
     }
 

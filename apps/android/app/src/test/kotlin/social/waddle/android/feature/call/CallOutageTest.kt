@@ -425,6 +425,117 @@ class CallOutageTest {
     }
 
     @Test
+    fun `a ring declined during the outage is rejected once the stream is back`() = runTest {
+        val harness = signedIn()
+        bobRings(harness)
+
+        goOffline(harness)
+        harness.manager.callStore.declineIncoming()
+        runCurrent()
+        assertEquals(CallState.Idle, harness.state)
+
+        backOnline(harness)
+        assertSaidOnce(harness, listOf(RecordedCallVerb.Reject(PEER, RING)))
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a ring declined while a stream is being opened outlives that attempt`() = runTest {
+        val harness = signedIn()
+        bobRings(harness)
+        openAStream(harness)
+
+        harness.manager.callStore.declineIncoming()
+        runCurrent()
+        nextAttempt(harness)
+
+        streamReady(harness)
+        assertSaidOnce(harness, listOf(RecordedCallVerb.Reject(PEER, RING)))
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a hang-up while a stream is being opened outlives that attempt`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+        openAStream(harness)
+
+        harness.manager.callStore.hangUp()
+        runCurrent()
+        nextAttempt(harness)
+
+        streamReady(harness)
+        assertSaidOnce(
+            harness,
+            listOf(
+                RecordedCallVerb.SessionTerminateWithOutcome(PEER, call.sid, WaddleJingleReason.SUCCESS),
+                RecordedCallVerb.Finish(PEER, call.sid),
+            ),
+        )
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a finish that fails after the session has ended is sent on the next stream`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+        harness.client.callVerbResult = false
+        harness.manager.callStore.hangUp()
+        runCurrent()
+
+        goOffline(harness)
+        backOnline(harness)
+        assertSaidOnce(harness, listOf(RecordedCallVerb.Finish(PEER, call.sid)))
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `a finish that fails when the hang-up is sent again is still owed`() = runTest {
+        val harness = signedIn()
+        val call = answeredCall(harness)
+        goOffline(harness)
+        harness.manager.callStore.hangUp()
+        runCurrent()
+
+        harness.factory.onCreate = { it.callVerbResult = false }
+        backOnline(harness)
+        val told = listOf(
+            RecordedCallVerb.SessionTerminateWithOutcome(PEER, call.sid, WaddleJingleReason.SUCCESS),
+            RecordedCallVerb.Finish(PEER, call.sid),
+        )
+        assertEquals(told, harness.client.callVerbs)
+
+        harness.factory.onCreate = {}
+        goOffline(harness)
+        backOnline(harness)
+        assertSaidOnce(harness, listOf(RecordedCallVerb.Finish(PEER, call.sid)))
+        harness.manager.logout()
+    }
+
+    /** This stream said [told], and the next one adds nothing. */
+    private fun TestScope.assertSaidOnce(harness: Harness, told: List<RecordedCallVerb>) {
+        assertEquals(told, harness.client.callVerbs)
+        goOffline(harness)
+        backOnline(harness)
+        assertEquals(emptyList<RecordedCallVerb>(), harness.client.callVerbs)
+    }
+
+    /** The stream is lost and the first attempt at the next one is under way. */
+    private fun TestScope.openAStream(harness: Harness) {
+        serverClosesTheStream(harness)
+        pass(2_000)
+        assertEquals(2, harness.factory.clients.size)
+    }
+
+    /** The attempt [openAStream] began fails, without having been given anything to send, and a new one begins. */
+    private fun TestScope.nextAttempt(harness: Harness) {
+        assertEquals(emptyList<RecordedCallVerb>(), harness.client.callVerbs)
+        harness.factory.emit(WaddleClientEvent.Disconnected)
+        pass(10_000)
+        assertEquals(3, harness.factory.clients.size)
+    }
+
+    @Test
     fun `a room call is advertised again after the room is rejoined, with its raised hand`() = runTest {
         val harness = signedIn()
         val call = roomCall(harness)

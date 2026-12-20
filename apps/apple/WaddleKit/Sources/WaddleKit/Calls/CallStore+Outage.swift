@@ -17,6 +17,8 @@ struct CallOutageTiming {
 /// The end of a call no stream could carry (web `$pendingDmCallTerminate`).
 enum OwedCallEnding {
     case direct(CallState, JingleReason)
+    /// A 1:1 call whose session the server has already ended.
+    case finish(JID, sid: String)
     /// A room's call ends at the mixer; the room itself forgot our place in
     /// the call along with the stream.
     case room(BareJID, sid: String)
@@ -62,6 +64,8 @@ extension CallStore {
         switch ending {
         case .direct(let call, let reason):
             await sendTeardown(of: call, reason: reason, epoch: epoch)
+        case .finish(let peer, let sid):
+            await sendFinish(to: peer, sid: sid, epoch: epoch)
         case .room(let room, let sid):
             // In the presence queue, as any leave: joining that room's call
             // again takes the session over, so nothing is owed for the old one.
