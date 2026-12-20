@@ -5,15 +5,16 @@ import (
 	wc "github.com/waddle-social/waddle/ci/contributors"
 )
 
-// Waddle for Linux (GTK4 + libadwaita). Its own Cargo workspace and its own
-// dev shell (`devShells.<system>.linux`), so GTK never enters the server's
-// builds. See claude/linux-client-plan.md.
+// Waddle for Linux (GPUI + gpui-kit). Its own Cargo workspace and its own
+// dev shell (`devShells.<system>.linux`), so desktop UI libs never enter the
+// server's builds.
 let _rustInputs = [
 	"Cargo.toml",
 	"Cargo.lock",
 	"rust-toolchain.toml",
 	"src/**",
 	"data/**",
+	"vendor/**",
 	schema.#ModuleFiles & {paths: [
 		"flake.nix",
 		"flake.lock",

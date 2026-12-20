@@ -1,1511 +1,1001 @@
-//! Creating, editing, leaving and moderating rooms, and group DMs.
-//!
-//! The rules (what may be offered to whom, addresses, what an edit
-//! changes) are in `rooms.rs`; the protocol calls are in
-//! `session_rooms.rs`. This module is the dialogs and the bookkeeping that
-//! keeps the sidebar in step: the new-room and new-group dialogs, the room
-//! details dialog (settings for owners, people with their moderation
-//! actions, bots, leave and delete) and the group details dialog (rename,
-//! add people, leave).
+//! Room creation (`CreateRoomView`), room settings & membership manager
+//! (`RoomDetailsView`), and remote federation browser (`RemoteServersView`).
 
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
-use adw::prelude::*;
-use adw::subclass::prelude::ObjectSubclassIsExt;
-use gtk::{gio, glib};
+use gpui_kit::{
+    assets::IconName,
+    component::{
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState},
+        label::Label,
+        scroll::ScrollableElement,
+        switch::Switch,
+        Sizable, Size, StyledExt,
+    },
+    div,
+    prelude::{FluentBuilder, ParentElement, Styled},
+    px, AppContext, Context, Entity, InteractiveElement, IntoElement, Role,
+    StatefulInteractiveElement, Subscription, Window,
+};
+use waddle_xmpp_client_ffi::{
+    WaddleMucAffiliation, WaddleRoomConfig, WaddleRoomConfigPatch, WaddleRoomMemberEntry,
+    WaddleRoomMembership, WaddleServerListing, WaddleSpaceAddress,
+};
 
-use super::{avatar, WaddleWindow};
-use crate::composer::Mentionable;
-use crate::rooms::{self, Action, Affiliation, Person, Roster, Settings, Standing};
-use crate::session::{Conversation, Flavor, Kind, Session};
-use crate::session_rooms::{occupant_from, Bot, Members, RoomError};
+use crate::core::runtime;
+use crate::core::session::rooms::{
+    allowed_affiliation_targets, can_kick, diff_room_config, slugify_room_localpart,
+};
+use crate::core::session::{Conversation, ConversationKind, Flavor};
+use crate::theme::{polar_tokens, DISPLAY_FONT_FAMILY};
+use crate::ui::app::{AppModel, OverlayModal};
+use crate::ui::brand::icon;
 
-/// Rooms' rosters and the account's standing in each, from room presence.
-#[derive(Default)]
-pub struct RoomsState {
-    rosters: HashMap<String, Roster>,
-    standing: HashMap<String, Standing>,
+pub struct CreateRoomView {
+    app: Entity<AppModel>,
+    name_input: Entity<InputState>,
+    desc_input: Entity<InputState>,
+    members_only: bool,
+    public_room: bool,
+    forum: bool,
+    busy: bool,
+    error: Option<String>,
 }
 
-/// The sidebar tile: an empty slot for a room (no `#` glyph, per the approved
-/// navigation design), a forum or group icon for the others.
-pub(super) fn room_tile(flavor: Flavor) -> gtk::Widget {
-    let tile: gtk::Widget = match flavor {
-        Flavor::Plain => gtk::Label::builder().label("").build().upcast(),
-        Flavor::Forum => gtk::Image::from_icon_name("chat-bubbles-text-symbolic").upcast(),
-        Flavor::Group => gtk::Image::from_icon_name("system-users-symbolic").upcast(),
-    };
-    tile.set_size_request(28, 28);
-    tile.add_css_class("room-tile");
-    tile
-}
-
-fn error_text(action: &str, error: &RoomError) -> String {
-    rooms::failure_text(action, error.condition.as_deref())
-}
-
-/// A dialog whose content can show toasts.
-pub(super) struct Shell {
-    pub(super) dialog: adw::Dialog,
-    toasts: adw::ToastOverlay,
-}
-
-impl Shell {
-    pub(super) fn new(
-        title: &str,
-        width: i32,
-        content: &impl IsA<gtk::Widget>,
-        end: &[&gtk::Button],
-    ) -> Self {
-        let header = adw::HeaderBar::new();
-        for button in end {
-            header.pack_end(*button);
+impl CreateRoomView {
+    pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            app,
+            name_input: cx
+                .new(|cx| InputState::new(window, cx).placeholder("Room name (e.g. Engineering)")),
+            desc_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Topic / description (optional)")
+            }),
+            members_only: false,
+            public_room: true,
+            forum: false,
+            busy: false,
+            error: None,
         }
-        let toasts = adw::ToastOverlay::new();
-        toasts.set_child(Some(content));
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&header);
-        view.set_content(Some(&toasts));
-        let dialog = adw::Dialog::builder()
-            .title(title)
-            .content_width(width)
-            .content_height(560)
-            .child(&view)
-            .build();
-        Self { dialog, toasts }
     }
 
-    pub(super) fn toast(&self, message: &str) {
-        self.toasts.add_toast(adw::Toast::new(message));
-    }
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let name = self.name_input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.error = Some("Enter a room name.".into());
+            cx.notify();
+            return;
+        }
+        let slug = slugify_room_localpart(&name);
+        let desc = self.desc_input.read(cx).value().trim().to_owned();
+        let (client_opt, nick) = {
+            let m = self.app.read(cx);
+            let acc = m.coordinator.active();
+            (
+                acc.and_then(|a| a.session.as_ref())
+                    .map(|s| Arc::clone(&s.client)),
+                acc.map(|a| a.own_nick()).unwrap_or_else(|| "waddle".into()),
+            )
+        };
+        let Some(client) = client_opt else {
+            self.error = Some("Connect before creating a room.".into());
+            cx.notify();
+            return;
+        };
+        self.busy = true;
+        self.error = None;
+        let patch = WaddleRoomConfigPatch {
+            members_only: Some(self.members_only),
+            public_room: Some(self.public_room),
+            persistent_room: Some(true),
+            name: Some(name.clone()),
+            description: (!desc.is_empty()).then_some(desc),
+            forum: Some(self.forum),
+            pin_permission: None,
+            password: None,
+        };
+        let forum = self.forum;
+        let members_only = self.members_only;
+        cx.notify();
 
-    /// Show the dialog. The handlers hold the shell weakly, so it is kept
-    /// alive until the dialog closes.
-    pub(super) fn present(shell: &Rc<Self>, parent: &impl IsA<gtk::Widget>) {
-        let keep = Rc::new(RefCell::new(Some(Rc::clone(shell))));
-        shell.dialog.connect_closed(move |_| {
-            keep.borrow_mut().take();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client.create_room(slug, nick, patch).await;
+            let _ = tx.send(res).await;
         });
-        shell.dialog.present(Some(parent));
-    }
-}
 
-pub(super) fn form_box() -> gtk::Box {
-    gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(18)
-        .margin_top(12)
-        .margin_bottom(18)
-        .margin_start(18)
-        .margin_end(18)
-        .build()
-}
-
-pub(super) fn boxed_list() -> gtk::ListBox {
-    let list = gtk::ListBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .build();
-    list.add_css_class("boxed-list");
-    list
-}
-
-pub(super) fn scrolled(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
-    gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .vexpand(true)
-        .child(child)
-        .build()
-}
-
-fn heading(text: &str) -> gtk::Label {
-    let label = gtk::Label::builder().label(text).xalign(0.0).build();
-    label.add_css_class("heading");
-    label
-}
-
-pub(super) fn note(text: &str) -> gtk::Label {
-    let label = gtk::Label::builder()
-        .label(text)
-        .wrap(true)
-        .xalign(0.0)
-        .build();
-    label.add_css_class("dim-label");
-    label
-}
-
-fn badge(text: &str) -> gtk::Label {
-    let label = gtk::Label::builder()
-        .label(text)
-        .valign(gtk::Align::Center)
-        .build();
-    label.add_css_class("role-badge");
-    label
-}
-
-pub(super) fn confirm(
-    parent: &impl IsA<gtk::Widget>,
-    title: &str,
-    body: &str,
-    verb: &str,
-    destructive: bool,
-    then: impl Fn() + 'static,
-) {
-    let dialog = adw::AlertDialog::new(Some(title), Some(body));
-    dialog.add_responses(&[("cancel", "Cancel"), ("confirm", verb)]);
-    dialog.set_response_appearance(
-        "confirm",
-        if destructive {
-            adw::ResponseAppearance::Destructive
-        } else {
-            adw::ResponseAppearance::Suggested
-        },
-    );
-    dialog.set_default_response(Some("cancel"));
-    dialog.set_close_response("cancel");
-    dialog.connect_response(Some("confirm"), move |_, _| then());
-    dialog.present(Some(parent));
-}
-
-impl WaddleWindow {
-    pub(super) fn setup_room_tools(&self) {
-        let new_room = gio::ActionEntry::builder("new-room")
-            .activate(|window: &WaddleWindow, _, _| window.show_new_room())
-            .build();
-        let new_group = gio::ActionEntry::builder("new-group-dm")
-            .activate(|window: &WaddleWindow, _, _| window.show_new_group())
-            .build();
-        let details = gio::ActionEntry::builder("room-details")
-            .activate(|window: &WaddleWindow, _, _| window.show_details())
-            .build();
-        self.add_action_entries([new_room, new_group, details]);
-    }
-
-    /// The header's details button belongs to rooms and group DMs.
-    pub(super) fn refresh_room_tools(&self) {
-        let show = self
-            .current_conversation()
-            .is_some_and(|conversation| conversation.kind == Kind::Room);
-        self.imp().details_button.set_visible(show);
-    }
-
-    pub(super) fn clear_rosters(&self) {
-        self.imp().rooms.replace(RoomsState::default());
-    }
-
-    /// Keep the room rosters, the account's standing, and react to a room
-    /// that was deleted.
-    pub(super) fn note_roster(&self, presence: &waddle_xmpp_client_ffi::WaddlePresence) {
-        let Some((room, nick, occupant)) = occupant_from(presence) else {
-            return;
-        };
-        let own = presence.muc_status_codes.contains(&110);
-        {
-            let mut state = self.imp().rooms.borrow_mut();
-            let roster = state.rosters.entry(room.clone()).or_default();
-            match occupant.clone() {
-                Some(occupant) => roster.set(occupant),
-                None => roster.remove(&nick),
-            }
-            if own {
-                match occupant {
-                    Some(occupant) => {
-                        state.standing.insert(
-                            room.clone(),
-                            Standing {
-                                affiliation: occupant.affiliation.unwrap_or(Affiliation::None),
-                                role: occupant.role,
-                            },
-                        );
-                    }
-                    None => {
-                        state.standing.remove(&room);
-                    }
-                }
-            }
-        }
-        if own {
-            self.refresh_composer();
-        }
-        if own && presence.muc_destroyed {
-            let name = self
-                .imp()
-                .conversations
-                .borrow()
-                .iter()
-                .find(|conversation| conversation.jid == room)
-                .map(|conversation| conversation.name.clone());
-            if let Some(name) = name {
-                self.forget_conversation(&room);
-                self.toast(&format!("{name} was deleted."));
-            }
-        }
-    }
-
-    pub(super) fn standing_in(&self, room: &str) -> Standing {
-        self.imp()
-            .rooms
-            .borrow()
-            .standing
-            .get(room)
-            .copied()
-            .unwrap_or(Standing {
-                affiliation: Affiliation::None,
-                role: None,
-            })
-    }
-
-    pub(super) fn ready_session(&self) -> Option<Session> {
-        let imp = self.imp();
-        let session = imp.session.borrow().clone();
-        match session {
-            Some(session) if imp.connected.get() => Some(session),
-            _ => {
-                self.toast("Connect to the server first.");
-                None
-            }
-        }
-    }
-
-    /// Add a conversation to the sidebar in order and open it.
-    fn add_and_open(&self, conversation: Conversation) {
-        let imp = self.imp();
-        let key = conversation.key();
-        {
-            let mut all = imp.conversations.borrow_mut();
-            if all.iter().all(|known| known.key() != key) {
-                let at = rooms::placement(&all, conversation.flavor);
-                all.insert(at, conversation);
-            }
-        }
-        self.render_conversations();
-        self.open_conversation(&key);
-    }
-
-    /// Drop a room the account is no longer in.
-    pub(super) fn forget_conversation(&self, jid: &str) {
-        let imp = self.imp();
-        let prefix = format!("{jid}\n");
-        imp.conversations
-            .borrow_mut()
-            .retain(|conversation| conversation.jid != jid);
-        imp.timelines
-            .borrow_mut()
-            .retain(|key, _| key != jid && !key.starts_with(&prefix));
-        imp.unread
-            .borrow_mut()
-            .retain(|key, _| key != jid && !key.starts_with(&prefix));
-        let viewing = imp
-            .current
-            .borrow()
-            .as_deref()
-            .is_some_and(|current| current == jid || current.starts_with(&prefix));
-        if viewing {
-            imp.current.replace(None);
-            imp.content_stack.set_visible_child_name("empty");
-            imp.split_view.set_show_content(false);
-            imp.room_title.set_title("Waddle");
-            imp.room_page.set_title("Waddle");
-            self.refresh_message_tools();
-            self.refresh_room_tools();
-            self.refresh_composer();
-        }
-        imp.rooms.borrow_mut().rosters.remove(jid);
-        self.render_conversations();
-    }
-
-    pub(super) fn rename_conversation(&self, jid: &str, name: &str, flavor: Option<Flavor>) {
-        let imp = self.imp();
-        for conversation in imp
-            .conversations
-            .borrow_mut()
-            .iter_mut()
-            .filter(|conversation| conversation.jid == jid)
-        {
-            if conversation.thread.is_none() {
-                conversation.name = name.to_string();
-            }
-            if let Some(flavor) = flavor {
-                conversation.flavor = flavor;
-            }
-        }
-        self.render_conversations();
-        if let Some(current) = self.current_conversation() {
-            if current.jid == jid && current.thread.is_none() {
-                let title = match (current.kind, current.flavor) {
-                    (Kind::Room, Flavor::Plain | Flavor::Forum) => format!("# {name}"),
-                    _ => name.to_string(),
-                };
-                imp.room_title.set_title(&title);
-                imp.room_page.set_title(name);
-            }
-        }
-    }
-
-    // ── New room ────────────────────────────────────────────────────────
-
-    fn show_new_room(&self) {
-        let Some(session) = self.ready_session() else {
-            return;
-        };
-        let name = adw::EntryRow::builder().title("Name").build();
-        let description = adw::EntryRow::builder()
-            .title("Description (optional)")
-            .build();
-        let members_only = adw::SwitchRow::builder()
-            .title("Members only")
-            .subtitle("Only people you add can join.")
-            .build();
-        let listed = adw::SwitchRow::builder()
-            .title("List in the room directory")
-            .subtitle("Anyone on the server can find it.")
-            .active(true)
-            .build();
-        let forum = adw::SwitchRow::builder()
-            .title("Forum")
-            .subtitle("Marks the room as a forum, with its own icon.")
-            .build();
-        let list = boxed_list();
-        for row in [
-            name.upcast_ref::<gtk::Widget>(),
-            description.upcast_ref(),
-            members_only.upcast_ref(),
-            listed.upcast_ref(),
-            forum.upcast_ref(),
-        ] {
-            list.append(row);
-        }
-        let problem = gtk::Label::builder()
-            .xalign(0.0)
-            .wrap(true)
-            .visible(false)
-            .build();
-        problem.add_css_class("error");
-        let form = form_box();
-        form.append(&list);
-        form.append(&problem);
-        let create = gtk::Button::with_label("Create");
-        create.add_css_class("suggested-action");
-        let shell = Rc::new(Shell::new("New Room", 440, &scrolled(&form), &[&create]));
-
-        let window = self.downgrade();
-        let weak_shell = Rc::downgrade(&shell);
-        let busy = Rc::new(Cell::new(false));
-        create.connect_clicked(move |button| {
-            let (Some(window), Some(shell)) = (window.upgrade(), weak_shell.upgrade()) else {
-                return;
-            };
-            if busy.get() {
-                return;
-            }
-            let existing: Vec<String> = window
-                .imp()
-                .conversations
-                .borrow()
-                .iter()
-                .map(|conversation| conversation.jid.clone())
-                .collect();
-            let address = match rooms::new_room_address(&name.text(), &existing) {
-                Ok(address) => address,
-                Err(why) => {
-                    problem.set_label(why.message());
-                    problem.set_visible(true);
-                    return;
-                }
-            };
-            problem.set_visible(false);
-            let settings = Settings {
-                name: name.text().trim().to_string(),
-                description: description.text().trim().to_string(),
-                members_only: members_only.is_active(),
-                public: listed.is_active(),
-                forum: forum.is_active(),
-            };
-            busy.set(true);
-            button.set_sensitive(false);
-            let (session, busy, problem, button) = (
-                session.clone(),
-                Rc::clone(&busy),
-                problem.clone(),
-                button.clone(),
-            );
-            let generation = window.imp().generation.get();
-            glib::spawn_future_local(async move {
-                let created = session.create_room(address, settings.clone()).await;
-                busy.set(false);
-                button.set_sensitive(true);
-                if window.imp().generation.get() != generation {
-                    return;
-                }
-                match created {
-                    Ok(jid) => {
-                        let flavor = if settings.forum {
-                            Flavor::Forum
-                        } else {
-                            Flavor::Plain
-                        };
-                        let conversation = Conversation {
-                            jid: jid.clone(),
-                            name: settings.name.clone(),
-                            kind: Kind::Room,
-                            autojoin: true,
-                            flavor,
-                            thread: None,
-                        };
-                        shell.dialog.close();
-                        window.add_and_open(conversation);
-                        // Other devices find the room through its bookmark.
-                        if let Err(error) = session.bookmark_room(&jid, &settings.name).await {
-                            tracing::debug!(?error, "could not bookmark the new room");
-                        }
-                    }
-                    Err(error) => {
-                        problem.set_label(&error_text("The room could not be created", &error));
-                        problem.set_visible(true);
-                    }
-                }
-            });
-        });
-        Shell::present(&shell, self);
-    }
-
-    // ── Details ─────────────────────────────────────────────────────────
-
-    fn show_details(&self) {
-        let Some(conversation) = self.current_conversation() else {
-            return;
-        };
-        if conversation.kind != Kind::Room {
-            return;
-        }
-        let Some(session) = self.ready_session() else {
-            return;
-        };
-        match conversation.flavor {
-            Flavor::Group => self.show_group_details(conversation, session),
-            _ => self.show_room_details(conversation, session),
-        }
-    }
-
-    fn show_room_details(&self, conversation: Conversation, session: Session) {
-        let standing = self.standing_in(&conversation.jid);
-        let page = adw::PreferencesPage::new();
-
-        let about = adw::PreferencesGroup::builder().title("Room").build();
-        let address = adw::ActionRow::builder()
-            .title("Address")
-            .subtitle(&conversation.jid)
-            .subtitle_selectable(true)
-            .use_markup(false)
-            .build();
-        about.add(&address);
-        let name = adw::EntryRow::builder()
-            .title("Name")
-            .sensitive(false)
-            .build();
-        let description = adw::EntryRow::builder()
-            .title("Description")
-            .sensitive(false)
-            .build();
-        let members_only = adw::SwitchRow::builder()
-            .title("Members only")
-            .sensitive(false)
-            .build();
-        let listed = adw::SwitchRow::builder()
-            .title("Listed in the room directory")
-            .sensitive(false)
-            .build();
-        let forum = adw::SwitchRow::builder()
-            .title("Forum")
-            .sensitive(false)
-            .build();
-        let editable = standing.is_owner();
-        if editable {
-            for row in [
-                name.upcast_ref::<gtk::Widget>(),
-                description.upcast_ref(),
-                members_only.upcast_ref(),
-                listed.upcast_ref(),
-                forum.upcast_ref(),
-            ] {
-                about.add(row);
-            }
-        } else {
-            about.set_description(Some("Only the room's owners can change its settings."));
-        }
-        page.add(&about);
-
-        let people_group = adw::PreferencesGroup::builder().title("People").build();
-        let people = boxed_list();
-        people_group.add(&people);
-        page.add(&people_group);
-
-        let bots_group = adw::PreferencesGroup::builder()
-            .title("Bots")
-            .visible(false)
-            .build();
-        let bots = boxed_list();
-        bots_group.add(&bots);
-        page.add(&bots_group);
-
-        let danger = adw::PreferencesGroup::new();
-        let leave = gtk::Button::with_label("Leave Room…");
-        leave.add_css_class("destructive-action");
-        leave.set_halign(gtk::Align::Start);
-        let delete = gtk::Button::with_label("Delete Room…");
-        delete.add_css_class("destructive-action");
-        delete.set_halign(gtk::Align::Start);
-        delete.set_visible(editable);
-        let buttons = gtk::Box::builder().spacing(12).build();
-        buttons.append(&leave);
-        buttons.append(&delete);
-        danger.add(&buttons);
-        page.add(&danger);
-
-        let save = gtk::Button::with_label("Save");
-        save.add_css_class("suggested-action");
-        save.set_visible(editable);
-        save.set_sensitive(false);
-        let shell = Rc::new(Shell::new(&conversation.name, 460, &page, &[&save]));
-
-        let view = Rc::new(PeopleView {
-            window: self.downgrade(),
-            session: session.clone(),
-            room: conversation.jid.clone(),
-            list: people,
-            bots_group,
-            bots,
-            manage: true,
-            shell: Rc::downgrade(&shell),
-            listed: RefCell::default(),
-        });
-        view.reload();
-
-        // Settings, for owners.
-        let before: Rc<RefCell<Option<Settings>>> = Rc::new(RefCell::new(None));
-        if editable {
-            let (window, weak_shell, before) =
-                (self.downgrade(), Rc::downgrade(&shell), Rc::clone(&before));
-            let (session, room) = (session.clone(), conversation.jid.clone());
-            let (name, description, members_only, listed, forum, save) = (
-                name.clone(),
-                description.clone(),
-                members_only.clone(),
-                listed.clone(),
-                forum.clone(),
-                save.clone(),
-            );
-            glib::spawn_future_local(async move {
-                let details = session.room_details(&room).await;
-                let (Some(_window), Some(shell)) = (window.upgrade(), weak_shell.upgrade()) else {
-                    return;
-                };
-                match details {
-                    Ok(details) => {
-                        let settings = details.settings;
-                        name.set_text(&settings.name);
-                        description.set_text(&settings.description);
-                        members_only.set_active(settings.members_only);
-                        listed.set_active(settings.public);
-                        forum.set_active(settings.forum);
-                        for row in [
-                            name.upcast_ref::<gtk::Widget>(),
-                            description.upcast_ref(),
-                            members_only.upcast_ref(),
-                            listed.upcast_ref(),
-                            forum.upcast_ref(),
-                        ] {
-                            row.set_sensitive(true);
-                        }
-                        save.set_sensitive(true);
-                        before.replace(Some(settings));
-                    }
-                    Err(error) => {
-                        shell.toast(&error_text("The settings could not be loaded", &error))
-                    }
-                }
-            });
-        }
-
-        let (window, weak_shell) = (self.downgrade(), Rc::downgrade(&shell));
-        let (save_session, room, original) = (session.clone(), conversation.jid.clone(), before);
-        let fields = (name, description, members_only, listed, forum);
-        save.connect_clicked(move |button| {
-            let (Some(window), Some(shell)) = (window.upgrade(), weak_shell.upgrade()) else {
-                return;
-            };
-            let Some(first) = original.borrow().clone() else {
-                return;
-            };
-            let (name, description, members_only, listed, forum) = &fields;
-            let wanted = Settings {
-                name: name.text().to_string(),
-                description: description.text().to_string(),
-                members_only: members_only.is_active(),
-                public: listed.is_active(),
-                forum: forum.is_active(),
-            };
-            let changes = rooms::changes(&first, &wanted);
-            if changes.is_empty() {
-                shell.dialog.close();
-                return;
-            }
-            button.set_sensitive(false);
-            let (session, room, button) = (save_session.clone(), room.clone(), button.clone());
-            let generation = window.imp().generation.get();
-            glib::spawn_future_local(async move {
-                let result = session.edit_room(&room, &changes).await;
-                button.set_sensitive(true);
-                if window.imp().generation.get() != generation {
-                    return;
-                }
-                match result {
-                    Ok(()) => {
-                        let flavor =
-                            changes.forum.map(
-                                |forum| {
-                                    if forum {
-                                        Flavor::Forum
-                                    } else {
-                                        Flavor::Plain
+        let app_h = self.app.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.busy = false;
+                    match res {
+                        Ok(room_jid) => {
+                            app_h.update(cx, |app, cx| {
+                                if let Some(acc) = app.coordinator.active_mut() {
+                                    if !acc.conversations.iter().any(|c| c.jid == room_jid) {
+                                        acc.conversations.push(Conversation {
+                                            jid: room_jid.clone(),
+                                            name,
+                                            kind: ConversationKind::Room,
+                                            is_group_dm: false,
+                                            autojoin: true,
+                                            flavor: if forum {
+                                                Flavor::Forum
+                                            } else {
+                                                Flavor::Plain
+                                            },
+                                            members_only: Some(members_only),
+                                            thread: None,
+                                            unread: 0,
+                                            mention_unread: 0,
+                                            space_id: None,
+                                            space_name: None,
+                                            server_domain: room_jid
+                                                .split('@')
+                                                .nth(1)
+                                                .map(str::to_owned),
+                                        });
                                     }
-                                },
-                            );
-                        let new_name = changes.name.clone();
-                        let current = window
-                            .imp()
-                            .conversations
-                            .borrow()
-                            .iter()
-                            .find(|conversation| conversation.jid == room)
-                            .map(|conversation| conversation.name.clone());
-                        if let Some(current) = current {
-                            window.rename_conversation(
-                                &room,
-                                new_name.as_deref().unwrap_or(&current),
-                                flavor,
-                            );
+                                }
+                                app.modal = OverlayModal::None;
+                                app.select_conversation(&room_jid, Some(window), cx);
+                            });
                         }
-                        window.toast("Room settings saved.");
-                        shell.dialog.close();
-                    }
-                    Err(error) => shell.toast(&error_text("The settings were not saved", &error)),
-                }
-            });
-        });
-
-        // Leave.
-        let (window, weak_shell) = (self.downgrade(), Rc::downgrade(&shell));
-        let (leave_session, target) = (session.clone(), conversation.clone());
-        leave.connect_clicked(move |button| {
-            let (window, weak_shell) = (window.clone(), weak_shell.clone());
-            let (session, target) = (leave_session.clone(), target.clone());
-            confirm(
-                button,
-                &format!("Leave {}?", target.name),
-                "It disappears from your list on all your devices.",
-                "Leave",
-                true,
-                move || {
-                    let (window, weak_shell) = (window.clone(), weak_shell.clone());
-                    let (session, target) = (session.clone(), target.clone());
-                    glib::spawn_future_local(async move {
-                        let result = session.leave_room(&target.jid, &target.name).await;
-                        let Some(window) = window.upgrade() else {
-                            return;
-                        };
-                        match result {
-                            Ok(()) => {
-                                if let Some(shell) = weak_shell.upgrade() {
-                                    shell.dialog.close();
-                                }
-                                window.forget_conversation(&target.jid);
-                                window.toast(&format!("You left {}.", target.name));
-                            }
-                            Err(error) => match weak_shell.upgrade() {
-                                Some(shell) => {
-                                    shell.toast(&error_text("You could not leave", &error))
-                                }
-                                None => window.toast(&error_text("You could not leave", &error)),
-                            },
-                        }
-                    });
-                },
-            );
-        });
-
-        // Delete.
-        let (window, weak_shell) = (self.downgrade(), Rc::downgrade(&shell));
-        let (delete_session, target) = (session, conversation);
-        delete.connect_clicked(move |button| {
-            let (window, weak_shell) = (window.clone(), weak_shell.clone());
-            let (session, target) = (delete_session.clone(), target.clone());
-            confirm(
-                button,
-                &format!("Delete {}?", target.name),
-                "The room and its history are deleted for everyone. This cannot be undone.",
-                "Delete",
-                true,
-                move || {
-                    let (window, weak_shell) = (window.clone(), weak_shell.clone());
-                    let (session, target) = (session.clone(), target.clone());
-                    glib::spawn_future_local(async move {
-                        let result = session.destroy_room(&target.jid).await;
-                        let Some(window) = window.upgrade() else {
-                            return;
-                        };
-                        match result {
-                            Ok(()) => {
-                                if let Some(shell) = weak_shell.upgrade() {
-                                    shell.dialog.close();
-                                }
-                                window.forget_conversation(&target.jid);
-                                window.toast(&format!("{} was deleted.", target.name));
-                            }
-                            Err(error) => match weak_shell.upgrade() {
-                                Some(shell) => {
-                                    shell.toast(&error_text("The room was not deleted", &error))
-                                }
-                                None => {
-                                    window.toast(&error_text("The room was not deleted", &error))
-                                }
-                            },
-                        }
-                    });
-                },
-            );
-        });
-
-        Shell::present(&shell, self);
-    }
-
-    // ── Group DMs ───────────────────────────────────────────────────────
-
-    fn show_new_group(&self) {
-        let Some(session) = self.ready_session() else {
-            return;
-        };
-        let own = session.me.bare.to_string();
-        let name = adw::EntryRow::builder().title("Name (optional)").build();
-        let list = boxed_list();
-        list.append(&name);
-        let create = gtk::Button::with_label("Create");
-        create.add_css_class("suggested-action");
-        create.set_sensitive(false);
-        let weak_create = create.downgrade();
-        let picker = Picker::new(self, Vec::new(), move |chosen| {
-            if let Some(create) = weak_create.upgrade() {
-                create.set_sensitive(chosen > 0);
-            }
-        });
-        let form = form_box();
-        form.append(&list);
-        form.append(&heading("Add people"));
-        form.append(&picker.root);
-        let shell = Rc::new(Shell::new(
-            "New Group Chat",
-            460,
-            &scrolled(&form),
-            &[&create],
-        ));
-
-        let window = self.downgrade();
-        let weak_shell = Rc::downgrade(&shell);
-        let busy = Rc::new(Cell::new(false));
-        create.connect_clicked(move |button| {
-            let (Some(window), Some(shell)) = (window.upgrade(), weak_shell.upgrade()) else {
-                return;
-            };
-            if busy.get() {
-                return;
-            }
-            let members = match rooms::group_members(&own, &picker.jids()) {
-                Ok(members) => members,
-                Err(problem) => return shell.toast(problem.message()),
-            };
-            let title = rooms::group_title(&name.text(), &members, &own);
-            busy.set(true);
-            button.set_sensitive(false);
-            let (session, busy, button) = (session.clone(), Rc::clone(&busy), button.clone());
-            let generation = window.imp().generation.get();
-            glib::spawn_future_local(async move {
-                let created = session.create_group_dm(title.clone(), members).await;
-                busy.set(false);
-                button.set_sensitive(true);
-                if window.imp().generation.get() != generation {
-                    return;
-                }
-                match created {
-                    Ok(jid) => {
-                        shell.dialog.close();
-                        window.add_and_open(Conversation {
-                            jid,
-                            name: title,
-                            kind: Kind::Room,
-                            autojoin: true,
-                            flavor: Flavor::Group,
-                            thread: None,
-                        });
-                    }
-                    Err(error) => {
-                        shell.toast(&error_text("The group chat could not be created", &error))
-                    }
-                }
-            });
-        });
-        Shell::present(&shell, self);
-    }
-
-    fn show_group_details(&self, conversation: Conversation, session: Session) {
-        let page = adw::PreferencesPage::new();
-        let about = adw::PreferencesGroup::builder().title("Group Chat").build();
-        let name = adw::EntryRow::builder()
-            .title("Name")
-            .text(&conversation.name)
-            .show_apply_button(true)
-            .build();
-        about.add(&name);
-        let add = adw::ActionRow::builder()
-            .title("Add People…")
-            .activatable(true)
-            .build();
-        add.add_prefix(&gtk::Image::from_icon_name("list-add-symbolic"));
-        about.add(&add);
-        page.add(&about);
-
-        let people_group = adw::PreferencesGroup::builder().title("People").build();
-        let people = boxed_list();
-        people_group.add(&people);
-        page.add(&people_group);
-
-        let danger = adw::PreferencesGroup::new();
-        let leave = gtk::Button::with_label("Leave Group…");
-        leave.add_css_class("destructive-action");
-        leave.set_halign(gtk::Align::Start);
-        danger.add(&leave);
-        page.add(&danger);
-
-        let shell = Rc::new(Shell::new(&conversation.name, 460, &page, &[]));
-        let view = Rc::new(PeopleView {
-            window: self.downgrade(),
-            session: session.clone(),
-            room: conversation.jid.clone(),
-            list: people,
-            bots_group: adw::PreferencesGroup::new(),
-            bots: boxed_list(),
-            manage: false,
-            shell: Rc::downgrade(&shell),
-            listed: RefCell::default(),
-        });
-        view.reload();
-
-        // Rename.
-        let (window, weak_shell) = (self.downgrade(), Rc::downgrade(&shell));
-        let (rename_session, room) = (session.clone(), conversation.jid.clone());
-        name.connect_apply(move |row| {
-            let (window, weak_shell) = (window.clone(), weak_shell.clone());
-            let (session, room, text) = (
-                rename_session.clone(),
-                room.clone(),
-                row.text().trim().to_string(),
-            );
-            glib::spawn_future_local(async move {
-                let result = session.rename_group_dm(&room, &text).await;
-                let Some(window) = window.upgrade() else {
-                    return;
-                };
-                match result {
-                    Ok(()) => {
-                        let shown = if text.is_empty() {
-                            "Group chat".to_string()
-                        } else {
-                            text
-                        };
-                        window.rename_conversation(&room, &shown, None);
-                        if let Some(shell) = weak_shell.upgrade() {
-                            shell.toast("Group renamed.");
+                        Err(e) => {
+                            this.error = Some(format!("Create room failed: {e}"));
+                            cx.notify();
                         }
                     }
-                    Err(error) => match weak_shell.upgrade() {
-                        Some(shell) => {
-                            shell.toast(&error_text("The group was not renamed", &error))
-                        }
-                        None => window.toast(&error_text("The group was not renamed", &error)),
-                    },
-                }
-            });
-        });
-
-        // Add people.
-        let (window, view_for_add) = (self.downgrade(), Rc::downgrade(&view));
-        let room = conversation.jid.clone();
-        add.connect_activated(move |_| {
-            if let (Some(window), Some(view)) = (window.upgrade(), view_for_add.upgrade()) {
-                window.show_add_people(&room, view.member_jids());
-            }
-        });
-
-        // Leave.
-        let (window, weak_shell) = (self.downgrade(), Rc::downgrade(&shell));
-        let (leave_session, target) = (session, conversation);
-        leave.connect_clicked(move |button| {
-            let (window, weak_shell) = (window.clone(), weak_shell.clone());
-            let (session, target) = (leave_session.clone(), target.clone());
-            confirm(
-                button,
-                &format!("Leave {}?", target.name),
-                "You stop receiving its messages, and someone has to add you again to bring you back.",
-                "Leave",
-                true,
-                move || {
-                    let (window, weak_shell) = (window.clone(), weak_shell.clone());
-                    let (session, target) = (session.clone(), target.clone());
-                    glib::spawn_future_local(async move {
-                        let result = session.leave_group_dm(&target.jid).await;
-                        let Some(window) = window.upgrade() else {
-                            return;
-                        };
-                        match result {
-                            Ok(()) => {
-                                if let Some(shell) = weak_shell.upgrade() {
-                                    shell.dialog.close();
-                                }
-                                window.forget_conversation(&target.jid);
-                                window.toast(&format!("You left {}.", target.name));
-                            }
-                            Err(error) => match weak_shell.upgrade() {
-                                Some(shell) => {
-                                    shell.toast(&error_text("You could not leave", &error))
-                                }
-                                None => window.toast(&error_text("You could not leave", &error)),
-                            },
-                        }
-                    });
-                },
-            );
-        });
-
-        Shell::present(&shell, self);
-    }
-
-    fn show_add_people(&self, room: &str, members: Vec<String>) {
-        let Some(session) = self.ready_session() else {
-            return;
-        };
-        let add = gtk::Button::with_label("Add");
-        add.add_css_class("suggested-action");
-        add.set_sensitive(false);
-        let weak_add = add.downgrade();
-        let picker = Picker::new(self, members, move |chosen| {
-            if let Some(add) = weak_add.upgrade() {
-                add.set_sensitive(chosen > 0);
-            }
-        });
-        let earlier = adw::SwitchRow::builder()
-            .title("Share earlier messages")
-            .subtitle("Works only if you can see all of them.")
-            .build();
-        let list = boxed_list();
-        list.append(&earlier);
-        let form = form_box();
-        form.append(&picker.root);
-        form.append(&list);
-        let shell = Rc::new(Shell::new("Add People", 440, &scrolled(&form), &[&add]));
-
-        let window = self.downgrade();
-        let weak_shell = Rc::downgrade(&shell);
-        let room = room.to_string();
-        add.connect_clicked(move |button| {
-            let (Some(window), Some(shell)) = (window.upgrade(), weak_shell.upgrade()) else {
-                return;
-            };
-            let people = picker.jids();
-            if people.is_empty() {
-                return;
-            }
-            button.set_sensitive(false);
-            let (session, room, full) = (session.clone(), room.clone(), earlier.is_active());
-            glib::spawn_future_local(async move {
-                let count = people.len();
-                let sent = session.invite_to_group_dm(&room, people, full).await;
-                shell.dialog.close();
-                window.toast(&match (sent, count) {
-                    (0, _) => "The invitations could not be sent.".to_string(),
-                    (1, 1) => "Invitation sent.".to_string(),
-                    (sent, count) if sent == count => format!("{sent} invitations sent."),
-                    (sent, count) => format!("{sent} of {count} invitations sent."),
                 });
-            });
-        });
-        Shell::present(&shell, self);
-    }
-}
-
-// ── People ─────────────────────────────────────────────────────────────
-
-/// The people and bots lists of a details dialog.
-struct PeopleView {
-    window: glib::WeakRef<WaddleWindow>,
-    session: Session,
-    room: String,
-    list: gtk::ListBox,
-    bots_group: adw::PreferencesGroup,
-    bots: gtk::ListBox,
-    /// Offer moderation (rooms), or only list (group DMs).
-    manage: bool,
-    shell: Weak<Shell>,
-    /// Bare JIDs on the last affiliation lists.
-    listed: RefCell<Vec<String>>,
-}
-
-impl PeopleView {
-    fn reload(self: &Rc<Self>) {
-        self.list.remove_all();
-        let loading = gtk::Box::builder()
-            .halign(gtk::Align::Center)
-            .margin_top(12)
-            .margin_bottom(12)
-            .build();
-        loading.append(&adw::Spinner::new());
-        self.list.append(&loading);
-        let view = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let (members, bots) = tokio::join!(
-                view.session.members(&view.room),
-                view.session.bots(&view.room)
-            );
-            if view.shell.upgrade().is_none() {
-                return;
             }
-            view.render(members, bots);
-        });
+        })
+        .detach();
     }
+}
 
-    /// Bare JIDs of everyone listed or present, so they are not offered
-    /// again for adding.
-    fn member_jids(&self) -> Vec<String> {
-        let Some(window) = self.window.upgrade() else {
-            return Vec::new();
-        };
-        let present: Vec<String> = window
-            .imp()
-            .rooms
-            .borrow()
-            .rosters
-            .get(&self.room)
-            .map(|roster| {
-                roster
-                    .occupants()
-                    .into_iter()
-                    .filter_map(|occupant| occupant.jid)
-                    .collect()
+impl gpui_kit::Render for CreateRoomView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = polar_tokens(cx);
+        let slug = slugify_room_localpart(self.name_input.read(cx).value().as_ref());
+        let app_close = self.app.clone();
+        let ent = cx.entity().clone();
+        let ent_m = cx.entity().clone();
+        let ent_p = cx.entity().clone();
+        let ent_f = cx.entity().clone();
+
+        div()
+            .id("create-room-dialog")
+            .role(Role::Dialog)
+            .w(px(500.))
+            .max_w_full()
+            .p(px(22.))
+            .bg(tokens.surface)
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Hash, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Create Room"),
+                            ),
+                    )
+                    .child(
+                        Button::new("cr-close")
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .icon(IconName::X)
+                            .accessibility_label("Close create room")
+                            .on_click(move |_, _, cx| {
+                                app_close.update(cx, |app, cx| {
+                                    app.modal = OverlayModal::None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+            .child(Input::new(&self.name_input))
+            .child(
+                Label::new(format!("Room ID slug: #{slug}"))
+                    .text_xs()
+                    .text_color(tokens.fg_soft),
+            )
+            .child(Input::new(&self.desc_input))
+            .child(
+                Switch::new("cr-members")
+                    .checked(self.members_only)
+                    .label("Members-only (private)")
+                    .on_change(move |checked, _, cx| {
+                        let v = *checked;
+                        ent_m.update(cx, |this, cx| {
+                            this.members_only = v;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Switch::new("cr-public")
+                    .checked(self.public_room)
+                    .label("Listed in public directory")
+                    .on_change(move |checked, _, cx| {
+                        let v = *checked;
+                        ent_p.update(cx, |this, cx| {
+                            this.public_room = v;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .child(
+                Switch::new("cr-forum")
+                    .checked(self.forum)
+                    .label("Forum thread style")
+                    .on_change(move |checked, _, cx| {
+                        let v = *checked;
+                        ent_f.update(cx, |this, cx| {
+                            this.forum = v;
+                            cx.notify();
+                        });
+                    }),
+            )
+            .when_some(self.error.clone(), |c, e| {
+                c.child(Label::new(e).text_xs().text_color(tokens.danger_text))
             })
-            .unwrap_or_default();
-        let mut jids = present;
-        jids.extend(self.listed.borrow().iter().cloned());
-        jids
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("cr-submit")
+                        .primary()
+                        .with_size(Size::Small)
+                        .label(if self.busy {
+                            "Creating…"
+                        } else {
+                            "Create Room"
+                        })
+                        .on_click(move |_, window, cx| {
+                            ent.update(cx, |v, cx| v.submit(window, cx));
+                        }),
+                ),
+            )
+    }
+}
+
+pub struct RoomDetailsView {
+    app: Entity<AppModel>,
+    room_jid: String,
+    name_input: Entity<InputState>,
+    desc_input: Entity<InputState>,
+    invite_input: Entity<InputState>,
+    current_config: Option<WaddleRoomConfig>,
+    members_only: bool,
+    public_room: bool,
+    forum: bool,
+    members: Vec<WaddleRoomMemberEntry>,
+    status: Option<String>,
+}
+
+impl RoomDetailsView {
+    pub fn new(
+        app: Entity<AppModel>,
+        room_jid: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self {
+            app,
+            room_jid,
+            name_input: cx.new(|cx| InputState::new(window, cx).placeholder("Room name")),
+            desc_input: cx.new(|cx| InputState::new(window, cx).placeholder("Description")),
+            invite_input: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Add member JID (alice@example.com)")
+            }),
+            current_config: None,
+            members_only: false,
+            public_room: true,
+            forum: false,
+            members: Vec::new(),
+            status: None,
+        };
+        view.refresh(window, cx);
+        view
     }
 
-    fn render(self: &Rc<Self>, members: Result<Members, RoomError>, bots: Vec<Bot>) {
-        let Some(window) = self.window.upgrade() else {
+    fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let client_opt = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| Arc::clone(&s.client));
+        let Some(client) = client_opt else {
             return;
         };
-        let occupants = window
-            .imp()
-            .rooms
-            .borrow()
-            .rosters
-            .get(&self.room)
-            .map(Roster::occupants)
-            .unwrap_or_default();
-        let (listed, hidden) = match &members {
-            Ok(members) => (members.listed.clone(), members.bans_hidden),
-            Err(_) => (Vec::new(), true),
-        };
-        self.listed
-            .replace(listed.iter().map(|entry| entry.jid.clone()).collect());
-        let people = rooms::merge_people(&listed, &occupants, true);
-        let standing = window.standing_in(&self.room);
-        let own_jid = self.session.me.bare.to_string();
-        self.list.remove_all();
-        if people.is_empty() {
-            self.list.append(&note(match members {
-                Err(_) => "The member list is not available to you.",
-                Ok(_) => "Nobody is listed.",
-            }));
-        }
-        for person in &people {
-            self.list
-                .append(&self.person_row(person, standing, &own_jid));
-        }
-        if hidden && members.is_ok() && self.manage {
-            self.list
-                .append(&note("The list of banned people is not available to you."));
-        }
-        self.bots.remove_all();
-        self.bots_group.set_visible(!bots.is_empty());
-        for bot in bots {
-            let row = adw::ActionRow::builder()
-                .title(bot.name.as_deref().unwrap_or(&bot.jid))
-                .subtitle(&bot.jid)
-                .use_markup(false)
-                .build();
-            row.add_suffix(&badge("Bot"));
-            self.bots.append(&row);
-        }
-    }
-
-    fn person_row(
-        self: &Rc<Self>,
-        person: &Person,
-        standing: Standing,
-        own_jid: &str,
-    ) -> adw::ActionRow {
-        let mut parts = vec![person.affiliation.label().to_string()];
-        if let Some(role) = person.role {
-            parts.push(role.label().to_string());
-        }
-        parts.push(if person.here { "Here" } else { "Away" }.to_string());
-        if let Some(reason) = person.reason.as_deref().filter(|reason| !reason.is_empty()) {
-            parts.push(reason.to_string());
-        }
-        // A remote member known only by address shows by the name looked
-        // up for them, with the remote marker.
-        let window = self.window.upgrade();
-        let jid = person.jid.as_deref();
-        let name = window.as_ref().map_or_else(
-            || person.name.clone(),
-            |window| window.author_label(jid, &person.name),
-        );
-        let row = adw::ActionRow::builder()
-            .title(&name)
-            .subtitle(parts.join(" · "))
-            .use_markup(false)
-            .build();
-        let face = avatar::avatar(32);
-        avatar::set_name(&face, &name);
-        row.add_prefix(&face);
-        if let Some(label) = window.as_ref().and_then(|window| window.remote_label(jid)) {
-            let marker = super::remote::marker();
-            super::remote::show_marker(&marker, Some(&label));
-            row.add_suffix(&marker);
-        }
-        for hat in &person.hats {
-            row.add_suffix(&badge(hat));
-        }
-        let own_nick = self.session.me.nick.as_str();
-        let mine = person.nick.as_deref() == Some(own_nick);
-        let actions = if self.manage && !mine {
-            rooms::actions_for(standing, person, own_jid)
-        } else {
-            Vec::new()
-        };
-        if !actions.is_empty() {
-            row.add_suffix(&self.actions_button(person, &actions));
-        }
-        row
-    }
-
-    fn actions_button(self: &Rc<Self>, person: &Person, actions: &[Action]) -> gtk::MenuButton {
-        let popover = gtk::Popover::new();
-        let menu = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .build();
-        for action in actions {
-            let item = gtk::Button::builder()
-                .label(rooms::action_label(*action, person))
-                .build();
-            item.add_css_class("flat");
-            if matches!(action, Action::Ban | Action::Kick) {
-                item.add_css_class("destructive-action");
+        let room_jid = self.room_jid.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let cfg = client.fetch_room_config(room_jid.clone()).await.ok();
+            let mut members = Vec::new();
+            for aff in [
+                WaddleMucAffiliation::Owner,
+                WaddleMucAffiliation::Admin,
+                WaddleMucAffiliation::Member,
+            ] {
+                if let Ok(list) = client.list_room_members(room_jid.clone(), aff).await {
+                    members.extend(list);
+                }
             }
-            let (view, person, action) = (Rc::downgrade(self), person.clone(), *action);
-            let weak_popover = popover.downgrade();
-            item.connect_clicked(move |_| {
-                if let Some(popover) = weak_popover.upgrade() {
-                    popover.popdown();
-                }
-                if let Some(view) = view.upgrade() {
-                    view.perform(action, person.clone());
-                }
-            });
-            menu.append(&item);
-        }
-        popover.set_child(Some(&menu));
-        let button = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .valign(gtk::Align::Center)
-            .tooltip_text("Actions")
-            .popover(&popover)
-            .build();
-        super::a11y::label(&button, "Actions for this person");
-        button.add_css_class("flat");
-        button
+            let _ = tx.send((cfg, members)).await;
+        });
+
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok((cfg_opt, members)) = rx.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.members = members;
+                    if let Some(cfg) = cfg_opt {
+                        if let Some(n) = &cfg.name {
+                            this.name_input
+                                .update(cx, |s, cx| s.set_value(n.clone(), window, cx));
+                        }
+                        if let Some(d) = &cfg.description {
+                            this.desc_input
+                                .update(cx, |s, cx| s.set_value(d.clone(), window, cx));
+                        }
+                        this.members_only = cfg.members_only.unwrap_or(false);
+                        this.public_room = cfg.public_room.unwrap_or(true);
+                        this.forum = cfg.forum.unwrap_or(false);
+                        this.current_config = Some(cfg);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
-    fn perform(self: &Rc<Self>, action: Action, person: Person) {
-        match rooms::confirmation(action, &person.name) {
-            Some((title, body, verb)) => {
-                let Some(shell) = self.shell.upgrade() else {
-                    return;
-                };
-                let view = Rc::downgrade(self);
-                confirm(
-                    &shell.dialog,
-                    &title,
-                    &body,
-                    verb,
-                    matches!(action, Action::Ban | Action::Kick),
-                    move || {
-                        if let Some(view) = view.upgrade() {
-                            view.run(action, person.clone());
+    fn save_config(&mut self, cx: &mut Context<Self>) {
+        let Some(cfg) = &self.current_config else {
+            self.status = Some("Config not loaded yet.".into());
+            cx.notify();
+            return;
+        };
+        let patch = diff_room_config(
+            cfg,
+            self.name_input.read(cx).value().as_ref(),
+            self.desc_input.read(cx).value().as_ref(),
+            self.members_only,
+            self.public_room,
+            self.forum,
+        );
+        let client_opt = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| Arc::clone(&s.client));
+        let Some(client) = client_opt else {
+            return;
+        };
+        let room_jid = self.room_jid.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client.submit_room_config(room_jid, patch).await;
+            let _ = tx.send(res).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = Some(match res {
+                        Ok(()) => "Room settings updated.".into(),
+                        Err(e) => format!("Update failed: {e}"),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn grant_member(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.invite_input.read(cx).value().trim().to_owned();
+        if target.is_empty() {
+            return;
+        }
+        let client_opt = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| Arc::clone(&s.client));
+        let Some(client) = client_opt else {
+            return;
+        };
+        let room_jid = self.room_jid.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client
+                .set_room_affiliation(room_jid, target, WaddleMucAffiliation::Member, None)
+                .await;
+            let _ = tx.send(res).await;
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update_in(cx, |this, window, cx| match res {
+                    Ok(()) => {
+                        this.invite_input
+                            .update(cx, |s, cx| s.set_value("", window, cx));
+                        this.refresh(window, cx);
+                    }
+                    Err(e) => {
+                        this.status = Some(format!("Failed: {e}"));
+                        cx.notify();
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn leave_room(&mut self, cx: &mut Context<Self>) {
+        let (client_opt, nick) = {
+            let m = self.app.read(cx);
+            let acc = m.coordinator.active();
+            (
+                acc.and_then(|a| a.session.as_ref())
+                    .map(|s| Arc::clone(&s.client)),
+                acc.map(|a| a.own_nick()).unwrap_or_else(|| "waddle".into()),
+            )
+        };
+        let Some(client) = client_opt else {
+            return;
+        };
+        let room_jid = self.room_jid.clone();
+        runtime::spawn(async move {
+            let _ = client
+                .set_room_membership(room_jid.clone(), WaddleRoomMembership::Left, None)
+                .await;
+            client.leave_room(room_jid, nick).await;
+        });
+        let rjid = self.room_jid.clone();
+        self.app.update(cx, |app, cx| {
+            if let Some(acc) = app.coordinator.active_mut() {
+                acc.conversations.retain(|c| c.jid != rjid);
+                if acc.active_conversation.as_deref() == Some(rjid.as_str()) {
+                    acc.active_conversation = acc.conversations.first().map(Conversation::key);
+                }
+            }
+            app.modal = OverlayModal::None;
+            cx.notify();
+        });
+    }
+}
+
+impl gpui_kit::Render for RoomDetailsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = polar_tokens(cx);
+        let own_bare = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .map(|a| a.own_bare_jid().to_string())
+            .unwrap_or_default();
+        let actor_aff = self
+            .members
+            .iter()
+            .find(|m| m.jid.eq_ignore_ascii_case(&own_bare))
+            .map_or(WaddleMucAffiliation::None, |m| m.affiliation);
+
+        let app_close = self.app.clone();
+        let app_admin = self.app.clone();
+        let ent_save = cx.entity().clone();
+        let ent_inv = cx.entity().clone();
+        let ent_leave = cx.entity().clone();
+        let ent_m = cx.entity().clone();
+        let ent_f = cx.entity().clone();
+
+        let mut members_col = div().flex().flex_col().gap(px(4.));
+        for (ix, member) in self.members.iter().take(12).enumerate() {
+            let is_self = member.jid.eq_ignore_ascii_case(&own_bare);
+            let can_ban = allowed_affiliation_targets(actor_aff, member.affiliation, is_self)
+                .contains(&WaddleMucAffiliation::Outcast);
+            let show_kick = can_kick(actor_aff, false, is_self);
+            let client_opt = self
+                .app
+                .read(cx)
+                .coordinator
+                .active()
+                .and_then(|a| a.session.as_ref())
+                .map(|s| Arc::clone(&s.client));
+            let room_jid = self.room_jid.clone();
+            let mjid = member.jid.clone();
+            let nick_opt = member.nick.clone();
+            members_col = members_col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .child(format!("{} ({:?})", member.jid, member.affiliation))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(4.))
+                            .when(show_kick && nick_opt.is_some(), |row| {
+                                let c = client_opt.clone();
+                                let r = room_jid.clone();
+                                let n = nick_opt.unwrap_or_default();
+                                row.child(
+                                    Button::new(("rm-kick", ix))
+                                        .secondary()
+                                        .with_size(Size::XSmall)
+                                        .label("Kick")
+                                        .on_click(move |_, _, _| {
+                                            if let Some(cli) = c.clone() {
+                                                let r2 = r.clone();
+                                                let n2 = n.clone();
+                                                runtime::spawn(async move {
+                                                    let _ = cli.kick_occupant(r2, n2, None).await;
+                                                });
+                                            }
+                                        }),
+                                )
+                            })
+                            .when(can_ban, |row| {
+                                let c = client_opt.clone();
+                                let r = room_jid.clone();
+                                let t = mjid.clone();
+                                row.child(
+                                    Button::new(("rm-ban", ix))
+                                        .danger()
+                                        .with_size(Size::XSmall)
+                                        .label("Ban")
+                                        .on_click(move |_, _, _| {
+                                            if let Some(cli) = c.clone() {
+                                                let r2 = r.clone();
+                                                let t2 = t.clone();
+                                                runtime::spawn(async move {
+                                                    let _ = cli
+                                                        .set_room_affiliation(
+                                                            r2,
+                                                            t2,
+                                                            WaddleMucAffiliation::Outcast,
+                                                            None,
+                                                        )
+                                                        .await;
+                                                });
+                                            }
+                                        }),
+                                )
+                            }),
+                    ),
+            );
+        }
+
+        div()
+            .id("room-details-dialog")
+            .role(Role::Dialog)
+            .w(px(580.))
+            .max_w_full()
+            .max_h(px(660.))
+            .overflow_y_scrollbar()
+            .p(px(22.))
+            .bg(tokens.surface)
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Info, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Room Details & Members"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(
+                                Button::new("rd-admin")
+                                    .secondary()
+                                    .with_size(Size::XSmall)
+                                    .icon(IconName::Shield)
+                                    .label("Admin")
+                                    .on_click(move |_, _, cx| {
+                                        app_admin.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::Admin;
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("rd-close")
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .icon(IconName::X)
+                                    .accessibility_label("Close room details")
+                                    .on_click(move |_, _, cx| {
+                                        app_close.update(cx, |app, cx| {
+                                            app.modal = OverlayModal::None;
+                                            cx.notify();
+                                        });
+                                    }),
+                            ),
+                    ),
+            )
+            .child(
+                Label::new(self.room_jid.clone())
+                    .text_xs()
+                    .text_color(tokens.fg_soft),
+            )
+            .child(Input::new(&self.name_input))
+            .child(Input::new(&self.desc_input))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.))
+                    .child(
+                        Switch::new("rd-members-only")
+                            .checked(self.members_only)
+                            .label("Members only")
+                            .on_change(move |c, _, cx| {
+                                let v = *c;
+                                ent_m.update(cx, |this, cx| {
+                                    this.members_only = v;
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                    .child(
+                        Switch::new("rd-forum")
+                            .checked(self.forum)
+                            .label("Forum")
+                            .on_change(move |c, _, cx| {
+                                let v = *c;
+                                ent_f.update(cx, |this, cx| {
+                                    this.forum = v;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(Input::new(&self.invite_input)))
+                    .child(
+                        Button::new("rd-add-member")
+                            .secondary()
+                            .with_size(Size::Small)
+                            .label("Add Member")
+                            .on_click(move |_, window, cx| {
+                                ent_inv.update(cx, |v, cx| v.grant_member(window, cx));
+                            }),
+                    ),
+            )
+            .child(Label::new("Members").text_xs().font_semibold())
+            .child(members_col)
+            .when_some(self.status.clone(), |c, s| {
+                c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
+            })
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        Button::new("rd-leave")
+                            .danger()
+                            .with_size(Size::Small)
+                            .label("Leave Room")
+                            .on_click(move |_, _, cx| {
+                                ent_leave.update(cx, |v, cx| v.leave_room(cx));
+                            }),
+                    )
+                    .child(
+                        Button::new("rd-save")
+                            .primary()
+                            .with_size(Size::Small)
+                            .label("Save Settings")
+                            .on_click(move |_, _, cx| {
+                                ent_save.update(cx, |v, cx| v.save_config(cx));
+                            }),
+                    ),
+            )
+    }
+}
+
+pub struct RemoteServersView {
+    app: Entity<AppModel>,
+    domain_input: Entity<InputState>,
+    listing: Option<WaddleServerListing>,
+    status: Option<String>,
+    _sub: Subscription,
+}
+
+impl RemoteServersView {
+    pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let domain_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Remote server domain (e.g. waddle.social)")
+        });
+        let ent = cx.entity().clone();
+        let sub = cx.subscribe_in(
+            &domain_input,
+            window,
+            move |_, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    let d = state.read(cx).value().to_string();
+                    ent.update(cx, |this, cx| this.browse(d, cx));
+                }
+            },
+        );
+        Self {
+            app,
+            domain_input,
+            listing: None,
+            status: None,
+            _sub: sub,
+        }
+    }
+
+    fn browse(&mut self, domain: String, cx: &mut Context<Self>) {
+        let d = domain.trim().to_owned();
+        if d.is_empty() {
+            return;
+        }
+        let client_opt = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| Arc::clone(&s.client));
+        let Some(client) = client_opt else {
+            self.status = Some("Not connected.".into());
+            cx.notify();
+            return;
+        };
+        self.status = Some(format!("Browsing {d}…"));
+        cx.notify();
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client.browse_server(d).await;
+            let _ = tx.send(res).await;
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    match res {
+                        Ok(l) => {
+                            this.status = None;
+                            this.listing = Some(l);
                         }
-                    },
+                        Err(e) => this.status = Some(format!("Browse failed: {e}")),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn follow(&mut self, addr: WaddleSpaceAddress, title: Option<String>, cx: &mut Context<Self>) {
+        let client_opt = self
+            .app
+            .read(cx)
+            .coordinator
+            .active()
+            .and_then(|a| a.session.as_ref())
+            .map(|s| Arc::clone(&s.client));
+        let Some(client) = client_opt else {
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        runtime::spawn(async move {
+            let res = client.follow_space(addr, title, true).await;
+            let _ = tx.send(res).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.status = Some(match res {
+                        Ok(out) => format!("Followed ({} rooms joined).", out.joined.len()),
+                        Err(e) => format!("Follow failed: {e}"),
+                    });
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+impl gpui_kit::Render for RemoteServersView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = polar_tokens(cx);
+        let app_close = self.app.clone();
+        let ent_browse = cx.entity().clone();
+        let d_input = self.domain_input.clone();
+
+        let mut root = div()
+            .id("remote-servers-dialog")
+            .role(Role::Dialog)
+            .w(px(520.))
+            .max_w_full()
+            .max_h(px(620.))
+            .overflow_y_scrollbar()
+            .p(px(22.))
+            .bg(tokens.surface)
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(icon(IconName::Globe, 16., tokens.action))
+                            .child(
+                                div()
+                                    .font_family(DISPLAY_FONT_FAMILY)
+                                    .text_size(px(18.))
+                                    .font_bold()
+                                    .text_color(tokens.fg)
+                                    .child("Remote Servers & Spaces"),
+                            ),
+                    )
+                    .child(
+                        Button::new("rs-close")
+                            .ghost()
+                            .with_size(Size::XSmall)
+                            .icon(IconName::X)
+                            .accessibility_label("Close remote servers")
+                            .on_click(move |_, _, cx| {
+                                app_close.update(cx, |app, cx| {
+                                    app.modal = OverlayModal::None;
+                                    cx.notify();
+                                });
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(6.))
+                    .child(div().flex_1().child(Input::new(&self.domain_input)))
+                    .child(
+                        Button::new("rs-go")
+                            .primary()
+                            .with_size(Size::Small)
+                            .label("Browse")
+                            .on_click(move |_, _, cx| {
+                                let d = d_input.read(cx).value().to_string();
+                                ent_browse.update(cx, |v, cx| v.browse(d, cx));
+                            }),
+                    ),
+            )
+            .when_some(self.status.clone(), |c, s| {
+                c.child(Label::new(s).text_xs().text_color(tokens.fg_muted))
+            });
+
+        if let Some(listing) = &self.listing {
+            let mut list_col = div().flex().flex_col().gap(px(6.));
+            for (ix, sp) in listing.spaces.iter().enumerate() {
+                let ent_f = cx.entity().clone();
+                let addr = sp.address.clone();
+                let title = sp.title.clone();
+                let lbl = title.clone().unwrap_or_else(|| sp.address.node.clone());
+                list_col = list_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            Label::new(format!("Space: {lbl}"))
+                                .text_xs()
+                                .font_semibold(),
+                        )
+                        .child(
+                            Button::new(("rs-follow", ix))
+                                .secondary()
+                                .with_size(Size::XSmall)
+                                .label("Follow & Join")
+                                .on_click(move |_, _, cx| {
+                                    ent_f.update(cx, |v, cx| {
+                                        v.follow(addr.clone(), title.clone(), cx);
+                                    });
+                                }),
+                        ),
                 );
             }
-            None => self.run(action, person),
+            for (ix, rm) in listing.loose_rooms.iter().take(8).enumerate() {
+                let rjid = rm.jid.to_string();
+                let rname = rm.name.clone();
+                let client_opt = self
+                    .app
+                    .read(cx)
+                    .coordinator
+                    .active()
+                    .and_then(|a| a.session.as_ref())
+                    .map(|s| Arc::clone(&s.client));
+                list_col = list_col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            Label::new(rm.name.clone().unwrap_or_else(|| rm.jid.to_string()))
+                                .text_xs(),
+                        )
+                        .when(rm.joinable, |row| {
+                            row.child(
+                                Button::new(("rs-join", ix))
+                                    .ghost()
+                                    .with_size(Size::XSmall)
+                                    .label("Join")
+                                    .on_click(move |_, _, _| {
+                                        if let Some(cli) = client_opt.clone() {
+                                            let j = rjid.clone();
+                                            let n = rname.clone();
+                                            runtime::spawn(async move {
+                                                let _ = cli.add_channel(j, n).await;
+                                            });
+                                        }
+                                    }),
+                            )
+                        }),
+                );
+            }
+            root = root.child(list_col);
         }
-    }
 
-    fn run(self: &Rc<Self>, action: Action, person: Person) {
-        let view = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let (verb, result) = match action {
-                Action::Kick => (
-                    "The person was not kicked",
-                    view.session
-                        .kick(&view.room, person.nick.as_deref().unwrap_or_default())
-                        .await,
-                ),
-                Action::Ban => (
-                    "The person was not banned",
-                    view.set(&person, Affiliation::Outcast).await,
-                ),
-                Action::SetAffiliation(affiliation) => (
-                    "The change was not made",
-                    view.set(&person, affiliation).await,
-                ),
-            };
-            let Some(shell) = view.shell.upgrade() else {
-                return;
-            };
-            match result {
-                Ok(()) => {
-                    shell.toast(&match action {
-                        Action::Kick => format!("{} was kicked.", person.name),
-                        Action::Ban => format!("{} was banned.", person.name),
-                        Action::SetAffiliation(_) => format!("{} was updated.", person.name),
-                    });
-                    view.reload();
-                }
-                Err(error) => shell.toast(&error_text(verb, &error)),
-            }
-        });
-    }
-
-    async fn set(&self, person: &Person, affiliation: Affiliation) -> Result<(), RoomError> {
-        match person.jid.as_deref() {
-            Some(jid) => {
-                self.session
-                    .set_affiliation(&self.room, jid, affiliation)
-                    .await
-            }
-            None => Err(RoomError { condition: None }),
-        }
-    }
-}
-
-// ── Choosing people ────────────────────────────────────────────────────
-
-/// A search box over the user directory, the matches, and the people
-/// picked so far.
-struct Picker {
-    root: gtk::Box,
-    window: glib::WeakRef<WaddleWindow>,
-    /// Already in the group; never offered.
-    excluded: Vec<String>,
-    chosen: RefCell<Vec<Mentionable>>,
-    found: RefCell<Vec<Mentionable>>,
-    results: gtk::ListBox,
-    picked: gtk::ListBox,
-    status: gtk::Label,
-    seq: Cell<u64>,
-    on_change: Box<dyn Fn(usize)>,
-}
-
-/// Matches shown at once.
-const MATCHES: usize = 20;
-
-impl Picker {
-    fn new(
-        window: &WaddleWindow,
-        excluded: Vec<String>,
-        on_change: impl Fn(usize) + 'static,
-    ) -> Rc<Self> {
-        let search = gtk::SearchEntry::builder()
-            .placeholder_text("Search people by username")
-            .build();
-        let results = boxed_list();
-        let picked = boxed_list();
-        let status = note("");
-        let root = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(12)
-            .build();
-        root.append(&search);
-        root.append(&status);
-        root.append(&results);
-        root.append(&picked);
-        let picker = Rc::new(Self {
-            root,
-            window: window.downgrade(),
-            excluded,
-            chosen: RefCell::default(),
-            found: RefCell::default(),
-            results,
-            picked,
-            status,
-            seq: Cell::new(0),
-            on_change: Box::new(on_change),
-        });
-        picker.rebuild();
-        let weak = Rc::downgrade(&picker);
-        search.connect_search_changed(move |entry| {
-            if let Some(picker) = weak.upgrade() {
-                picker.search(&entry.text());
-            }
-        });
-        picker
-    }
-
-    fn jids(&self) -> Vec<String> {
-        self.chosen
-            .borrow()
-            .iter()
-            .map(|person| person.jid.clone())
-            .collect()
-    }
-
-    fn search(self: &Rc<Self>, query: &str) {
-        let query = query.trim().trim_start_matches('@').to_string();
-        let seq = self.seq.get().wrapping_add(1);
-        self.seq.set(seq);
-        let session = self.window.upgrade().and_then(|window| {
-            window
-                .imp()
-                .session
-                .borrow()
-                .clone()
-                .filter(|_| window.imp().connected.get())
-        });
-        let Some(session) = session.filter(|_| !query.is_empty()) else {
-            self.found.borrow_mut().clear();
-            self.status.set_label("");
-            self.rebuild();
-            return;
-        };
-        self.status.set_label("Searching…");
-        let picker = Rc::clone(self);
-        glib::spawn_future_local(async move {
-            let found = session.find_people(query).await;
-            if picker.seq.get() != seq {
-                return;
-            }
-            match found {
-                Ok(people) => {
-                    picker.status.set_label(if people.is_empty() {
-                        "Nobody found."
-                    } else {
-                        ""
-                    });
-                    picker.found.replace(people);
-                }
-                Err(_) => {
-                    picker.status.set_label("The search did not finish.");
-                    picker.found.borrow_mut().clear();
-                }
-            }
-            picker.rebuild();
-        });
-    }
-
-    fn rebuild(self: &Rc<Self>) {
-        let own = self
-            .window
-            .upgrade()
-            .and_then(|window| {
-                window
-                    .imp()
-                    .session
-                    .borrow()
-                    .as_ref()
-                    .map(|session| session.me.bare.to_string())
-            })
-            .unwrap_or_default();
-        let mut skip = self.excluded.clone();
-        skip.extend(self.jids());
-        self.results.remove_all();
-        let found = self.found.borrow();
-        for person in rooms::addable(&found, |person| person.jid.as_str(), &own, &skip)
-            .into_iter()
-            .take(MATCHES)
-        {
-            let row = adw::ActionRow::builder()
-                .title(&person.nick)
-                .use_markup(false)
-                .activatable(true)
-                .build();
-            if let Some(display) = person.display_name.as_deref() {
-                row.set_subtitle(display);
-            }
-            let face = avatar::avatar(32);
-            avatar::set_name(&face, &person.nick);
-            row.add_prefix(&face);
-            row.add_suffix(&gtk::Image::from_icon_name("list-add-symbolic"));
-            let (weak, person) = (Rc::downgrade(self), person.clone());
-            row.connect_activated(move |_| {
-                if let Some(picker) = weak.upgrade() {
-                    picker.chosen.borrow_mut().push(person.clone());
-                    picker.rebuild();
-                }
-            });
-            self.results.append(&row);
-        }
-        self.results
-            .set_visible(self.results.first_child().is_some());
-        drop(found);
-
-        self.picked.remove_all();
-        for person in self.chosen.borrow().iter() {
-            let row = adw::ActionRow::builder()
-                .title(&person.nick)
-                .use_markup(false)
-                .build();
-            let face = avatar::avatar(32);
-            avatar::set_name(&face, &person.nick);
-            row.add_prefix(&face);
-            let remove = gtk::Button::builder()
-                .icon_name("window-close-symbolic")
-                .valign(gtk::Align::Center)
-                .tooltip_text("Remove")
-                .build();
-            super::a11y::label(&remove, &format!("Remove {}", person.nick));
-            remove.add_css_class("flat");
-            let (weak, jid) = (Rc::downgrade(self), person.jid.clone());
-            remove.connect_clicked(move |_| {
-                if let Some(picker) = weak.upgrade() {
-                    picker
-                        .chosen
-                        .borrow_mut()
-                        .retain(|person| person.jid != jid);
-                    picker.rebuild();
-                }
-            });
-            row.add_suffix(&remove);
-            self.picked.append(&row);
-        }
-        self.picked.set_visible(self.picked.first_child().is_some());
-        (self.on_change)(self.chosen.borrow().len());
+        root
     }
 }

@@ -19,6 +19,7 @@ on:
     - apps/linux/rust-toolchain.toml
     - apps/linux/rust-toolchain.toml/**
     - apps/linux/src/**
+    - apps/linux/vendor/**
     - ci/*.cue
     - ci/cache/nix-shell-hook.sh
     - ci/cache/nix-shell-hook.sh/**

@@ -1,270 +1,171 @@
-//! Keyboard navigation: the Keyboard Shortcuts window, quick switching
-//! between conversations, and moving to the next or previous one.
-//!
-//! The accelerators themselves are installed from `crate::shortcuts`.
+//! Single global shortcut table: drives both `cx.bind_keys(...)` and the
+//! keyboard-shortcuts reference dialog so the two never drift apart.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use gpui_kit::{actions, App, KeyBinding};
 
-use adw::prelude::*;
-use adw::subclass::prelude::ObjectSubclassIsExt;
-use gtk::{gio, glib};
+actions!(
+    waddle,
+    [
+        QuickSwitcher,
+        ToggleSidebar,
+        EscapeOverlay,
+        FocusComposer,
+        ToggleSearch,
+        OpenPreferences,
+        ShowShortcuts,
+        PrevConversation,
+        NextConversation,
+        PrevAccount,
+        NextAccount,
+        SwitchAccount1,
+        SwitchAccount2,
+        SwitchAccount3,
+        SwitchAccount4,
+        SwitchAccount5,
+        SwitchAccount6,
+        SwitchAccount7,
+        SwitchAccount8,
+        SwitchAccount9,
+    ]
+);
 
-use super::WaddleWindow;
-use crate::session::Conversation;
-use crate::shortcuts::GROUPS;
-
-impl WaddleWindow {
-    pub(super) fn setup_shortcuts(&self) {
-        let show = gio::ActionEntry::builder("show-shortcuts")
-            .activate(|window: &WaddleWindow, _, _| window.show_shortcuts())
-            .build();
-        let switch = gio::ActionEntry::builder("quick-switch")
-            .activate(|window: &WaddleWindow, _, _| window.show_quick_switch())
-            .build();
-        let next = gio::ActionEntry::builder("next-conversation")
-            .activate(|window: &WaddleWindow, _, _| window.step_conversation(1))
-            .build();
-        let previous = gio::ActionEntry::builder("previous-conversation")
-            .activate(|window: &WaddleWindow, _, _| window.step_conversation(-1))
-            .build();
-        let focus = gio::ActionEntry::builder("focus-composer")
-            .activate(|window: &WaddleWindow, _, _| {
-                let composer = &window.imp().composer_entry;
-                if composer.is_sensitive() && composer.is_mapped() {
-                    composer.grab_focus();
-                }
-            })
-            .build();
-        self.add_action_entries([show, switch, next, previous, focus]);
-    }
-
-    /// The conversations that can be switched to: rooms and chats, not
-    /// the thread views opened from them.
-    fn switchable(&self) -> Vec<Conversation> {
-        self.imp()
-            .conversations
-            .borrow()
-            .iter()
-            .filter(|conversation| conversation.thread.is_none())
-            .cloned()
-            .collect()
-    }
-
-    /// Open the next (or previous) conversation in sidebar order, wrapping.
-    fn step_conversation(&self, direction: i32) {
-        let list = self.switchable();
-        if list.is_empty() {
-            return;
-        }
-        let current = self.current_conversation().map(|c| c.jid);
-        let position = current
-            .as_deref()
-            .and_then(|jid| list.iter().position(|conversation| conversation.jid == jid));
-        let len = list.len() as i32;
-        let target = match position {
-            Some(at) => (at as i32 + direction).rem_euclid(len),
-            None if direction > 0 => 0,
-            None => len - 1,
-        };
-        if let Some(conversation) = usize::try_from(target).ok().and_then(|at| list.get(at)) {
-            self.open_conversation(&conversation.key());
-        }
-    }
-
-    fn show_quick_switch(&self) {
-        let list = self.switchable();
-        if list.is_empty() {
-            return;
-        }
-        let entry = gtk::SearchEntry::builder()
-            .placeholder_text("Go to a room or chat")
-            .hexpand(true)
-            .build();
-        entry.update_property(&[gtk::accessible::Property::Label("Go to a room or chat")]);
-        let rows = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::Browse)
-            .build();
-        rows.add_css_class("navigation-sidebar");
-        for conversation in &list {
-            let row = adw::ActionRow::builder()
-                .title(glib::markup_escape_text(&conversation.name))
-                .title_lines(1)
-                .activatable(true)
-                .build();
-            row.set_widget_name(&conversation.key());
-            rows.append(&row);
-        }
-        let names: Rc<Vec<String>> = Rc::new(
-            list.iter()
-                .map(|conversation| conversation.name.to_lowercase())
-                .collect(),
-        );
-        let query = Rc::new(RefCell::new(String::new()));
-        {
-            let (names, query) = (names.clone(), query.clone());
-            rows.set_filter_func(move |row| {
-                let query = query.borrow();
-                usize::try_from(row.index())
-                    .ok()
-                    .and_then(|at| names.get(at))
-                    .is_some_and(|name| name.contains(query.as_str()))
-            });
-        }
-        select_first(&rows, &names, "");
-
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&rows)
-            .build();
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(8)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(12)
-            .margin_bottom(12)
-            .build();
-        content.append(&entry);
-        content.append(&scroller);
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&content));
-        let dialog = adw::Dialog::builder()
-            .title("Quick Switch")
-            .content_width(420)
-            .content_height(420)
-            .focus_widget(&entry)
-            .child(&view)
-            .build();
-
-        {
-            let (rows, names, query) = (rows.clone(), names.clone(), query.clone());
-            entry.connect_search_changed(move |entry| {
-                query.replace(entry.text().to_lowercase());
-                rows.invalidate_filter();
-                select_first(&rows, &names, &query.borrow());
-            });
-        }
-        {
-            let (rows, names, query) = (rows.clone(), names.clone(), query.clone());
-            entry.connect_next_match(move |_| move_selection(&rows, &names, &query.borrow(), true));
-        }
-        {
-            let (rows, names, query) = (rows.clone(), names.clone(), query.clone());
-            entry.connect_previous_match(move |_| {
-                move_selection(&rows, &names, &query.borrow(), false)
-            });
-        }
-        let open = {
-            let window = self.downgrade();
-            let dialog = dialog.clone();
-            move |row: &gtk::ListBoxRow| {
-                dialog.close();
-                if let Some(window) = window.upgrade() {
-                    window.open_conversation(&row.widget_name());
-                }
-            }
-        };
-        {
-            let (rows, open) = (rows.clone(), open.clone());
-            entry.connect_activate(move |_| {
-                if let Some(row) = rows.selected_row() {
-                    open(&row);
-                }
-            });
-        }
-        rows.connect_row_activated(move |_, row| open(row));
-        dialog.present(Some(self));
-    }
-
-    fn show_shortcuts(&self) {
-        let page = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(18)
-            .margin_start(12)
-            .margin_end(12)
-            .margin_top(12)
-            .margin_bottom(18)
-            .build();
-        for group in GROUPS {
-            let section = adw::PreferencesGroup::builder().title(group.title).build();
-            for shortcut in group.shortcuts {
-                let row = adw::ActionRow::builder()
-                    .title(shortcut.title)
-                    .activatable(false)
-                    .build();
-                let label = gtk::accelerator_parse(shortcut.accel)
-                    .map(|(key, modifiers)| gtk::accelerator_get_label(key, modifiers))
-                    .unwrap_or_else(|| shortcut.accel.into());
-                let keys = gtk::Label::builder()
-                    .label(label.as_str())
-                    .valign(gtk::Align::Center)
-                    .build();
-                keys.add_css_class("keycap");
-                row.add_suffix(&keys);
-                section.add(&row);
-            }
-            page.append(&section);
-        }
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .child(&adw::Clamp::builder().maximum_size(520).child(&page).build())
-            .build();
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&scroller));
-        let dialog = adw::Dialog::builder()
-            .title("Keyboard Shortcuts")
-            .content_width(480)
-            .content_height(560)
-            .child(&view)
-            .build();
-        dialog.present(Some(self));
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortcutSpec {
+    pub keys: &'static str,
+    pub display: &'static str,
+    pub category: &'static str,
+    pub description: &'static str,
 }
 
-/// Indexes of the names that contain the (lowercased) query.
-fn matching(names: &[String], query: &str) -> Vec<i32> {
-    names
-        .iter()
-        .enumerate()
-        .filter(|(_, name)| name.contains(query))
-        .filter_map(|(at, _)| i32::try_from(at).ok())
-        .collect()
-}
+pub const SHORTCUTS: &[ShortcutSpec] = &[
+    ShortcutSpec {
+        keys: "ctrl-k",
+        display: "Ctrl+K",
+        category: "Navigation",
+        description: "Open Quick Switcher",
+    },
+    ShortcutSpec {
+        keys: "ctrl-\\",
+        display: "Ctrl+\\",
+        category: "Navigation",
+        description: "Toggle sidebar",
+    },
+    ShortcutSpec {
+        keys: "alt-up",
+        display: "Alt+Up / Alt+Down",
+        category: "Navigation",
+        description: "Switch to previous / next conversation",
+    },
+    ShortcutSpec {
+        keys: "ctrl-f",
+        display: "Ctrl+F",
+        category: "Navigation",
+        description: "Search messages in active conversation",
+    },
+    ShortcutSpec {
+        keys: "ctrl-l",
+        display: "Ctrl+L",
+        category: "Composer",
+        description: "Focus message composer",
+    },
+    ShortcutSpec {
+        keys: "ctrl-b",
+        display: "Ctrl+B / Ctrl+I",
+        category: "Composer",
+        description: "Toggle Bold / Italic formatting in composer",
+    },
+    ShortcutSpec {
+        keys: "ctrl-,",
+        display: "Ctrl+,",
+        category: "Application",
+        description: "Open Preferences",
+    },
+    ShortcutSpec {
+        keys: "ctrl-/",
+        display: "Ctrl+? / Ctrl+/",
+        category: "Help",
+        description: "Show keyboard shortcuts",
+    },
+    ShortcutSpec {
+        keys: "escape",
+        display: "Esc",
+        category: "Navigation",
+        description: "Close active thread drawer, search, or overlay",
+    },
+    ShortcutSpec {
+        keys: "ctrl-1",
+        display: "Ctrl+1 .. Ctrl+9",
+        category: "Accounts",
+        description: "Switch to account 1..9 in the account rail",
+    },
+    ShortcutSpec {
+        keys: "ctrl-shift-[",
+        display: "Ctrl+Shift+[ / ]",
+        category: "Accounts",
+        description: "Cycle previous / next account",
+    },
+    ShortcutSpec {
+        keys: "enter",
+        display: "Enter",
+        category: "Composer",
+        description: "Send message (Shift+Enter inserts a newline)",
+    },
+    ShortcutSpec {
+        keys: "up",
+        display: "Up Arrow",
+        category: "Composer",
+        description: "Edit your last sent message when the composer is empty",
+    },
+];
 
-fn select_first(rows: &gtk::ListBox, names: &[String], query: &str) {
-    let first = matching(names, query).first().copied();
-    rows.select_row(first.and_then(|at| rows.row_at_index(at)).as_ref());
-}
-
-fn move_selection(rows: &gtk::ListBox, names: &[String], query: &str, forward: bool) {
-    let visible = matching(names, query);
-    let current = rows.selected_row().map(|row| row.index());
-    let target = match current.and_then(|at| visible.iter().position(|&v| v == at)) {
-        Some(at) if forward => visible.get(at + 1),
-        Some(at) => at.checked_sub(1).and_then(|at| visible.get(at)),
-        None => visible.first(),
-    };
-    if let Some(row) = target.and_then(|&at| rows.row_at_index(at)) {
-        rows.select_row(Some(&row));
-    }
+/// Register all global application keyboard bindings.
+pub fn bind_global_shortcuts(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-k", QuickSwitcher, None),
+        KeyBinding::new("ctrl-\\", ToggleSidebar, None),
+        KeyBinding::new("escape", EscapeOverlay, None),
+        KeyBinding::new("ctrl-l", FocusComposer, None),
+        KeyBinding::new("ctrl-f", ToggleSearch, None),
+        KeyBinding::new("ctrl-,", OpenPreferences, None),
+        KeyBinding::new("ctrl-/", ShowShortcuts, None),
+        KeyBinding::new("shift-ctrl-/", ShowShortcuts, None),
+        KeyBinding::new("f1", ShowShortcuts, None),
+        KeyBinding::new("alt-up", PrevConversation, None),
+        KeyBinding::new("alt-down", NextConversation, None),
+        KeyBinding::new("shift-ctrl-[", PrevAccount, None),
+        KeyBinding::new("shift-ctrl-]", NextAccount, None),
+        KeyBinding::new("ctrl-1", SwitchAccount1, None),
+        KeyBinding::new("ctrl-2", SwitchAccount2, None),
+        KeyBinding::new("ctrl-3", SwitchAccount3, None),
+        KeyBinding::new("ctrl-4", SwitchAccount4, None),
+        KeyBinding::new("ctrl-5", SwitchAccount5, None),
+        KeyBinding::new("ctrl-6", SwitchAccount6, None),
+        KeyBinding::new("ctrl-7", SwitchAccount7, None),
+        KeyBinding::new("ctrl-8", SwitchAccount8, None),
+        KeyBinding::new("ctrl-9", SwitchAccount9, None),
+    ]);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::matching;
+    use super::SHORTCUTS;
+    use std::collections::HashSet;
 
     #[test]
-    fn matching_keeps_list_order() {
-        let names: Vec<String> = ["general", "design", "random"]
-            .iter()
-            .map(|name| name.to_string())
-            .collect();
-        assert_eq!(matching(&names, ""), vec![0, 1, 2]);
-        assert_eq!(matching(&names, "g"), vec![0, 1]);
-        assert_eq!(matching(&names, "zzz"), Vec::<i32>::new());
+    fn shortcut_table_entries_are_unique_and_documented() {
+        let mut seen = HashSet::new();
+        for entry in SHORTCUTS {
+            assert!(
+                !entry.keys.is_empty()
+                    && !entry.display.is_empty()
+                    && !entry.description.is_empty(),
+                "incomplete shortcut entry: {entry:?}"
+            );
+            assert!(
+                seen.insert(entry.keys),
+                "duplicate shortcut key binding: {}",
+                entry.keys
+            );
+        }
     }
 }
