@@ -41,6 +41,14 @@
 {{- fail (printf "store.auth.%s is required when store.enabled=true" $key) -}}
 {{- end -}}
 {{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*(kb|mb|gb)$" (toString .Values.store.maxMemory)) -}}
+{{- fail "store.maxMemory must be a whole number of kb, mb or gb, for example 128mb: the store does not start with a Kubernetes quantity such as 128Mi" -}}
+{{- end -}}
+{{- range $key := list "downAfterMilliseconds" "failoverTimeoutMilliseconds" -}}
+{{- if lt (int (index $.Values.store.sentinel $key)) 1 -}}
+{{- fail (printf "store.sentinel.%s must be a number of milliseconds above 0" $key) -}}
+{{- end -}}
+{{- end -}}
 {{- if gt (len .Release.Name) 37 -}}
 {{- fail "release name must be at most 37 characters when store.enabled=true: the sentinels' StatefulSet adds to it in labels of at most 63" -}}
 {{- end -}}

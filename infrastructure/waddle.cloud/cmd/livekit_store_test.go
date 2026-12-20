@@ -3,6 +3,8 @@ package cmd
 import (
 	"io"
 	"maps"
+	"os"
+	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
@@ -168,12 +170,19 @@ func TestLivekitStorePodsAreHardened(t *testing.T) {
 }
 
 func TestLivekitStoreProbesAreDistinctAndAskTheStore(t *testing.T) {
+	script, err := os.ReadFile(livekitChartPath + "/files/store/store.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for name, pod := range livekitStorePods(t) {
 		container := pod.Containers[0]
 		probes := map[string]*corev1.Probe{"startup": container.StartupProbe, "readiness": container.ReadinessProbe, "liveness": container.LivenessProbe}
 		for kind, probe := range probes {
 			if probe == nil || probe.Exec == nil || !slices.Contains(probe.Exec.Command, "probe") {
 				t.Fatalf("%s %s probe must ask the store itself, not only find an open port: %+v", name, kind, probe)
+			}
+			if check := probe.Exec.Command[len(probe.Exec.Command)-1]; !strings.Contains(string(script), "\n    "+check+")") {
+				t.Errorf("store.sh does not know the %s probe %q of %s", kind, check, name)
 			}
 			if probe.TimeoutSeconds <= 0 || probe.TimeoutSeconds >= probe.PeriodSeconds || probe.FailureThreshold <= 0 {
 				t.Errorf("%s %s probe needs explicit timings with the timeout below the period, got %+v", name, kind, probe)
@@ -196,6 +205,16 @@ func TestLivekitStoreProbesAreDistinctAndAskTheStore(t *testing.T) {
 		if frozen := int64(live.PeriodSeconds*live.FailureThreshold+live.TimeoutSeconds) + *live.TerminationGracePeriodSeconds; frozen > 30 {
 			t.Errorf("%s can stay frozen for %ds", name, frozen)
 		}
+	}
+}
+
+// A misspelled probe must not pass for a healthy pod.
+func TestLivekitStoreScriptRefusesAnUnknownProbe(t *testing.T) {
+	probe := exec.Command("sh", livekitChartPath+"/files/store/store.sh", "probe", "store-lives")
+	probe.Env = []string{"STORE_PASSWORD=x", "STORE_SENTINEL_PASSWORD=x"}
+	out, err := probe.CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "store-lives") {
+		t.Fatalf("expected a failure naming the probe, got %v: %s", err, out)
 	}
 }
 
@@ -260,7 +279,7 @@ func TestLivekitStorePolicyAdmitsOnlyThisRelease(t *testing.T) {
 	objects := renderLivekitObjects(t, livekitStoreOn...)
 	policy := livekitObject[livekitStorePolicy](t, objects, "CiliumNetworkPolicy/tenant-a-store-policy").Spec
 	pod := func(name, instance, component string) map[string]string {
-		labels := map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/instance": instance}
+		labels := map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/instance": instance, "io.kubernetes.pod.namespace": "livekit-test"}
 		if component != "" {
 			labels["app.kubernetes.io/component"] = component
 		}
@@ -283,10 +302,13 @@ func TestLivekitStorePolicyAdmitsOnlyThisRelease(t *testing.T) {
 		"another release's recorder": {pod("livekit-sfu-recorder", "tenant-b", "recorder"), false},
 		"another release's store":    {pod("livekit-sfu-store", "tenant-b", "store"), false},
 		"this release's coturn":      {pod("livekit-sfu-coturn", "tenant-a", "coturn"), false},
-		"an unrelated pod":           {map[string]string{"app": "web"}, false},
+		"an unrelated pod":           {map[string]string{"app": "web", "io.kubernetes.pod.namespace": "livekit-test"}, false},
 	} {
 		admitted := []string{}
 		for _, rule := range policy.Ingress {
+			if len(rule.FromEndpoints) == 0 {
+				t.Fatal("an ingress rule without fromEndpoints admits everyone")
+			}
 			for _, from := range rule.FromEndpoints {
 				if from.matches(test.labels) {
 					for _, port := range rule.ToPorts[0].Ports {
@@ -307,6 +329,9 @@ func TestLivekitStorePolicyAdmitsOnlyThisRelease(t *testing.T) {
 	// The store's pods reach each other and DNS, and nothing else.
 	var egress []string
 	for _, rule := range policy.Egress {
+		if len(rule.ToEndpoints) == 0 {
+			t.Fatal("an egress rule without toEndpoints reaches everything")
+		}
 		for _, to := range rule.ToEndpoints {
 			target := "other"
 			if to.matches(pod("livekit-sfu-store", "tenant-a", "store")) && to.matches(pod("livekit-sfu-store", "tenant-a", "store-sentinel")) &&
@@ -380,6 +405,10 @@ func TestLivekitStoreRejectsUnusableValues(t *testing.T) {
 		{"store.probes.readiness.terminationGracePeriodSeconds=5", "store.probes.readiness.terminationGracePeriodSeconds"},
 		{"store.probes.liveness=null", "store.probes.liveness"},
 		{"store.probes.startup.tcpSocket.port=6379", "store.probes.startup.tcpSocket"},
+		{"store.maxMemory=128Mi", "store.maxMemory"},
+		{"store.maxMemory=134217728", "store.maxMemory"},
+		{"store.sentinel.downAfterMilliseconds=null", "store.sentinel.downAfterMilliseconds"},
+		{"store.sentinel.failoverTimeoutMilliseconds=0", "store.sentinel.failoverTimeoutMilliseconds"},
 	} {
 		t.Run(test.override, func(t *testing.T) {
 			args := []string{"-f", "testdata/livekit-sfu/tenant-a.yaml"}

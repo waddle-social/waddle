@@ -204,8 +204,8 @@ store:
 | `store.image.repository`, `store.image.tag` | `valkey/valkey`, `9.2.2@sha256:…` | Pinned [like the SFU's image](#image). |
 | `store.auth.existingSecret` | none, required | Secret with both passwords. |
 | `store.auth.passwordKey`, `store.auth.sentinelPasswordKey` | `password`, `sentinel-password` | Its keys. |
-| `store.persistence.size`, `store.persistence.storageClassName` | `1Gi`, the cluster's default | One volume for each of the 5 pods. Kubernetes does not change them on an existing store. |
-| `store.maxMemory` | `128mb` | The store refuses writes above it. At most half of `store.resources.limits.memory`. |
+| `store.persistence.size`, `store.persistence.storageClassName` | `1Gi`, the cluster's default | One volume for each of the 5 pods. Keep them once the store runs: Kubernetes refuses to change them, and the whole upgrade of the release fails. See [Resize the volumes](#resize-the-volumes). |
+| `store.maxMemory` | `128mb` | In `kb`, `mb` or `gb`. The store refuses writes above it. At most half of `store.resources.limits.memory`. |
 | `store.sentinel.downAfterMilliseconds` | 5000 | Silence before the primary is replaced. |
 | `store.sentinel.failoverTimeoutMilliseconds` | 5000 | A failed election is repeated after twice this. |
 | `store.resources`, `store.sentinel.resources` | see `values.yaml` | For each data pod and each sentinel. |
@@ -267,7 +267,7 @@ same for data pods and sentinels.
 
 | Probe | Data pod | Sentinel | Timing |
 | --- | --- | --- | --- |
-| startup | answers `PING` | answers `PING` | 145 s or more. A pod can ask three sentinels that do not answer for 2 s each, 11 times (66 s), and then loads at most `maxMemory`. |
+| startup | answers `PING` | answers `PING` | 145 s or more. A pod can ask three sentinels that do not answer for 2 s each, 11 times, a second apart (76 s), and then loads at most `maxMemory`. |
 | readiness | answers `PING`, and is the primary or a replica in sync | `SENTINEL ckquorum`: it sees enough sentinels for an election | 2 misses, 5 s apart |
 | liveness | answers `PING`, or is loading its data | answers `PING` | 4 misses, 5 s apart, then killed after 3 s |
 
@@ -285,6 +285,12 @@ restart would stop at the first pod.
 ```sh
 kubectl -n livekit delete pod -l app.kubernetes.io/instance=tenant-a,app.kubernetes.io/name=livekit-sfu-store
 ```
+
+### Resize the volumes
+
+Kubernetes does not let a StatefulSet change its volumes. Replace the store, in
+a window with no calls: [turn it off](#the-store) and delete its volumes, then
+turn it on with the new size. The new store starts empty.
 
 ## Rules for future components
 
@@ -453,13 +459,15 @@ derived from the Flux settings and has not been tried on the cluster.
 
 ### The store
 
-Nothing depends on the store until #1535, so it can be rolled back at any time
+Nothing depends on the store until #1535, so it can be turned off at any time
 and no call notices. Once the SFU uses it, take the SFU off the store first,
 in a window with no calls: an SFU whose store is gone does not start.
 
-- **Turn it off:** set `store.enabled: false`, or go back to a chart version
-  before 0.6.0. The SFU pod stays. The volumes stay too, and a store that is
-  turned on again continues with the old data. Delete them if it should not:
+- **Turn it off:** set `store.enabled: false`. The SFU pod stays. Going back to
+  a chart version before 0.6.0 also removes the store, but replaces the SFU
+  pod, as every change of the chart version does. The volumes stay in both
+  cases, and a store that is turned on again continues with the old data.
+  Delete them if it should not:
 
   ```sh
   kubectl -n livekit delete pvc -l app.kubernetes.io/instance=tenant-a,app.kubernetes.io/name=livekit-sfu-store

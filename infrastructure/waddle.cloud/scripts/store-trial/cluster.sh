@@ -106,9 +106,10 @@ for release in a b; do
 done
 
 start=$(now)
-# The port opens the SFU's own policy, so that the store's can be tried.
+# Release a's SFU may leave its own policy, and release b has none. So only the
+# policy of release a's store decides what reaches it.
 install_release a tenant-a --set networkPolicy.storePort=6379
-install_release b tenant-b --set networkPolicy.storePort=6379
+install_release b tenant-b --set networkPolicy.enabled=false
 all_ready
 all_ready b
 say "both stores ready after $(since "$start"), primary $(primary), $(roles)"

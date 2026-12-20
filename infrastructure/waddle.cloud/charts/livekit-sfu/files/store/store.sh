@@ -147,6 +147,10 @@ probe() {
     sentinel-live) [ "$(local_sentinel PING)" = PONG ] ;;
     # It sees enough other sentinels to agree on a failover.
     sentinel-ready) local_sentinel SENTINEL ckquorum "$STORE_PRIMARY_NAME" | grep -q '^OK' ;;
+    *)
+      echo >&2 "unknown probe $1"
+      return 2
+      ;;
   esac
 }
 

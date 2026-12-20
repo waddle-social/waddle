@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
 import statistics
 import subprocess
@@ -95,11 +96,12 @@ class Trial:
         return int(run("docker", "port", f"{self.id}-{name}", str(port)).stdout.split(":")[1])
 
     def cleanup(self):
-        for name in self.containers:
-            run("docker", "rm", "-f", "-v", f"{self.id}-{name}", check=False)
-        for volume in self.volumes:
-            run("docker", "volume", "rm", "-f", volume, check=False)
-        run("docker", "network", "rm", self.id, check=False)
+        for command in [*(("rm", "-f", "-v", f"{self.id}-{name}") for name in self.containers),
+                        *(("volume", "rm", "-f", volume) for volume in self.volumes), ("network", "rm", self.id)]:
+            try:
+                run("docker", *command)
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                log(f"could not clean up: {error}")
 
     # Store
 
@@ -146,18 +148,19 @@ class Trial:
 
     # SFU
 
-    def redis_config(self, sentinel_password=True):
-        return {"sentinel_master_name": RELEASE,
-                "sentinel_addresses": [f"{dns(pod)}:26379" for pod in SENTINELS],
-                "password": self.store_password,
-                **({"sentinel_password": self.sentinel_password} if sentinel_password else {})}
+    def redis_config(self):
+        """What the chart puts in the ConfigMap <release>-store-connection: no passwords."""
+        return {"sentinel_master_name": RELEASE, "sentinel_addresses": [f"{dns(pod)}:26379" for pod in SENTINELS]}
 
     def start_sfu(self, name="sfu", sentinel_password=True):
         config = {"port": 7880, "rtc": {"udp_port": 7882, "tcp_port": 7881,
                   "use_external_ip": False}, "room": {"empty_timeout": 5, "departure_timeout": 5},
-                  "redis": self.redis_config(sentinel_password)}
+                  "redis": self.redis_config()}
+        passwords = {"LIVEKIT_REDIS_PASSWORD": self.store_password}
+        if sentinel_password:
+            passwords["LIVEKIT_REDIS_SENTINEL_PASSWORD"] = self.sentinel_password
         self.start(name, "-p", "127.0.0.1::7880", "-e", f"LIVEKIT_KEYS={self.api_key}: {self.api_secret}", "-e", f"LIVEKIT_CONFIG={json.dumps(config)}",
-                   self.options.sfu_image)
+                   *[part for name, value in passwords.items() for part in ("-e", f"{name}={value}")], self.options.sfu_image)
 
     def token(self, identity="", **video):
         def part(value):
@@ -387,7 +390,8 @@ def trial_run(trial):
     output.chmod(0o777)
     trial.start("recorder", "--cap-add", "SYS_ADMIN", "--shm-size", "1g", "-v", f"{output}:/out", "-e", "EGRESS_CONFIG_BODY=" + json.dumps({
         "api_key": trial.api_key, "api_secret": trial.api_secret, "ws_url": f"ws://{trial.id}-sfu:7880", "insecure": True,
-        "redis": trial.redis_config()}), options.recorder_image)
+        "redis": {**trial.redis_config(), "password": trial.store_password, "sentinel_password": trial.sentinel_password}}),
+                options.recorder_image)
     recording = wait_for("the recording to start", lambda: trial.api(
         "StartRoomCompositeEgress", "Egress", room_name=room, layout="grid", file_outputs=[{"filepath": "/out/call.mp4"}]),
         timeout=90, interval=2)["egress_id"]
@@ -451,6 +455,9 @@ def main():
     parser.add_argument("--rounds", type=int, default=3, help="failovers of each kind (default 3)")
     parser.add_argument("--keep", action="store_true", help="leave everything running, to look at it")
     options = parser.parse_args()
+    # Python stops at these without running the cleanup below.
+    for stop in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(stop, lambda number, _: sys.exit(128 + number))
     with tempfile.TemporaryDirectory(prefix="store-trial-") as work:
         trial = Trial(options, Path(work).resolve())
         try:

@@ -178,6 +178,9 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			case "CiliumNetworkPolicy":
 				inventory.storePolicy = resource.Spec.EndpointSelector.MatchLabels
 				for _, rule := range resource.Spec.Ingress {
+					if len(rule.FromEndpoints) == 0 {
+						t.Fatalf("a rule of %s admits everyone", resource.Metadata.Name)
+					}
 					for _, from := range rule.FromEndpoints {
 						inventory.storeAdmits = append(inventory.storeAdmits, from.MatchLabels)
 					}
