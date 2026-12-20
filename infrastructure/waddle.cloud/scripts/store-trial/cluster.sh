@@ -1,0 +1,225 @@
+#!/usr/bin/env bash
+# Install two releases of the chart with the store on in a throwaway kind
+# cluster with Cilium, and break the first one's store. See README.md.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+node_image=${NODE_IMAGE:-kindest/node:v1.35.8}
+cilium_version=${CILIUM_VERSION:-1.19.1}
+cluster=waddle-store-trial-$RANDOM
+node=$cluster-control-plane
+work=$(mktemp -d)
+# Never the user's kubeconfig: every command here goes to the new cluster.
+export KUBECONFIG=$work/kubeconfig
+ns=calls
+
+finish() {
+  status=$?
+  if [ "${KEEP:-}" = 1 ]; then
+    echo "kept: kind cluster $cluster, kubeconfig $KUBECONFIG"
+  else
+    kind delete cluster --name "$cluster"
+    rm -rf "$work"
+  fi
+  exit "$status"
+}
+trap finish EXIT
+
+k() { kubectl -n "$ns" "$@"; }
+say() { echo "[$(date +%H:%M:%S)] $*"; }
+now() { python3 -c 'import time; print(time.time())'; }
+since() { python3 -c 'import sys, time; print(f"{time.time() - float(sys.argv[1]):.1f} s")' "$1"; }
+fail() {
+  say "FAILED: $*"
+  k get pods -o wide || true
+  exit 1
+}
+
+# store POD COMMAND...: ask a data pod, with the password it was started with.
+store() {
+  local pod=$1
+  shift
+  # shellcheck disable=SC2016 # expands in the pod
+  k exec "$pod" -c store -- sh -c 'VALKEYCLI_AUTH=$STORE_PASSWORD timeout 2 valkey-cli "$@"' sh "$@" 2>/dev/null
+}
+# The data pod that the first sentinel to answer calls the primary.
+primary() {
+  local i
+  for i in 0 1 2; do
+    # shellcheck disable=SC2016
+    k exec "a-store-sentinel-$i" -c sentinel -- sh -c \
+      'VALKEYCLI_AUTH=$STORE_SENTINEL_PASSWORD timeout 2 valkey-cli -p 26379 SENTINEL get-master-addr-by-name a' 2>/dev/null |
+      sed -n '1s/\..*//p' | grep . && return
+  done
+  return 1
+}
+other() { [ "$1" = a-store-0 ] && echo a-store-1 || echo a-store-0; }
+until_primary() {
+  local want=$1 deadline=$((SECONDS + 120))
+  until [ "$(primary || true)" = "$want" ] && [ "$(store "$want" ROLE | head -1)" = master ]; do
+    [ $SECONDS -lt $deadline ] || fail "$want did not become the primary"
+    sleep 0.3
+  done
+}
+all_ready() { # [RELEASE]: 5 ready pods, and none still stopping
+  local deadline=$((SECONDS + 240))
+  until [ "$(k get pods -l "app.kubernetes.io/instance=${1:-a},app.kubernetes.io/name=livekit-sfu-store" -o json | jq '[.items[]
+      | select(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')" = 5 ]; do
+    [ $SECONDS -lt $deadline ] || fail "the store of release ${1:-a} is not ready"
+    sleep 0.5
+  done
+  k rollout status "statefulset/${1:-a}-store" --timeout 180s >/dev/null
+}
+roles() { for i in 0 1; do echo "a-store-$i=$(store "a-store-$i" ROLE | head -1)"; done | paste -sd' ' -; }
+keep() { [ "$(store "$(primary)" SET trial:marker "$1")" = OK ] || fail "the primary refuses writes"; }
+kept() { [ "$(store "$(primary)" GET trial:marker)" = "$1" ] || fail "the store lost what was written before: $1"; }
+# The process of a data pod, from the node.
+signal() { docker exec "$node" sh -c "kill -$1 \$(crictl inspect \$(crictl ps -q --label io.kubernetes.pod.name=$2) | jq .info.pid)"; }
+
+say "creating $cluster"
+cat >"$work/kind.yaml" <<KIND
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+KIND
+kind create cluster --name "$cluster" --image "$node_image" --config "$work/kind.yaml" --quiet
+helm install cilium cilium --repo https://helm.cilium.io --version "$cilium_version" -n kube-system \
+  --set operator.replicas=1 --set ipam.mode=kubernetes --wait --timeout 10m >/dev/null
+kubectl create namespace "$ns" >/dev/null
+
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=turn.example -keyout "$work/tls.key" -out "$work/tls.crt" 2>/dev/null
+install_release() {
+  local release=$1 values=$2
+  shift 2
+  helm upgrade --install "$release" charts/livekit-sfu -n "$ns" -f "cmd/testdata/livekit-sfu/$values.yaml" \
+    --set store.enabled=true --set "store.auth.existingSecret=$release-store-auth" "$@" >/dev/null
+}
+for release in a b; do
+  k create secret generic "$release-store-auth" --from-literal "password=$(openssl rand -hex 24)" \
+    --from-literal "sentinel-password=$(openssl rand -hex 24)" >/dev/null
+  k create secret tls "turn-$release-tls" --cert "$work/tls.crt" --key "$work/tls.key" >/dev/null
+done
+
+start=$(now)
+install_release a tenant-a
+install_release b tenant-b
+all_ready
+all_ready b
+say "both stores ready after $(since "$start"), primary $(primary), $(roles)"
+[ "$(primary)" = a-store-0 ] || fail "a new store must start with the first pod as primary"
+k rollout status deployment/a --timeout 180s >/dev/null && say "the SFU of release a is ready, not connected to its store"
+sfu=$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)
+
+say "== network policy"
+reach() { # POD_LABELS HOST PORT: open, or closed
+  k run "probe-$RANDOM" --rm -i --quiet --restart Never --labels "$1" --image "$image" --command -- \
+    timeout 5 valkey-cli -h "$2" -p "$3" PING 2>&1 | grep NOAUTH >/dev/null && echo open || echo closed
+}
+image=$(k get pod a-store-0 -o jsonpath='{.spec.containers[0].image}')
+expect_reach() {
+  local got
+  got=$(reach "$2" "$3" "$4")
+  say "$1 -> $3:$4 is $got"
+  [ "$got" = "$5" ] || fail "expected $5"
+}
+for port in 6379 26379; do
+  host=a-store-0.a-store
+  [ $port = 6379 ] || host=a-store-sentinel-0.a-store-sentinel
+  expect_reach "the recorder of release a" app.kubernetes.io/instance=a,app.kubernetes.io/component=recorder $host $port open
+  expect_reach "the recorder of release b" app.kubernetes.io/instance=b,app.kubernetes.io/component=recorder $host $port closed
+  expect_reach "an unrelated pod" app=unrelated $host $port closed
+done
+
+say "== delete the primary's pod (as an update or a drain does)"
+old=$(primary) new=$(other "$(primary)")
+keep deleted
+address=$(k get pod "$old" -o jsonpath='{.status.podIP}')
+start=$(now)
+k delete pod "$old" --wait=false >/dev/null
+until_primary "$new"
+say "$new took over after $(since "$start")"
+all_ready
+kept deleted
+say "$old came back with address $(k get pod "$old" -o jsonpath='{.status.podIP}'), was $address: $(roles)"
+
+say "== kill the primary's process"
+old=$(primary)
+keep killed
+start=$(now)
+signal KILL "$old"
+sleep 10
+all_ready
+kept killed
+say "ready after $(since "$start"), primary was $old, is $(primary): $(roles)"
+
+say "== freeze the primary's process"
+old=$(primary) new=$(other "$(primary)")
+keep frozen
+restarts=$(k get pod "$old" -o jsonpath='{.status.containerStatuses[0].restartCount}')
+start=$(now)
+signal STOP "$old"
+until_primary "$new"
+say "$new took over after $(since "$start")"
+until [ "$(k get pod "$old" -o jsonpath='{.status.containerStatuses[0].restartCount}')" -gt "$restarts" ]; do sleep 0.5; done
+say "kubelet restarted the frozen $old after $(since "$start")"
+all_ready
+kept frozen
+say "$(roles)"
+
+# The second pod must be the primary now, or the next checks prove nothing:
+# a full restart has to bring back the last primary, not the first pod.
+if [ "$(primary)" = a-store-0 ]; then
+  k delete pod a-store-0 >/dev/null
+  until_primary a-store-1
+  all_ready
+fi
+
+say "== delete all 5 pods at once"
+keep everything
+start=$(now)
+k delete pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --wait=false >/dev/null
+sleep 5
+all_ready
+until_primary a-store-1
+kept everything
+say "ready after $(since "$start"): $(roles)"
+
+say "== restart the node"
+keep node
+start=$(now)
+docker restart "$node" >/dev/null
+until kubectl get --raw /readyz >/dev/null 2>&1; do sleep 1; done
+kubectl -n kube-system rollout status daemonset/cilium --timeout 300s >/dev/null
+sleep 15
+all_ready
+last=$(primary)
+kept node
+say "ready after $(since "$start"), primary was a-store-1, is $last: $(roles)"
+
+say "== update the store while it is written to"
+(
+  while [ ! -e "$work/stop" ]; do
+    for pod in a-store-0 a-store-1; do store "$pod" SET trial:writes "$(now)" || true; done | grep OK >/dev/null || now >>"$work/refused"
+  done
+) &
+writer=$!
+keep updated
+install_release a tenant-a --set store.maxMemory=100mb
+all_ready
+touch "$work/stop"
+wait "$writer"
+kept updated
+say "updated, $(wc -l <"$work/refused" 2>/dev/null || echo 0) rounds of writes refused: $(roles)"
+
+say "== turn the store off, and on again"
+helm upgrade a charts/livekit-sfu -n "$ns" -f cmd/testdata/livekit-sfu/tenant-a.yaml >/dev/null
+k wait pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --for delete --timeout 120s >/dev/null
+[ "$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)" = "$sfu" ] || fail "the SFU pod was replaced"
+say "store gone, SFU pod untouched, $(k get pvc -l app.kubernetes.io/instance=a --no-headers | wc -l | tr -d ' ') volumes left"
+install_release a tenant-a
+sleep 5
+all_ready
+kept updated
+say "store back with its data: $(roles)"
+say PASSED
