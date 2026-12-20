@@ -82,8 +82,8 @@ time limit. We read this, and did not prove it with a changed client.
 - **A data pod believes two sentinels, not one.** After all pods were replaced
   together, one outdated answer left two primaries for a short time.
 - **Changed scripts get a new ConfigMap.** With a fixed name, running pods saw a
-  renamed probe before they were replaced. In 2 to 3 minutes, all 5 were
-  restarted.
+  renamed probe before they were replaced. Within 90 seconds, all 5
+  were restarted.
 - **No `min-replicas-to-write`.** With 1, the store refuses every write when
   its only replica is gone (`NOREPLICAS`), which is the case after each
   failover. The price is that an old primary that was cut off accepts writes
