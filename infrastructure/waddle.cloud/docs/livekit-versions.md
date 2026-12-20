@@ -40,7 +40,7 @@ before the required PR smoke check can run.
 | Web | `livekit-client` and `@livekit/track-processors` in `chat/package.json` with root `bun.lock`. |
 | Android | `io.livekit:livekit-android` through the shared `livekit` version in `apps/android/gradle/libs.versions.toml`. |
 | Apple | Exact `packages.LiveKit.exactVersion` in `apps/apple/project.yml`, the XcodeGen project and its workspace `Package.resolved`, including the WebRTC and FFI pins. |
-| Linux | `livekit` in `apps/linux/Cargo.lock` plus `Cargo.toml` when the current range needs changing. |
+| Linux | `livekit` in `apps/linux/Cargo.lock` plus `Cargo.toml` when the current range needs changing. A `[[patch.unused]]` entry in the lock means the update dropped our patched `livekit-net`: update `apps/linux/vendor/livekit-net` in the same PR (see its `VENDORED.md`). |
 
 As each companion lands, put its image in `coturn.image`, `store.image`,
 `recorder.image` or `captioning-worker.image` under the chart's values.
