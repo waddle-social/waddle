@@ -496,6 +496,7 @@ mod tests {
             crate::db::Value::Integer(0),
             crate::db::Value::NullText,
             crate::db::Value::NullInteger,
+            crate::db::Value::Text("outsiders".to_string()),
         ];
 
         let record = parse_channel_record(&row).expect("catalog row");
