@@ -129,10 +129,11 @@ pub(super) async fn check_room_command_gate(
 pub(super) enum RoomCommandStep {
     /// To discover it or to start it.
     Offer,
-    /// To submit the form it was given. Another moderator may have raised
-    /// the waiting room to its highest level in the meantime, so that
-    /// command's own handler answers for the level.
-    Completion,
+    /// To submit or cancel the form it was given, in the session it opened.
+    /// Another moderator may have raised the waiting room to its highest
+    /// level in the meantime, so that command's own handler answers for the
+    /// level.
+    Continuation,
 }
 
 /// Evaluate both lock commands against one snapshot so a transition
@@ -187,7 +188,7 @@ impl HostControls {
         match node {
             NS_CALL_LOCK if !self.locked => self.eligibility,
             NS_CALL_UNLOCK if self.locked => self.eligibility,
-            NS_CALL_WAITING_ROOM if self.raisable || step == RoomCommandStep::Completion => {
+            NS_CALL_WAITING_ROOM if self.raisable || step == RoomCommandStep::Continuation => {
                 self.eligibility
             }
             NS_CALL_MUTE_ALL | NS_CALL_REMOVE => self.eligibility,

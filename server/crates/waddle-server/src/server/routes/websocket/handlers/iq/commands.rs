@@ -219,11 +219,13 @@ pub(super) async fn handle_command_iq(
         CommandBoundary::MucRoom => {
             match exact_bare_muc_room_target(request_iq, targets.muc_domain) {
                 Some(room) => {
-                    let step = match command.action {
-                        Some(waddle_xmpp::commands::Action::Complete) => {
-                            RoomCommandStep::Completion
-                        }
-                        _ => RoomCommandStep::Offer,
+                    // Not by its action: in a session `execute`, or none, is
+                    // the action the form named (XEP-0050 §3.4).
+                    let registry = &state.deps.protocol.command_registry;
+                    let step = if registry.continues_session(&command, &sender_jid).await {
+                        RoomCommandStep::Continuation
+                    } else {
+                        RoomCommandStep::Offer
                     };
                     if let Err(error) =
                         room_command_eligibility(state, &room, bound_jid, &node, step)

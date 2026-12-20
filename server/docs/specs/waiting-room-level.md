@@ -40,7 +40,8 @@ JID, for a live moderator of a live room call whose level is below `everyone`.
 
 1. `execute` returns a form with the levels above the one in force (`level`)
    and a hidden `call`, which names this call.
-2. `complete` submits both fields.
+2. `complete` submits both fields. So does `execute`, or no action at all, in the
+   session of that form (XEP-0050 §3.4). `cancel` ends the session.
 
 | Submission | Answer |
 | --- | --- |
@@ -53,7 +54,9 @@ JID, for a live moderator of a live room call whose level is below `everyone`.
 
 Two moderators can have the form open at once. When one has raised the call to
 `everyone`, the command is no longer offered, but the other's submission is still
-answered by this table.
+answered by this table, and `cancel` still works. That holds only in a session the
+requester opened. With an unknown session id, or somebody else's, the answer is
+that of a command which is not offered, `<item-not-found/>`.
 
 The raise is on the call's binding (`call_sfu_bindings.waiting_room_raise`), so
 it ends with the call. Nothing takes a raise back.

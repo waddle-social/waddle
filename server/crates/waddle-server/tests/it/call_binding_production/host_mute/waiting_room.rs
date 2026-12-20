@@ -11,7 +11,8 @@ use waddle_sfu::Identity;
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::admin::NS_CALL_WAITING_ROOM;
-use waddle_xmpp::muc::WaitingRoomLevel;
+use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
+use waddle_xmpp::muc::{WaitingRoomLevel, DATA_FORMS_NS, MUC_ROOMCONFIG_NS, NS_MUC_OWNER};
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType, FromElement, ToElement};
 use waddle_xmpp::xep::xep0050::{Action, Command, Status, NS_COMMANDS};
 use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
@@ -25,8 +26,6 @@ use super::super::{call_id, member};
 use super::races::set_role;
 use super::{completion_note, live_mute_fixture};
 use crate::xep0050_call_mute_all_ws::{assert_error, discover};
-
-const LEVEL: &str = "{urn:waddle:roomconfig}waitingroom";
 
 async fn send(client: &mut WsXmppClient, payload: minidom::Element) -> Iq {
     round_trip(
@@ -79,26 +78,34 @@ async fn offer(client: &mut WsXmppClient) -> Offer {
 }
 
 async fn submit(client: &mut WsXmppClient, offer: Offer, level: &str) -> Iq {
+    answer(client, &offer, Some(Action::Complete), level).await
+}
+
+/// Send the form of `offer` back with `action`, which may be left out.
+async fn answer(
+    client: &mut WsXmppClient,
+    offer: &Offer,
+    action: Option<Action>,
+    level: &str,
+) -> Iq {
     let form = DataForm::new(FormType::Submit)
         .add_field(Field::form_type(NS_CALL_WAITING_ROOM))
         .add_field(Field::hidden("call", &offer.call))
         .add_field(Field::new("level", FieldType::ListSingle).with_value(level));
-    let command = Command::new(NS_CALL_WAITING_ROOM)
-        .with_session_id(offer.session)
-        .with_action(Action::Complete)
+    let mut command = Command::new(NS_CALL_WAITING_ROOM)
+        .with_session_id(offer.session.clone())
         .with_form(form);
+    command.action = action;
     send(client, command.to_element()).await
 }
 
 /// Set the room's own level through its owner configuration form.
 async fn set_room_level(owner: &mut WsXmppClient, level: &str) {
-    let query = minidom::Element::builder("query", "http://jabber.org/protocol/muc#owner")
+    let query = minidom::Element::builder("query", NS_MUC_OWNER)
         .append(
             DataForm::new(FormType::Submit)
-                .add_field(Field::form_type(
-                    "http://jabber.org/protocol/muc#roomconfig",
-                ))
-                .add_field(Field::new(LEVEL, FieldType::ListSingle).with_value(level))
+                .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
+                .add_field(Field::new(FIELD_WAITING_ROOM, FieldType::ListSingle).with_value(level))
                 .to_element(),
         )
         .build();
@@ -175,7 +182,7 @@ async fn a_moderator_raises_the_level_for_the_live_call() {
     };
     assert!(info
         .children()
-        .any(|feature| feature.attr("var") == Some("jabber:x:data")));
+        .any(|feature| feature.attr("var") == Some(DATA_FORMS_NS)));
 
     let form = offer(&mut host).await;
     assert_eq!(form.levels, ["everyone"]);
@@ -273,6 +280,129 @@ async fn the_second_of_two_raises_to_the_highest_level_succeeds() {
     // There is still nothing to open a form for.
     assert!(!offers_raise(&mut host).await);
     assert_error(open_form(&mut host).await, DefinedCondition::ItemNotFound);
+}
+
+/// XEP-0050 §3.4: `execute`, which is also what no action means (§2.4), is the
+/// action the form's `<actions execute='complete'/>` names.
+#[tokio::test]
+async fn a_form_opened_before_the_highest_raise_is_answered_by_its_default_action() {
+    let (fixture, mut host, _, binding) = live_mute_fixture().await;
+    let (first, by_default, by_execute, lower) = (
+        offer(&mut host).await,
+        offer(&mut host).await,
+        offer(&mut host).await,
+        offer(&mut host).await,
+    );
+    completion_note(submit(&mut host, first, "everyone").await);
+
+    completion_note(answer(&mut host, &by_default, None, "everyone").await);
+    completion_note(answer(&mut host, &by_execute, Some(Action::Execute), "everyone").await);
+    assert_error(
+        answer(&mut host, &lower, None, "outsiders").await,
+        DefinedCondition::NotAcceptable,
+    );
+
+    assert_eq!(raises(&fixture, &binding).await.len(), 1);
+}
+
+/// XEP-0050 §3.4: "The action "cancel" is always allowed."
+#[tokio::test]
+async fn a_form_opened_before_the_highest_raise_can_be_cancelled() {
+    let (_fixture, mut host, _, _) = live_mute_fixture().await;
+    let (first, left_open) = (offer(&mut host).await, offer(&mut host).await);
+    completion_note(submit(&mut host, first, "everyone").await);
+
+    let cancelled = answer(&mut host, &left_open, Some(Action::Cancel), "everyone").await;
+
+    let Iq::Result {
+        payload: Some(payload),
+        ..
+    } = cancelled
+    else {
+        panic!("expected a cancelled command: {cancelled:?}");
+    };
+    let command = Command::from_element(&payload).expect("command");
+    assert_eq!(command.status, Some(Status::Canceled));
+    assert_eq!(command.session_id, Some(left_open.session.clone()));
+    // Its session is over, so there is nothing left to continue.
+    assert_error(
+        answer(&mut host, &left_open, None, "everyone").await,
+        DefinedCondition::ItemNotFound,
+    );
+}
+
+/// An unknown session and another moderator's get one and the same answer,
+/// and that of a command which is not offered once nothing is left to raise.
+#[tokio::test]
+async fn a_session_the_requester_did_not_open_continues_nothing() {
+    let (fixture, mut host, _, binding) = live_mute_fixture().await;
+    let mut bob = fixture.client("bob").await;
+    join_room(&mut bob, "bob").await;
+    set_role(&mut host, "bob", Role::Moderator).await;
+    let (first, bobs) = (offer(&mut host).await, offer(&mut bob).await);
+    let unknown = Offer {
+        session: "made-up".to_owned(),
+        call: bobs.call.clone(),
+        levels: Vec::new(),
+    };
+    let actions = [
+        None,
+        Some(Action::Execute),
+        Some(Action::Complete),
+        Some(Action::Cancel),
+    ];
+    for action in actions {
+        let foreign = answer(&mut host, &bobs, action, "everyone").await;
+        let made_up = answer(&mut host, &unknown, action, "everyone").await;
+        assert_eq!(format!("{foreign:?}"), format!("{made_up:?}"));
+        let Iq::Error { error, .. } = foreign else {
+            panic!("{action:?}: expected a refusal: {foreign:?}");
+        };
+        assert!(
+            error
+                .other
+                .as_ref()
+                .is_some_and(|detail| detail.is("bad-sessionid", NS_COMMANDS)),
+            "{action:?}: {error:?}"
+        );
+    }
+    assert!(raises(&fixture, &binding).await.is_empty());
+    completion_note(submit(&mut host, first, "everyone").await);
+
+    let not_offered = format!("{:?}", open_form(&mut host).await);
+    for action in actions {
+        for session in [&bobs, &unknown] {
+            let refused = answer(&mut host, session, action, "everyone").await;
+            assert_eq!(format!("{refused:?}"), not_offered, "{action:?}");
+            assert_error(refused, DefinedCondition::ItemNotFound);
+        }
+    }
+    // Nobody but Bob ended or used his session.
+    completion_note(answer(&mut bob, &bobs, None, "everyone").await);
+}
+
+/// A session is no authority: whoever continues it must still be a moderator.
+#[tokio::test]
+async fn a_demoted_moderator_cannot_continue_a_session() {
+    let (fixture, mut host, _, _) = live_mute_fixture().await;
+    let mut bob = fixture.client("bob").await;
+    join_room(&mut bob, "bob").await;
+    set_role(&mut host, "bob", Role::Moderator).await;
+    let (first, bobs) = (offer(&mut host).await, offer(&mut bob).await);
+    completion_note(submit(&mut host, first, "everyone").await);
+    set_role(&mut host, "bob", Role::Participant).await;
+
+    for action in [
+        None,
+        Some(Action::Execute),
+        Some(Action::Complete),
+        Some(Action::Cancel),
+    ] {
+        assert_error(
+            answer(&mut bob, &bobs, action, "everyone").await,
+            DefinedCondition::Forbidden,
+        );
+    }
 }
 
 /// A room its creator has not configured yet (XEP-0045 §10.1.1) has no
@@ -375,7 +505,11 @@ async fn a_raise_checks_the_call_and_the_level_it_is_written_to() {
 #[tokio::test]
 async fn a_raise_ends_with_its_call() {
     let (fixture, mut host, _, binding) = live_mute_fixture().await;
-    let (form, left_open) = (offer(&mut host).await, offer(&mut host).await);
+    let (form, left_open, by_default) = (
+        offer(&mut host).await,
+        offer(&mut host).await,
+        offer(&mut host).await,
+    );
     completion_note(submit(&mut host, form, "everyone").await);
     assert!(fixture
         .manager
@@ -398,6 +532,10 @@ async fn a_raise_ends_with_its_call() {
     // The form of the ended call does not reach the next one.
     assert_error(
         submit(&mut host, left_open, "everyone").await,
+        DefinedCondition::ItemNotFound,
+    );
+    assert_error(
+        answer(&mut host, &by_default, None, "everyone").await,
         DefinedCondition::ItemNotFound,
     );
     assert_eq!(
