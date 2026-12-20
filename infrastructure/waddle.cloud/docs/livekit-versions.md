@@ -44,7 +44,10 @@ before the required PR smoke check can run.
 
 The store's image is `store.image` in the chart's values. Before merging a
 bump of it, or of the SFU or recorder it serves, repeat the
-[store trial](../scripts/store-trial/README.md). As each other companion lands,
+[store trial](../scripts/store-trial/README.md) on the branch of the bump. It
+takes the store and the SFU from the chart. The recorder is not in the chart
+yet, so pass the new one with `--recorder-image` and change the default in
+`trial.py`. As each other companion lands,
 put its image in `coturn.image`, `recorder.image` or `captioning-worker.image`.
 Use adjacent `repository` and `tag` keys as for the SFU: a versioned tag
 followed by `@sha256:` and the digest of the image index. The chart rejects

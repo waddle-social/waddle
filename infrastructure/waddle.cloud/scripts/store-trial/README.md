@@ -42,8 +42,11 @@ and another starts a new call. For both, the report has:
 - `media_to_callers.longest_silence_s`: the longest time in which the listeners
   got less than a tenth of their usual traffic, measured every 0.2 s.
 
-To try other versions, pass `--store-image`, `--sfu-image` or
-`--recorder-image`. `--keep` leaves everything running to look at.
+The store and the SFU are the images in the chart's `values.yaml`. The recorder
+is not in the chart before
+[#1564](https://github.com/waddle-social/waddle/issues/1564), so pass a new one
+with `--recorder-image`. `--store-image` and `--sfu-image` try other versions
+than the chart's. `--keep` leaves everything running to look at.
 
 ## In Kubernetes: `cluster.sh`
 
@@ -56,10 +59,12 @@ with the store on. It checks what the Docker run cannot:
   the other release's and an unrelated pod;
 - kubelet's probes end a frozen primary;
 - after all pods or the node restart there is one primary, with the data;
-- an update, new passwords, and turning the store off and on again.
+- with the sentinels gone, the data pods come back with one primary;
+- an update that renames the probes, its rollback, new passwords, and turning
+  the store off and on again.
 
 ```sh
-./cluster.sh          # about 7 minutes
+./cluster.sh          # about 9 minutes
 KEEP=1 ./cluster.sh   # leaves the cluster running
 ```
 

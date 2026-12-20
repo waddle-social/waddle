@@ -247,6 +247,10 @@ store is not encrypted.
 - **Who is primary after a restart.** A data pod asks the sentinels and
   follows what two of them agree on. After 10 tries it takes its own last
   role. The first pod is the primary only of a new store.
+- **Scripts.** A change of `files/store` gets a ConfigMap with a new name, so
+  pods that wait for their turn in an update or a rollback keep the script that
+  their probes call. Helm has removed their ConfigMap by then. They run on, with
+  `FailedMount` warnings until they are replaced.
 - **Planned stops.** Before a primary stops, it hands over to the replica,
   which catches up first. An update of the store replaces one pod at a time
   and waits for the replica to be in sync.

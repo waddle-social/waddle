@@ -13,9 +13,15 @@ work=$(mktemp -d)
 export KUBECONFIG=$work/kubeconfig
 ns=calls
 
+created='' writer=''
 finish() {
   status=$?
-  if [ "${KEEP:-}" = 1 ]; then
+  [ -z "$writer" ] || kill "$writer" 2>/dev/null || true
+  if [ -z "$created" ]; then
+    # kind itself removes a cluster that does not start.
+    echo "kind did not create $cluster, so nothing is deleted"
+    rm -rf "$work"
+  elif [ "${KEEP:-}" = 1 ]; then
     echo "kept: kind cluster $cluster, kubeconfig $KUBECONFIG"
   else
     kind delete cluster --name "$cluster"
@@ -46,12 +52,15 @@ store() {
 primary() {
   local i
   for i in 0 1 2; do
-    # shellcheck disable=SC2016
-    k exec "a-store-sentinel-$i" -c sentinel -- sh -c \
-      'VALKEYCLI_AUTH=$STORE_SENTINEL_PASSWORD timeout 2 valkey-cli -p 26379 SENTINEL get-master-addr-by-name a' 2>/dev/null |
-      sed -n '1s/\..*//p' | grep . && return
+    sentinel_says "$i" | grep . && return
   done
   return 1
+}
+sentinel_says() {
+  # shellcheck disable=SC2016
+  k exec "a-store-sentinel-$1" -c sentinel -- sh -c \
+    'VALKEYCLI_AUTH=$STORE_SENTINEL_PASSWORD timeout 2 valkey-cli -p 26379 SENTINEL get-master-addr-by-name a' 2>/dev/null |
+    sed -n '1s/\..*//p'
 }
 other() { [ "$1" = a-store-0 ] && echo a-store-1 || echo a-store-0; }
 until_primary() {
@@ -69,8 +78,12 @@ all_ready() { # [RELEASE]: 5 ready pods, none still stopping, and one primary
     sleep 0.5
   done
   k rollout status "statefulset/${1:-a}-store" --timeout 180s >/dev/null
-  until [ "$(roles "${1:-a}" | tr ' ' '\n' | sed 's/.*=//' | sort | paste -sd, -)" = master,slave ]; do
-    [ $SECONDS -lt $deadline ] || fail "release ${1:-a} has no single primary"
+  one_primary "${1:-a}"
+}
+one_primary() { # RELEASE: asks the data pods, not the sentinels
+  local deadline=$((SECONDS + 120))
+  until [ "$(roles "$1" | tr ' ' '\n' | sed 's/.*=//' | sort | paste -sd, -)" = master,slave ]; do
+    [ $SECONDS -lt $deadline ] || fail "release $1 has no single primary: $(roles "$1")"
     sleep 0.5
   done
 }
@@ -88,6 +101,7 @@ networking:
   disableDefaultCNI: true
 KIND
 kind create cluster --name "$cluster" --image "$node_image" --config "$work/kind.yaml" --quiet
+created=1
 helm install cilium cilium --repo https://helm.cilium.io --version "$cilium_version" -n kube-system \
   --set operator.replicas=1 --set ipam.mode=kubernetes --wait --timeout 10m >/dev/null
 kubectl create namespace "$ns" >/dev/null
@@ -96,7 +110,7 @@ openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=turn.example -keyout
 install_release() {
   local release=$1 values=$2
   shift 2
-  helm upgrade --install "$release" charts/livekit-sfu -n "$ns" -f "cmd/testdata/livekit-sfu/$values.yaml" \
+  helm upgrade --install "$release" "${chart:-charts/livekit-sfu}" -n "$ns" -f "cmd/testdata/livekit-sfu/$values.yaml" \
     --set store.enabled=true --set "store.auth.existingSecret=$release-store-auth" "$@" >/dev/null
 }
 for release in a b; do
@@ -151,6 +165,30 @@ say "$new took over after $(since "$start")"
 all_ready
 kept deleted
 say "$old came back with address $(k get pod "$old" -o jsonpath='{.status.podIP}'), was $address: $(roles)"
+
+say "== hand over, then restart both data pods without sentinels"
+old=$(primary) new=$(other "$(primary)")
+keep alone
+k delete pod "$old" >/dev/null
+until_primary "$new"
+all_ready
+k scale statefulset/a-store-sentinel --replicas 0 >/dev/null
+k wait pod -l app.kubernetes.io/instance=a,app.kubernetes.io/component=store-sentinel --for delete --timeout 60s >/dev/null
+k delete pod a-store-0 a-store-1 >/dev/null
+# The pods ask the sentinels for up to 76 s before they use their last role.
+sleep 80
+one_primary a
+alone=$(roles | tr ' ' '\n' | sed -n 's/=master$//p')
+[ "$alone" = "$new" ] || fail "$new was the primary, now it is $alone"
+[ "$(store "$alone" GET trial:marker)" = alone ] || fail "the store lost its data without sentinels"
+say "without sentinels: $(roles)"
+k scale statefulset/a-store-sentinel --replicas 3 >/dev/null
+all_ready
+for i in 0 1 2; do
+  [ "$(sentinel_says "$i")" = "$alone" ] || fail "sentinel $i says $(sentinel_says "$i"), not $alone"
+done
+kept alone
+say "the sentinels are back and agree on $alone: $(roles)"
 
 say "== kill the primary's process"
 old=$(primary)
@@ -218,12 +256,27 @@ say "== update the store while it is written to"
 ) &
 writer=$!
 keep updated
-install_release a tenant-a --set store.maxMemory=100mb
+# To a version that names its probes differently, so that old and new pods need
+# their own script.
+cp -R charts/livekit-sfu "$work/next"
+sed -i.old 's/-live/-alive/' "$work/next/files/store/store.sh" "$work/next/templates/store-statefulset.yaml"
+grep -q 'store-alive)' "$work/next/files/store/store.sh" || fail "the next version renames no probe"
+chart=$work/next install_release a tenant-a
 all_ready
+k rollout status statefulset/a-store-sentinel --timeout 180s >/dev/null
 touch "$work/stop"
 wait "$writer"
+writer=''
 kept updated
 say "updated, $(cat "$work/refused" 2>/dev/null | wc -l | tr -d ' ') rounds of writes refused: $(roles)"
+
+say "== roll that update back"
+keep "rolled back"
+helm rollback a -n "$ns" >/dev/null
+all_ready
+k rollout status statefulset/a-store-sentinel --timeout 180s >/dev/null
+kept "rolled back"
+say "$(roles)"
 
 say "== change the passwords"
 k create secret generic a-store-auth --from-literal "password=$(openssl rand -hex 24)" \
@@ -231,7 +284,7 @@ k create secret generic a-store-auth --from-literal "password=$(openssl rand -he
 k delete pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --wait=false >/dev/null
 sleep 5
 all_ready
-kept updated
+kept "rolled back"
 say "all pods use the new passwords: $(roles)"
 
 say "== turn the store off, and on again"
@@ -242,6 +295,6 @@ say "store gone, SFU pod untouched, $(k get pvc -l app.kubernetes.io/instance=a 
 install_release a tenant-a
 sleep 5
 all_ready
-kept updated
+kept "rolled back"
 say "store back with its data: $(roles)"
 say PASSED

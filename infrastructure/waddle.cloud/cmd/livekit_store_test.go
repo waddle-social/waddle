@@ -22,11 +22,16 @@ var livekitStoreOn = []string{"store.enabled=true", "store.auth.existingSecret=t
 // name, with anything that is not a Kubernetes object left out.
 func renderLivekitObjects(t *testing.T, overrides ...string) map[string]map[string]any {
 	t.Helper()
+	return renderLivekitObjectsOf(t, livekitChartPath, overrides...)
+}
+
+func renderLivekitObjectsOf(t *testing.T, chart string, overrides ...string) map[string]map[string]any {
+	t.Helper()
 	args := []string{"-f", "testdata/livekit-sfu/tenant-a.yaml"}
 	for _, override := range overrides {
 		args = append(args, "--set", override)
 	}
-	out, err := renderLivekitRelease(t, "tenant-a", args...)
+	out, err := renderLivekitReleaseOf(t, chart, "tenant-a", args...)
 	if err != nil {
 		t.Fatalf("render %v: %v\n%s", overrides, err, out)
 	}
@@ -118,9 +123,10 @@ func TestLivekitStoreLeavesTheSFUAlone(t *testing.T) {
 		}
 	}
 	slices.Sort(added)
+	scripts, _ := livekitStoreScripts(t, on)
 	want := []string{
 		"CiliumNetworkPolicy/tenant-a-store-policy",
-		"ConfigMap/tenant-a-store", "ConfigMap/tenant-a-store-connection",
+		scripts, "ConfigMap/tenant-a-store-connection",
 		"Service/tenant-a-store", "Service/tenant-a-store-sentinel",
 		"StatefulSet/tenant-a-store", "StatefulSet/tenant-a-store-sentinel",
 	}
@@ -234,24 +240,70 @@ func TestLivekitStorePasswordsComeFromTheSecret(t *testing.T) {
 	}
 }
 
-// A chart bump that does not change the store must not restart it.
-func TestLivekitStorePodsDoNotFollowTheChartVersion(t *testing.T) {
-	chart := readYAML[struct {
-		Version string `yaml:"version"`
-	}](t, livekitChartPath+"/Chart.yaml")
-	objects := renderLivekitObjects(t, livekitStoreOn...)
-	for _, name := range []string{"tenant-a-store", "tenant-a-store-sentinel"} {
-		set := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+name)
-		for key, value := range set.Spec.Template.Labels {
-			if strings.Contains(value, chart.Version) {
-				t.Errorf("%s pod label %s carries the chart version", name, key)
+// livekitStoreScripts returns the ConfigMap that both StatefulSets mount their
+// scripts from, and the two pod templates.
+func livekitStoreScripts(t *testing.T, objects map[string]map[string]any) (string, []corev1.PodTemplateSpec) {
+	t.Helper()
+	var names []string
+	var pods []corev1.PodTemplateSpec
+	for _, set := range []string{"tenant-a-store", "tenant-a-store-sentinel"} {
+		pod := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+set).Spec.Template
+		pods = append(pods, pod)
+		for _, volume := range pod.Spec.Volumes {
+			if volume.ConfigMap != nil {
+				names = append(names, "ConfigMap/"+volume.ConfigMap.Name)
 			}
 		}
-		for key, value := range set.Spec.Template.Annotations {
-			if strings.Contains(value, chart.Version) {
-				t.Errorf("%s pod annotation %s carries the chart version", name, key)
+	}
+	if len(names) != 2 || names[0] != names[1] {
+		t.Fatalf("the store's pods must mount one and the same ConfigMap, got %v", names)
+	}
+	if data := livekitObject[corev1.ConfigMap](t, objects, names[0]).Data; data["store.sh"] == "" || data["valkey.conf"] == "" {
+		t.Fatalf("%s lacks the store's files", names[0])
+	}
+	return names[0], pods
+}
+
+// Running pods see a change of a ConfigMap they mount, while their probe
+// commands stay the old ones. So changed files need a ConfigMap of their own,
+// which only the replaced pods mount. And a chart bump that does not change the
+// files must not restart the store.
+func TestLivekitStorePodsKeepTheScriptsTheyStartedWith(t *testing.T) {
+	name, pods := livekitStoreScripts(t, renderLivekitObjects(t, livekitStoreOn...))
+	for _, test := range []struct {
+		file, old, new string
+		replaces       bool
+	}{
+		{"Chart.yaml", "\nversion: ", "\nversion: 1", false},
+		{"files/store/store.sh", "store-live)", "store-alive)", true},
+		{"files/store/valkey.conf", "appendfsync everysec", "appendfsync always", true},
+	} {
+		t.Run(test.file, func(t *testing.T) {
+			chart := t.TempDir()
+			if err := os.CopyFS(chart, os.DirFS(livekitChartPath)); err != nil {
+				t.Fatal(err)
 			}
-		}
+			content, err := os.ReadFile(chart + "/" + test.file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed := strings.Replace(string(content), test.old, test.new, 1)
+			if changed == string(content) {
+				t.Fatalf("no %q to change", test.old)
+			}
+			if err := os.WriteFile(chart+"/"+test.file, []byte(changed), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			newName, newPods := livekitStoreScripts(t, renderLivekitObjectsOf(t, chart, livekitStoreOn...))
+			if (newName != name) != test.replaces {
+				t.Errorf("the pods mounted %s, now %s", name, newName)
+			}
+			for i := range pods {
+				if reflect.DeepEqual(newPods[i], pods[i]) == test.replaces {
+					t.Errorf("pod template %d changed: %v, want %v", i, !test.replaces, test.replaces)
+				}
+			}
+		})
 	}
 }
 

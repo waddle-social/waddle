@@ -60,6 +60,9 @@ serve() {
   me=$(host "$POD_NAME")
   # The sentinels know the primary. Wait for them only if this pod has run
   # before: then its own last role is the fallback, and it can be out of date.
+  # Sentinel writes each new role to the pods' files within a second. If it did
+  # not get to that, the pods can start as two replicas or two primaries, until
+  # the sentinels are back and settle it, with the data kept.
   primary=$(current_primary)
   if [ -z "$primary" ] && [ -f "$conf" ]; then
     for _ in 1 2 3 4 5 6 7 8 9 10; do

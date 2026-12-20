@@ -79,11 +79,28 @@ API keys secret name.
 {{- end -}}
 
 {{/*
-The store's data pods, their Service and their ConfigMap. The sentinels add
+The store's data pods and their Service. The sentinels add
 "-sentinel".
 */}}
 {{- define "livekit-sfu.store.fullname" -}}
 {{- printf "%s-store" (include "livekit-sfu.fullname" .) -}}
+{{- end -}}
+
+{{/*
+The files of the store's pods, and the ConfigMap that holds them. Its name
+follows its content: running pods see a change of a ConfigMap they mount, and
+their probes would then call a script they do not match. With a new name, only
+the pods that an update or a rollback replaces get the new files.
+*/}}
+{{- define "livekit-sfu.store.files" -}}
+{{- range list "store.sh" "valkey.conf" }}
+{{ . }}: |
+  {{- $.Files.Get (printf "files/store/%s" .) | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{- define "livekit-sfu.store.filesName" -}}
+{{- printf "%s-%s" (include "livekit-sfu.store.fullname" .) (include "livekit-sfu.store.files" . | sha256sum | trunc 10) -}}
 {{- end -}}
 
 {{/*

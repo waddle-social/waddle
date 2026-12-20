@@ -25,8 +25,6 @@ spec:
       {{- $labels | nindent 6 }}
   template:
     metadata:
-      annotations:
-        checksum/config: {{ print ($.Files.Get "files/store/store.sh") ($.Files.Get "files/store/valkey.conf") | sha256sum }}
       labels:
         {{- $labels | nindent 8 }}
     spec:
@@ -112,7 +110,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: {{ $store | quote }}
+            name: {{ include "livekit-sfu.store.filesName" $ | quote }}
       topologySpreadConstraints:
         # Spreads the pods once there is more than one node (#2100).
         - maxSkew: 1

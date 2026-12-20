@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -23,13 +24,13 @@ import tempfile
 import threading
 import time
 
-VALKEY = "valkey/valkey:9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91"
-SFU = "livekit/livekit-server:v1.14.1@sha256:d5156d09b1053fd51a11d4cb568031185813044ea6a93a19363705fa270b1b3c"
+# The recorder is not in the chart yet (#1564). The store and the SFU are.
 EGRESS = "livekit/egress:v1.15.0@sha256:ac244a40268ce1dd1510fbff6eb529609ec68aceff1602343f79be8ca08c355b"
 CLI = "livekit/livekit-cli:v3.0.2@sha256:c9b4ac38e81d7eecb261ae7854e53750e1519e1d3f16239d56f4fadd25f8620c"
 
 # The chart's own scripts and settings, run with the names a release would have.
-FILES = Path(__file__).resolve().parents[2] / "charts/livekit-sfu/files/store"
+CHART = Path(__file__).resolve().parents[2] / "charts/livekit-sfu"
+FILES = CHART / "files/store"
 RELEASE = "trial"
 NAMESPACE = "calls"
 STORES = [f"{RELEASE}-store-{i}" for i in range(2)]
@@ -38,6 +39,16 @@ SENTINELS = [f"{RELEASE}-store-sentinel-{i}" for i in range(3)]
 
 def log(message):
     print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
+
+
+def chart_image(path):
+    """The image at a path such as "store.image" in the chart's values, whose repository and tag are adjacent."""
+    keys, found = [], {}
+    for line in (CHART / "values.yaml").read_text().splitlines():
+        if match := re.match(r"( *)([\w-]+):(?: +([^\s#]+))?", line):
+            keys[len(match[1]) // 2:] = [match[2]]
+            found[".".join(keys)] = match[3]
+    return f"{found[path + '.repository']}:{found[path + '.tag']}"
 
 
 def run(*args, check=True, timeout=120):
@@ -446,9 +457,9 @@ def played_back(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--store-image", default=VALKEY)
-    parser.add_argument("--sfu-image", default=SFU)
-    parser.add_argument("--recorder-image", default=EGRESS)
+    parser.add_argument("--store-image", default=chart_image("store.image"), help="default: the chart's")
+    parser.add_argument("--sfu-image", default=chart_image("image"), help="default: the chart's")
+    parser.add_argument("--recorder-image", default=EGRESS, help="default: %(default)s")
     parser.add_argument("--cli-image", default=CLI)
     parser.add_argument("--down-after-ms", type=int, default=5000)
     parser.add_argument("--failover-timeout-ms", type=int, default=5000)
