@@ -17,6 +17,10 @@
 //! XEP-0060 services, PEP included (`pubsub_nodes` and, after them, the
 //! `pubsub_owner_configured`, `pubsub_affiliations`, `pubsub_subscriptions`
 //! and `pubsub_items` that name a node, and `pubsub_push_publications`).
+//! So do the tenant's rooms (`channels`) and their outstanding invitations
+//! (`muc_pending_invites`): the owner form, the room list and the invitation
+//! ledger wrote them to the deployment's database, while joining, the
+//! administrators' commands and the calendar used the tenant's.
 //! A row belongs to the tenant at the domain of its owning address (archive,
 //! inbox owner, recipient, room, node owner or service), resolved like every
 //! other address. A row at no served tenant stays where it is and is logged;
@@ -81,6 +85,29 @@
 //! A push service's publication revision keeps the higher of the two, as
 //! its writer does, so an older publication cannot replace a newer one;
 //! taking the higher twice is taking it once.
+//!
+//! Room conflicts: a tenant may hold a row for the same room, from an
+//! administrator's command or from seeding its declared rooms. The tenant's
+//! row stays, with the stricter of the two settings of who may enter, find
+//! and pin: members only if either is, public only if both are, pinning for
+//! administrators only if either says so, and the stranded password, which is
+//! the one the owner set, if there is one. Neither row's `updated_at` decides,
+//! as seeding writes it at every start. A tenant's group conversation or
+//! meeting room takes nothing, as its type decides these settings. Taking the
+//! stricter twice is taking it once, so this merge needs no record. Each room
+//! merged is logged by its id, never with its password.
+//!
+//! A stranded `meeting` row without its event stays where it is and is
+//! logged. Meeting rooms are made on the tenant's database only, so such a row
+//! is what an owner form left of a room whose real row is, or was, the
+//! tenant's: moved on its own it would be a room without an event, which the
+//! meeting store refuses to read.
+//!
+//! Deleting a room deletes the rows of `messages` naming it
+//! (`ON DELETE CASCADE`). Nothing writes that table any more, but a database
+//! migrated from an older server can hold some. A room that has any is not
+//! deleted, and its tenant is not served, until someone decides what to do
+//! with them ([`MovedTable::cascade_guard`]).
 //!
 //! PubSub order: `seq` orders a node's items, and an owner's publishes
 //! across its nodes; it is unique across the database and never shown to a
@@ -150,6 +177,14 @@ struct MovedTable {
     settle: Option<Settle>,
     /// What this pass over the table does.
     pass: Pass,
+    /// Which of an owner's rows, as an SQL condition, stay where they are.
+    stays: Option<&'static str>,
+    /// Looks up, by a row's key, what deleting that row from the
+    /// deployment's database would delete with it. The delete is refused
+    /// while it finds anything.
+    cascade_guard: Option<&'static str>,
+    /// Whether to log the key of each row merged into one the tenant holds.
+    log_merged: bool,
 }
 
 /// What a pass over a moved table does with its stranded rows.
@@ -196,6 +231,9 @@ const fn moved(
         held_by: &[],
         settle: None,
         pass: Pass::Move,
+        stays: None,
+        cascade_guard: None,
+        log_merged: false,
     }
 }
 
@@ -242,6 +280,15 @@ const KEEP_LATEST_PUSH_REVISION: &str = "ON CONFLICT (service_jid, node_name) DO
     job_token = excluded.job_token, \
     payload_hash = excluded.payload_hash \
     WHERE excluded.revision > pubsub_push_publications.revision";
+
+/// Merge a stranded room into the tenant's row for it: the stricter access
+/// settings win (see the module documentation).
+const MERGE_ROOM: &str = "ON CONFLICT (tenant_id, id) DO UPDATE SET \
+    members_only = MAX(excluded.members_only, channels.members_only), \
+    public_room = MIN(excluded.public_room, channels.public_room), \
+    room_secret_hash = COALESCE(excluded.room_secret_hash, channels.room_secret_hash), \
+    pin_permission = CASE WHEN excluded.pin_permission = 'admins-only' THEN excluded.pin_permission ELSE channels.pin_permission END \
+    WHERE channels.channel_type NOT IN ('group-dm', 'meeting')";
 
 /// The key of a PubSub node and of the rows naming one.
 const PUBSUB_NODE: &[&str] = &["owner_jid", "node_name"];
@@ -298,6 +345,21 @@ const MOVED_TABLES: &[MovedTable] = &[
         "room_jid",
         &["tenant_id", "room_jid", "plugin_id"],
         "tenant_id, plugin_id",
+    ),
+    MovedTable {
+        on_conflict: MERGE_ROOM,
+        stays: Some("channel_type = 'meeting' AND meeting_event_id IS NULL"),
+        cascade_guard: Some(
+            "SELECT 1 FROM messages WHERE tenant_id = ? AND channel_id = ? LIMIT 1",
+        ),
+        log_merged: true,
+        ..moved("channels", "tenant_id", &["tenant_id", "id"], "id")
+    },
+    moved(
+        "muc_pending_invites",
+        "room_jid",
+        &["room_jid", "invitee_jid", "inviter_jid"],
+        "invitee_jid, inviter_jid",
     ),
     MovedTable {
         pass: Pass::Copy,
@@ -365,7 +427,8 @@ pub struct RowMoveReport {
     /// Rows the tenant already held (an earlier interrupted run, or the same
     /// row written since), deleted from the deployment's database.
     pub already_present: u64,
-    /// Rows left in place: their owner is at no tenant with its own database.
+    /// Rows left in place: their owner is at no tenant with its own database,
+    /// or they are no use to the tenant ([`MovedTable::stays`]).
     pub left_in_place: u64,
     /// Owners whose move failed; their remaining rows are left in place.
     pub failed_owners: u64,
@@ -500,6 +563,9 @@ struct Copied {
     /// The keys of the written rows the tenant's database still holds (a
     /// trimmed PubSub node no longer holds its oldest).
     kept: Vec<Vec<Value>>,
+    /// The keys of the written rows merged into the tenant's, when the table
+    /// logs them ([`MovedTable::log_merged`]).
+    merged: Vec<Vec<Value>>,
 }
 
 /// The quoted `columns`, comma separated.
@@ -584,9 +650,12 @@ impl TablePlan {
             .transpose()?;
         let name = quote(table.name);
         let key_match = matching(table.key);
+        let moves = table
+            .stays
+            .map_or_else(String::new, |stays| format!(" AND NOT ({stays})"));
         let select = |after: &str| {
             format!(
-                "SELECT {selected} FROM {name} WHERE {} = ?{after} ORDER BY {} LIMIT {BATCH}",
+                "SELECT {selected} FROM {name} WHERE {} = ?{moves}{after} ORDER BY {} LIMIT {BATCH}",
                 quote(table.owner),
                 table.order_by
             )
@@ -668,6 +737,9 @@ impl TablePlan {
             } else {
                 let copied = self.copy_batch(target, owner, &batch).await?;
                 self.verify(target, &copied.kept).await?;
+                for key in &copied.merged {
+                    info!(table = self.table.name, owner, key = ?key.last(), "merged a stranded row into the tenant's, keeping the stricter settings");
+                }
                 report.moved += copied.written;
                 report.already_present += batch.len() as u64 - copied.written;
             }
@@ -675,11 +747,19 @@ impl TablePlan {
                 page = Some(last[position].clone());
                 continue;
             }
-            let delete = self.delete.clone();
+            let (delete, table) = (self.delete.clone(), self.table);
             let keys: Vec<_> = batch.iter().map(|row| self.key_of(row)).collect();
             source
                 .write(move |tx| {
                     for key in keys {
+                        if let Some(guard) = table.cascade_guard {
+                            if !collect(tx.query(guard, key.clone())?, 1)?.is_empty() {
+                                return Err(DatabaseError::QueryFailed(format!(
+                                    "deleting the {} row {key:?} would delete rows that did not move",
+                                    table.name
+                                )));
+                            }
+                        }
                         tx.execute(&delete, key)?;
                     }
                     Ok::<_, DatabaseError>(())
@@ -755,6 +835,7 @@ impl TablePlan {
             None => 0,
         };
         let mut inserted = Vec::new();
+        let mut merged = Vec::new();
         for row in batch {
             let mut values = row.clone();
             let mut ordinal = None;
@@ -772,7 +853,12 @@ impl TablePlan {
             if self.skips(tx, row)? {
                 continue;
             }
+            let merges = self.table.log_merged
+                && !collect(tx.query(&self.exists, self.key_of(row))?, 1)?.is_empty();
             if tx.execute(&self.insert, values)? > 0 {
+                if merges {
+                    merged.push(self.key_of(row));
+                }
                 if let Some(ledger) = &self.ledger {
                     tx.execute(&ledger.record, ledger.taken.values_of(row))?;
                 }
@@ -796,6 +882,7 @@ impl TablePlan {
         Ok(Copied {
             written,
             kept: inserted,
+            merged,
         })
     }
 
@@ -962,12 +1049,23 @@ pub async fn move_stranded_rows(
                     // Counted by the table's copy.
                     continue;
                 }
-                let rows = count_owner(deployment, table, &owner).await.unwrap_or(0);
+                let rows = count_owner(deployment, table, &owner, None)
+                    .await
+                    .unwrap_or(0);
                 report.left_in_place += rows;
                 let domain = address.map_or_else(|| owner.clone(), |jid| jid.domain().to_string());
                 *unserved.entry(domain).or_default() += rows;
                 continue;
             };
+            if let Some(stays) = table.stays {
+                let rows = count_owner(deployment, table, &owner, Some(stays))
+                    .await
+                    .unwrap_or(0);
+                if rows > 0 {
+                    report.left_in_place += rows;
+                    warn!(table = table.name, tenant_id = %target.tenant_id, rows, "rows of no use to their tenant are left on the deployment's database");
+                }
+            }
             if let Err(error) = plan
                 .move_owner(deployment, &target.db, &owner, &mut report)
                 .await
@@ -995,17 +1093,20 @@ pub async fn move_stranded_rows(
     report
 }
 
+/// How many rows of `table` `owner` has, of those meeting `condition`.
 async fn count_owner(
     source: &Database,
     table: &MovedTable,
     owner: &str,
+    condition: Option<&str>,
 ) -> Result<u64, DatabaseError> {
+    let condition = condition.map_or_else(String::new, |condition| format!(" AND {condition}"));
     let rows = source
         .guard()
         .await?
         .query(
             &format!(
-                "SELECT COUNT(*) FROM {} WHERE {} = ?",
+                "SELECT COUNT(*) FROM {} WHERE {} = ?{condition}",
                 quote(table.name),
                 quote(table.owner)
             ),
