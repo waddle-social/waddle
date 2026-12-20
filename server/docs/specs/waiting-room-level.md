@@ -84,6 +84,16 @@ Two kinds of room call have no catalog row:
 Group conversations and rooms made by an administrator's command have a row from
 the start.
 
+### To settle in #1561
+
+- **One answer for a room without a row.** The room's disco#info and owner form
+  still show `outsiders` for it, the level its row will start with. The gate is
+  told `RoomNotOnRecord`. #1561 must make the two agree.
+- **Count such rooms before the gate ships.** A room made before rooms were locked
+  on creation may be in use without a `channels` row, and the gate would then turn
+  away everyone but its moderators. Count the persisted rooms in production that
+  have none, and give them a row first.
+
 ## Audit
 
 Both records are of kind `call` in the tenant's audit trail and commit with the

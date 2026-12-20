@@ -1190,6 +1190,52 @@ async fn a_room_on_both_databases_gets_the_stricter_access_of_the_two() {
     assert!(catalog_of(deployment).await.is_empty());
 }
 
+/// A room's type says who may speak in an announcement room, and who may enter
+/// a group conversation or a meeting whatever the row's other columns say.
+#[tokio::test]
+async fn a_rooms_type_never_opens_it_when_two_rows_are_merged() {
+    let fixture = Fixture::new().await;
+    for (id, stranded, tenants) in [
+        ("a", "announcement", "text"),
+        ("b", "text", "announcement"),
+        ("c", "forum", "announcement"),
+        ("d", "forum", "text"),
+        ("e", "text", "forum"),
+        ("f", "group-dm", "text"),
+        ("g", "meeting", "text"),
+    ] {
+        for (db, channel_type) in [(&fixture.deployment, stranded), (&fixture.owned, tenants)] {
+            let room = Room {
+                id,
+                channel_type,
+                ..OPEN_ROOM
+            };
+            catalog(db, room).await;
+        }
+    }
+    exec(
+        &fixture.deployment,
+        "UPDATE channels SET meeting_event_id = 'event' WHERE channel_type = 'meeting'",
+        vec![],
+    )
+    .await;
+
+    assert!(fixture.run().await.unmoved.is_empty());
+
+    assert_eq!(
+        catalog_of(&fixture.owned).await,
+        [
+            "a Lab announcement 0 1 - anyone 4",
+            "b Lab announcement 0 1 - anyone 4",
+            "c Lab announcement 0 1 - anyone 4",
+            "d Lab text 0 1 - anyone 4",
+            "e Lab forum 0 1 - anyone 4",
+            "f Lab text 1 0 - anyone 4",
+            "g Lab text 1 0 - anyone 4",
+        ]
+    );
+}
+
 #[tokio::test]
 async fn a_room_merge_interrupted_before_its_delete_comes_to_the_same() {
     let fixture = Fixture::new().await;
