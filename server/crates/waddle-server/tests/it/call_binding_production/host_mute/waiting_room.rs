@@ -2,7 +2,9 @@
 
 use jid::Jid;
 use waddle_server::audit_trail::AuditActor;
-use waddle_server::call_binding::{BindingEndReason, CallBinding, CallWaitingRoom};
+use waddle_server::call_binding::{
+    BindingEndReason, CallBinding, CallWaitingRoom, WaitingRoomRaise,
+};
 use waddle_server::test_support::drain_terminal_muji_at_admission;
 use waddle_server::time::now_ms;
 use waddle_sfu::Identity;
@@ -240,11 +242,10 @@ async fn a_raise_never_lowers_the_level_in_force() {
         submit(&mut host, lower, "off").await,
         DefinedCondition::NotAcceptable,
     );
-    // At the highest level there is nothing to raise.
     set_room_level(&mut host, "everyone").await;
     assert_error(
         submit(&mut host, late, "outsiders").await,
-        DefinedCondition::ItemNotFound,
+        DefinedCondition::NotAcceptable,
     );
     assert_eq!(
         in_force(&fixture, &binding).await,
@@ -252,6 +253,119 @@ async fn a_raise_never_lowers_the_level_in_force() {
     );
     // The owner lowers the room's level; this call keeps its raise.
     set_room_level(&mut host, "off").await;
+    assert_eq!(
+        in_force(&fixture, &binding).await,
+        CallWaitingRoom::Level(WaitingRoomLevel::Outsiders)
+    );
+}
+
+/// Two moderators open the form and both choose the highest level. The
+/// second finds the call where they wanted it.
+#[tokio::test]
+async fn the_second_of_two_raises_to_the_highest_level_succeeds() {
+    let (fixture, mut host, _, binding) = live_mute_fixture().await;
+    let (first, second) = (offer(&mut host).await, offer(&mut host).await);
+    completion_note(submit(&mut host, first, "everyone").await);
+
+    completion_note(submit(&mut host, second, "everyone").await);
+
+    assert_eq!(raises(&fixture, &binding).await.len(), 1);
+    // There is still nothing to open a form for.
+    assert!(!offers_raise(&mut host).await);
+    assert_error(open_form(&mut host).await, DefinedCondition::ItemNotFound);
+}
+
+/// A room its creator has not configured yet (XEP-0045 §10.1.1) has no
+/// catalog row, and so no level. The gate is told so, not given a default.
+#[tokio::test]
+async fn a_call_in_a_room_not_on_record_says_so() {
+    let fixture = Fixture::with_tenant(&super::super::manifest(true)).await;
+    let mut creator = fixture.client("alice").await;
+    waddle_server::test_support::make_deployment_owner(&fixture.state, "alice").await;
+    join_room(&mut creator, "alice").await;
+    join_call(&mut creator, "live").await;
+    let binding = fixture
+        .manager
+        .resolve_existing(&waddle_sfu::CallId::try_new(room().to_string()).expect("call"))
+        .await
+        .expect("read")
+        .expect("the creator's call");
+
+    assert_eq!(
+        in_force(&fixture, &binding).await,
+        CallWaitingRoom::RoomNotOnRecord
+    );
+    assert!(!offers_raise(&mut creator).await, "no level to raise");
+    assert_error(
+        open_form(&mut creator).await,
+        DefinedCondition::ItemNotFound,
+    );
+
+    let (_, authority) = fixture.manager.authorities().await.remove(0);
+    let actor = AuditActor::Participant(member(&full_jid(&creator), None));
+    let raised = authority
+        .raise_waiting_room(&binding, actor, WaitingRoomLevel::Everyone)
+        .await;
+    assert_eq!(raised.expect("raise"), WaitingRoomRaise::RoomNotOnRecord);
+
+    waddle_ws_test_support::iq::unlock_created_room(&mut creator, &room().to_string()).await;
+    assert_eq!(
+        in_force(&fixture, &binding).await,
+        CallWaitingRoom::Level(WaitingRoomLevel::Outsiders)
+    );
+
+    // A raise is of a room's level, so it does not stand in for one.
+    let form = offer(&mut creator).await;
+    completion_note(submit(&mut creator, form, "everyone").await);
+    let conn = fixture.database.guard().await.expect("tenant DB");
+    conn.execute("DELETE FROM channels", ()).await.expect("row");
+    drop(conn);
+    assert_eq!(
+        in_force(&fixture, &binding).await,
+        CallWaitingRoom::RoomNotOnRecord
+    );
+}
+
+/// The command checks the call and the moderator first. These are the checks
+/// the raise makes itself, in the transaction that writes it.
+#[tokio::test]
+async fn a_raise_checks_the_call_and_the_level_it_is_written_to() {
+    let (fixture, host, _, binding) = live_mute_fixture().await;
+    let (_, authority) = fixture.manager.authorities().await.remove(0);
+    let raise = |level| {
+        let actor = AuditActor::Participant(member(&full_jid(&host), None));
+        let (authority, binding) = (&authority, &binding);
+        async move {
+            authority
+                .raise_waiting_room(binding, actor, level)
+                .await
+                .expect("raise")
+        }
+    };
+    assert_eq!(raise(WaitingRoomLevel::Off).await, WaitingRoomRaise::Below);
+    assert_eq!(
+        raise(WaitingRoomLevel::Outsiders).await,
+        WaitingRoomRaise::AlreadyThere
+    );
+    assert!(raises(&fixture, &binding).await.is_empty());
+
+    let execute = |sql: &'static str| async {
+        let conn = fixture.database.guard().await.expect("tenant DB");
+        conn.execute(sql, ()).await.expect(sql);
+    };
+    for end in [
+        // Its end was asked for, and then confirmed.
+        "UPDATE call_sfu_bindings SET termination_requested_at_ms = started_at_ms, \
+         termination_cause = 'sfu_drained'",
+        "UPDATE call_sfu_bindings SET ended_at_ms = started_at_ms, end_reason = 'sfu_drained'",
+    ] {
+        execute(end).await;
+        assert_eq!(
+            raise(WaitingRoomLevel::Everyone).await,
+            WaitingRoomRaise::CallEnded
+        );
+    }
+    assert!(raises(&fixture, &binding).await.is_empty());
     assert_eq!(
         in_force(&fixture, &binding).await,
         CallWaitingRoom::Level(WaitingRoomLevel::Outsiders)

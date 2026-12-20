@@ -901,7 +901,7 @@ impl CallBindingAuthority {
     /// Raise the waiting-room level of a live call for as long as it lasts.
     /// The decision reads the level in force on the tenant's writer, so
     /// neither another moderator's raise nor the owner's setting is undone.
-    pub(crate) async fn raise_waiting_room(
+    pub async fn raise_waiting_room(
         &self,
         binding: &CallBinding,
         actor: AuditActor,
@@ -918,10 +918,14 @@ impl CallBindingAuthority {
                 let Some(current) = Self::host_binding(tx, &expected)? else {
                     return Ok(WaitingRoomRaise::CallEnded);
                 };
-                let CallWaitingRoom::Level(from) =
-                    CallBindingStore::waiting_room(tx, &current, &tenant)?
-                else {
-                    return Err(CallBindingAuthorityError::NotARoomCall);
+                let from = match CallBindingStore::waiting_room(tx, &current, &tenant)? {
+                    CallWaitingRoom::Level(from) => from,
+                    CallWaitingRoom::RoomNotOnRecord => {
+                        return Ok(WaitingRoomRaise::RoomNotOnRecord)
+                    }
+                    CallWaitingRoom::NotARoomCall => {
+                        return Err(CallBindingAuthorityError::NotARoomCall)
+                    }
                 };
                 match level.cmp(&from) {
                     std::cmp::Ordering::Less => return Ok(WaitingRoomRaise::Below),

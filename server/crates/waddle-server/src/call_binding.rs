@@ -264,6 +264,11 @@ pub struct CallBinding {
 pub enum CallWaitingRoom {
     /// A 1:1 call belongs to no room, so it has no level.
     NotARoomCall,
+    /// The call's room has no catalog row, so nobody has set or been given a
+    /// level: its creator has not configured it yet (XEP-0045 §10.1.1), so
+    /// nobody else may enter, or it was destroyed. An admission gate lets
+    /// only the room's moderators in.
+    RoomNotOnRecord,
     /// The room's level, or a moderator's raise of it for this call when
     /// that is higher.
     Level(WaitingRoomLevel),
@@ -271,7 +276,7 @@ pub enum CallWaitingRoom {
 
 /// What became of a moderator's raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaitingRoomRaise {
+pub enum WaitingRoomRaise {
     Raised,
     /// The call is at that level already; nothing was written.
     AlreadyThere,
@@ -279,6 +284,9 @@ pub(crate) enum WaitingRoomRaise {
     Below,
     /// The call ended, or is ending.
     CallEnded,
+    /// The call's room has no level to raise
+    /// ([`CallWaitingRoom::RoomNotOnRecord`]).
+    RoomNotOnRecord,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -551,9 +559,8 @@ impl CallBindingStore {
     }
 
     /// The waiting-room level in force for `binding`, a call of the tenant
-    /// at `tenant`, as the admission transaction `tx` sees it. A room
-    /// without a catalog row has the default level; a level that cannot be
-    /// read is an error, never a lower one.
+    /// at `tenant`, as the admission transaction `tx` sees it. A level
+    /// that cannot be read is an error, never a lower one.
     pub fn waiting_room(
         tx: &mut WriteTransaction<'_, '_>,
         binding: &CallBinding,
@@ -1258,7 +1265,9 @@ fn decode_waiting_room(mut rows: Rows) -> Result<CallWaitingRoom, CallBindingErr
             .map_err(|_| CallBindingError::InvalidRecord)
     };
     let raise = level(0)?;
-    let room = level(1)?.unwrap_or_default();
+    let Some(room) = level(1)? else {
+        return Ok(CallWaitingRoom::RoomNotOnRecord);
+    };
     Ok(CallWaitingRoom::Level(
         raise.map_or(room, |raise| raise.max(room)),
     ))

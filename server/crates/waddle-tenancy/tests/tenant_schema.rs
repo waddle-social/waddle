@@ -2243,21 +2243,35 @@ async fn a_version_eighteen_database_gains_the_waiting_room_level() {
         .expect("calls");
     assert_eq!(calls[0].i64(0).expect("count"), 1);
 
-    for refused in [
-        "UPDATE channels SET waiting_room_level = 'nobody'",
-        "UPDATE channels SET waiting_room_level = NULL",
-        "UPDATE call_sfu_bindings SET waiting_room_raise = 'off'",
+    // A new database refuses what a migrated one does.
+    for sql in [
+        "INSERT INTO channels (tenant_id, id, name) VALUES ('a.example', 'general', 'General')",
+        INSERT_NOTICE_PROVIDER,
+        INSERT_NOTICE_BINDING,
     ] {
-        assert!(
-            db.execute(refused, tenant_params![]).await.is_err(),
-            "{refused}"
-        );
+        fresh
+            .execute(sql, tenant_params![])
+            .await
+            .expect("seed v19");
     }
-    db.execute(
-        "UPDATE call_sfu_bindings SET waiting_room_raise = 'everyone'",
-        tenant_params![],
-    )
-    .await
-    .expect("a live call's binding takes a raise");
+    for (db, kind) in [(&db, "migrated"), (&fresh, "new")] {
+        for refused in [
+            "UPDATE channels SET waiting_room_level = 'nobody'",
+            "UPDATE channels SET waiting_room_level = NULL",
+            "UPDATE call_sfu_bindings SET waiting_room_raise = 'off'",
+            "UPDATE call_sfu_bindings SET waiting_room_raise = 'nobody'",
+        ] {
+            assert!(
+                db.execute(refused, tenant_params![]).await.is_err(),
+                "{kind}: {refused}"
+            );
+        }
+        db.execute(
+            "UPDATE call_sfu_bindings SET waiting_room_raise = 'everyone'",
+            tenant_params![],
+        )
+        .await
+        .expect("a live call's binding takes a raise");
+    }
     db.close().await.expect("close");
 }

@@ -11,6 +11,7 @@ use super::super::event_planning_access::is_private_event_room;
 use super::super::managed_channel_standing;
 use super::super::room_commands::{
     offered_room_commands, room_command_eligibility, RoomCommandEligibility, RoomCommandError,
+    RoomCommandStep,
 };
 use super::super::waiting_room_level;
 use crate::server::xmpp_channels::XmppChannelRecord;
@@ -172,9 +173,15 @@ async fn advertise_room_commands(
         .to()
         .is_some_and(|jid| jid.resource().is_none())
         && if group_dm {
-            room_command_eligibility(state, room, req.requester, NS_GROUP_DM_RENAME)
-                .await
-                .is_ok_and(|eligibility| eligibility == RoomCommandEligibility::Offered(()))
+            room_command_eligibility(
+                state,
+                room,
+                req.requester,
+                NS_GROUP_DM_RENAME,
+                RoomCommandStep::Offer,
+            )
+            .await
+            .is_ok_and(|eligibility| eligibility == RoomCommandEligibility::Offered(()))
         } else {
             state.deps.app_state.call_binding_manager().is_some()
         }
@@ -650,7 +657,7 @@ async fn room_command_info<'a>(
             return Ok(Identity::command_list(Some(name)));
         }
 
-        room_command_eligibility(state, room, req.requester, node)
+        room_command_eligibility(state, room, req.requester, node, RoomCommandStep::Offer)
             .await?
             .require_offered()?;
         let commands = state.deps.protocol.command_registry.list_commands().await;

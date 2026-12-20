@@ -1,6 +1,6 @@
 use super::extension_forms::CommandBoundary;
 use super::permissions::stanza_error_from_parts;
-use super::room_commands::room_command_eligibility;
+use super::room_commands::{room_command_eligibility, RoomCommandStep};
 use super::{
     build_command_result, build_xmpp_error_response, iq_to_xml, parse_command_from_iq,
     AdHocCommandCondition, BareJid, Command, CommandContext, CommandError, CommandResult,
@@ -219,9 +219,16 @@ pub(super) async fn handle_command_iq(
         CommandBoundary::MucRoom => {
             match exact_bare_muc_room_target(request_iq, targets.muc_domain) {
                 Some(room) => {
-                    if let Err(error) = room_command_eligibility(state, &room, bound_jid, &node)
-                        .await
-                        .and_then(|eligibility| eligibility.require_offered())
+                    let step = match command.action {
+                        Some(waddle_xmpp::commands::Action::Complete) => {
+                            RoomCommandStep::Completion
+                        }
+                        _ => RoomCommandStep::Offer,
+                    };
+                    if let Err(error) =
+                        room_command_eligibility(state, &room, bound_jid, &node, step)
+                            .await
+                            .and_then(|eligibility| eligibility.require_offered())
                     {
                         return vec![build_xmpp_error_response(request_iq, error.execute_error())];
                     }

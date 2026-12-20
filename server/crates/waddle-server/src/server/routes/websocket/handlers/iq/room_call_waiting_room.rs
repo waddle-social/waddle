@@ -92,7 +92,8 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<CommandR
             XmppError::internal_server_error(None)
         })?;
     match outcome {
-        // Another moderator may have raised it to this level already.
+        // Another moderator may have raised it to this level since the form
+        // was made. Nothing more is recorded.
         WaitingRoomRaise::Raised | WaitingRoomRaise::AlreadyThere => Ok(CommandResult::Completed {
             session_id: ctx.command.session_id,
             form: None,
@@ -103,7 +104,7 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<CommandR
         WaitingRoomRaise::Below => Err(XmppError::not_acceptable(Some(
             "The level for a call can only be raised.".to_owned(),
         ))),
-        WaitingRoomRaise::CallEnded => Err(command_missing()),
+        WaitingRoomRaise::CallEnded | WaitingRoomRaise::RoomNotOnRecord => Err(command_missing()),
     }
 }
 

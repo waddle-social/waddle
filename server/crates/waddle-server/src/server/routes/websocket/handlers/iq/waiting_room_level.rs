@@ -35,9 +35,10 @@ pub(super) fn settable_by(
     audit_actor(state, room, requester).is_some()
 }
 
-/// How the audit trail names `requester`. `None` for an account of another
-/// deployment: the trail records an account with its tenant, and that one
-/// has none here.
+/// How the audit trail names `requester`. `None` where the change cannot be
+/// recorded for the room's owners to read: `requester` is of another
+/// deployment, so the trail has no tenant to name, or the room's tenant has
+/// no database of its own.
 fn audit_actor(
     state: &WebSocketState,
     room: &BareJid,
@@ -46,9 +47,11 @@ fn audit_actor(
     let account = requester?.to_bare();
     let app = &state.deps.app_state;
     let host = app.tenant_key_for_room(room)?;
-    let home = app
-        .tenant_resolver
-        .tenant_for_account_domain(account.domain().as_str())?;
+    // The default tenant's database is the deployment's.
+    if !host.is_deployment_default() && !state.runtime_of(room)?.has_own_services() {
+        return None;
+    }
+    let home = app.active_tenant_at_account_domain(account.domain().as_str())?;
     let is_member = home.tenant_id == *host.tenant_id();
     let subject = AccountSubject {
         account,
@@ -136,5 +139,54 @@ impl LevelChange {
             },
         )?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::settable_by;
+    use crate::db::{DatabaseConfig, DatabasePool};
+    use crate::server::routes::websocket::test_state::{
+        create_test_websocket_state_with_extension_manager, empty_extension_manager,
+        TestStateOverrides,
+    };
+    use crate::server::tenant_routing::{ResolvedTenant, TenantHostResolver};
+    use crate::server::AppState;
+
+    /// A deployment without tenant manifests answers for every domain as its
+    /// one tenant's, so an owner from another deployment must be told apart
+    /// by the domain itself.
+    #[tokio::test]
+    async fn a_single_tenants_own_accounts_set_the_level_and_remote_ones_do_not() {
+        let db_pool = Arc::new(
+            DatabasePool::try_new(DatabaseConfig::default())
+                .await
+                .expect("database"),
+        );
+        let mut app_state = AppState::new(Arc::clone(&db_pool));
+        app_state.tenant_resolver = Arc::new(TenantHostResolver::single_tenant(ResolvedTenant {
+            tenant_id: "example.com".parse().expect("tenant"),
+            xmpp_domain: "example.com".parse().expect("account domain"),
+            muc_domain: "muc.example.com".parse().expect("MUC domain"),
+            ..app_state.tenant_resolver.fallback_tenant()
+        }));
+        app_state.rebind_tenant_runtimes();
+        let state = create_test_websocket_state_with_extension_manager(
+            empty_extension_manager().await,
+            TestStateOverrides {
+                db_pool: Some(db_pool),
+                app_state: Some(Arc::new(app_state)),
+                ..TestStateOverrides::default()
+            },
+        )
+        .await;
+        let room = "lounge@muc.example.com".parse().expect("room");
+        let settable =
+            |account: &str| settable_by(&state, &room, Some(&account.parse().expect("account")));
+
+        assert!(settable("alice@example.com/web"));
+        assert!(!settable("bob@home-b.test/phone"));
     }
 }

@@ -124,6 +124,17 @@ pub(super) async fn check_room_command_gate(
     }
 }
 
+/// What a requester wants of a room command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RoomCommandStep {
+    /// To discover it or to start it.
+    Offer,
+    /// To submit the form it was given. Another moderator may have raised
+    /// the waiting room to its highest level in the meantime, so that
+    /// command's own handler answers for the level.
+    Completion,
+}
+
 /// Evaluate both lock commands against one snapshot so a transition
 /// cannot advertise lock and unlock in the same command list.
 struct HostControls {
@@ -169,14 +180,16 @@ impl HostControls {
         })
     }
 
-    fn check(&self, node: &str) -> RoomCommandEligibility {
+    fn check(&self, node: &str, step: RoomCommandStep) -> RoomCommandEligibility {
         if self.eligibility != RoomCommandEligibility::Offered(()) {
             return self.eligibility;
         }
         match node {
             NS_CALL_LOCK if !self.locked => self.eligibility,
             NS_CALL_UNLOCK if self.locked => self.eligibility,
-            NS_CALL_WAITING_ROOM if self.raisable => self.eligibility,
+            NS_CALL_WAITING_ROOM if self.raisable || step == RoomCommandStep::Completion => {
+                self.eligibility
+            }
             NS_CALL_MUTE_ALL | NS_CALL_REMOVE => self.eligibility,
             _ => RoomCommandEligibility::Hidden,
         }
@@ -188,6 +201,7 @@ pub(super) async fn room_command_eligibility(
     room: &BareJid,
     requester: Option<&FullJid>,
     node: &str,
+    step: RoomCommandStep,
 ) -> Result<RoomCommandEligibility, RoomCommandError> {
     let Some(requester) = requester.filter(|_| room.node().is_some()) else {
         return Ok(RoomCommandEligibility::Hidden);
@@ -197,7 +211,7 @@ pub(super) async fn room_command_eligibility(
         NS_CALL_MUTE_ALL | NS_CALL_REMOVE | NS_CALL_LOCK | NS_CALL_UNLOCK
         | NS_CALL_WAITING_ROOM => Ok(HostControls::load(state, room, requester)
             .await?
-            .check(node)),
+            .check(node, step)),
         _ => Ok(RoomCommandEligibility::Hidden),
     }
 }
@@ -217,7 +231,7 @@ pub(super) async fn offered_room_commands(
         if CommandBoundary::classify(&node) == CommandBoundary::MucRoom {
             let eligibility = match node.as_str() {
                 NS_GROUP_DM_RENAME => rename_eligibility(state, room, &requester.to_bare()).await?,
-                _ => controls.check(&node),
+                _ => controls.check(&node, RoomCommandStep::Offer),
             };
             match eligibility {
                 RoomCommandEligibility::Offered(()) => offered.push((node, name)),

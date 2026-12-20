@@ -22,9 +22,13 @@ actor's copy can lag another replica's change and a save would then undo it.
   - An unknown, empty or repeated value is `<not-acceptable/>` (XEP-0045
     §10.1.3), and nothing in the form is applied.
   - The field is offered only where the level can be stored and the change
-    recorded: the room has a catalog row to keep it on, and the owner's account
-    belongs to a tenant of this deployment. Submitting it elsewhere is
-    `<not-acceptable/>`.
+    recorded for the room's owners to read:
+    - the room's address names a channel,
+    - the owner's account belongs to a tenant of this deployment, and
+    - the room's tenant has its own database. The default tenant's is the
+      deployment's.
+
+    Submitting the field elsewhere is `<not-acceptable/>`.
   - A change sends status 104 to the occupants (§10.2.1).
 - **Public information.** The same field name, as `text-single`, in the
   `urn:waddle:room:0` form of the room's disco#info.
@@ -41,11 +45,15 @@ JID, for a live moderator of a live room call whose level is below `everyone`.
 | Submission | Answer |
 | --- | --- |
 | A higher level | Completed; recorded |
-| The level in force | Completed; nothing recorded |
+| The level in force, `everyone` included | Completed; nothing recorded |
 | A lower level | `<not-acceptable/>` |
-| The call has ended or been replaced, or is at `everyone` already | `<item-not-found/>` |
+| The call has ended or been replaced, or its room is not on record | `<item-not-found/>` |
 | No longer a moderator | `<forbidden/>` |
 | A field missing, repeated or unknown | `<bad-request/>` with `<bad-payload/>` |
+
+Two moderators can have the form open at once. When one has raised the call to
+`everyone`, the command is no longer offered, but the other's submission is still
+answered by this table.
 
 The raise is on the call's binding (`call_sfu_bindings.waiting_room_raise`), so
 it ends with the call. Nothing takes a raise back.
@@ -58,8 +66,23 @@ The level in force is the higher of the room's level and the call's raise.
   admission decision and the level it rests on are from one moment.
 - `CallBindingManager::waiting_room` reads it outside one.
 
-A 1:1 call answers `NotARoomCall`. A room without a catalog row has the default
-level. A level that cannot be read is an error, never a lower level.
+| Answer | When | What the gate (#1561) does |
+| --- | --- | --- |
+| `Level` | The room has a catalog row | Applies the level |
+| `RoomNotOnRecord` | The room has none | Lets the room's moderators in and refuses everyone else |
+| `NotARoomCall` | A 1:1 call | Nothing |
+
+A level that cannot be read is an error, never a lower level.
+
+Two kinds of room call have no catalog row:
+
+- The creator called from a room they have not configured yet. The room is
+  locked (XEP-0045 §10.1.1), so nobody else can enter it. The row is written when
+  they submit the configuration form, or accept an instant room.
+- The room was destroyed while its call was still ending.
+
+Group conversations and rooms made by an administrator's command have a row from
+the start.
 
 ## Audit
 

@@ -1417,6 +1417,42 @@ async fn an_owner_of_a_trusted_home_configures_and_destroys_the_room() {
     assert!(hosted.unseated(ROOM, BOB).await);
 }
 
+/// A change of the waiting-room level (#3336) is recorded with the owner's
+/// account and its tenant. An account of another deployment has no tenant
+/// here, so that owner is not offered the level and cannot set it.
+#[tokio::test]
+async fn an_owner_from_another_deployment_is_not_offered_the_waiting_room() {
+    const LEVEL: &str = "{urn:waddle:roomconfig}waitingroom";
+    let (hosted, mut alice, _own) = room_with_remote_occupant(RouterLimits::default(), |spec| {
+        spec.trusted_homes = vec![HOME_B];
+    })
+    .await;
+    let owner = affiliation_item("owner", "bob@home-b.test");
+    let granted = local_set(&mut alice, ROOM, "grant-1", owner).await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+
+    hosted
+        .peer_sends(remote_get(BOB, ROOM, "config-1", owner_query()))
+        .await;
+    let form = hosted.answered("config-1").await;
+    assert_eq!(form.attr("type"), Some("result"), "{form:?}");
+    assert!(!String::from(&form).contains(LEVEL), "{form:?}");
+    hosted
+        .peer_sends(remote_set(
+            BOB,
+            ROOM,
+            "config-2",
+            owner_form(&[(LEVEL, "off")]),
+        ))
+        .await;
+    let refused = hosted.answered("config-2").await;
+    assert_eq!(
+        error_condition(&refused).as_deref(),
+        Some("not-acceptable"),
+        "{refused:?}"
+    );
+}
+
 #[tokio::test]
 async fn remote_occupants_of_one_room_are_bounded() {
     let limits = RouterLimits {
