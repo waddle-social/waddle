@@ -36,11 +36,35 @@ find /tmp/waddle-gitops-artifact -maxdepth 2 -type f | sort
 `livekit-sfu/` is a bundle of its own, `gitops-livekit-sfu`. `gitopsPush`
 publishes it first and writes its digest into `livekit-sfu-source.yaml` of the
 root bundle it publishes next, so the cluster changes SFU bundle only when it
-applies a new root bundle. Pushing `gitops-livekit-sfu:latest` on its own
-changes nothing in production. The file in Git has no digest.
+applies a new root bundle. The file in Git has no digest.
+
+**Not in effect while the root step is suspended** (see below): the source in
+the cluster then has no digest and follows `gitops-livekit-sfu:latest`, so an
+SFU change reaches production within minutes of its merge.
 
 This keeps the two bundles in step. It is not a defence against stolen
 registry credentials: the root bundle itself is followed by its `latest` tag.
+
+## The root step is suspended
+
+The `bootstrap` Kustomization, which applies the top level of this bundle, has
+been suspended in production since April 2026 (#2961). The Kustomizations it
+created still follow new bundles, but a change to a top-level file here does
+not reach the cluster by itself.
+
+**Do not resume it as it is.** It prunes, and these Kustomizations from its
+last run are no longer in the bundle. Compared with the cluster on 2026-12-20:
+
+| Kustomization | Resuming deletes |
+| --- | --- |
+| `infra-cloudnative-pg` | The namespace `cnpg-system`: the CloudNativePG operator and the PostgreSQL cluster `waddle` with its volumes (reclaim policy `Delete`) |
+| `infra-waddle-namespace` | The namespace `waddle`, with the Secrets left in it |
+| `infra-waddle-server` | Only the Kustomization. It is suspended itself, so Flux leaves what it manages |
+
+Decide first what to keep. Flux leaves the resources of a Kustomization that
+is suspended when it is deleted, so suspending the first two before resuming
+`bootstrap` keeps them. This is read from the source of kustomize-controller
+v1.8.2, the version in production, and has not been tried.
 
 ## Image rollouts
 
