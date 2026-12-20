@@ -36,6 +36,7 @@ struct RootView: View {
         .background(CallSurfaceWindow())
         #endif
         .preferredColorScheme(app.preferences.appearance.colorScheme)
+        .receivingMeetingLinks(app)
         .animation(.default, value: app.phase)
         .task { await app.bootstrap() }
         .onChange(of: scenePhase) { _, phase in
@@ -114,6 +115,7 @@ private struct SignedInRoot: View {
                 .environment(\.callMediaControls, session.callMedia)
                 .environment(\.gifProxyOrigin, session.gifProxyOrigin)
         }
+        .showingMeetingLinks(app, navigation: session.navigation)
         .onChange(of: session.coordinator.directory.leftRooms.map(\.roomJID), initial: true) { _, left in
             // Also a room left on another device while it is open here.
             session.navigation.closeRooms(left)
@@ -177,6 +179,9 @@ private struct SheetHost: View {
             SearchSheet(conversation: conversation)
         case let .peer(profile):
             PeerProfileSheet(profile: profile)
+        case let .meeting(link):
+            MeetingSheet(visit: MeetingVisit(link, in: session))
+                .id(link)
         }
     }
 }

@@ -52,6 +52,8 @@ enum SheetRoute: Identifiable, Hashable {
     case accounts
     case search(ConversationID)
     case peer(PeerProfileRoute)
+    /// The meeting a link named.
+    case meeting(MeetingLink)
 
     var id: Self { self }
 }

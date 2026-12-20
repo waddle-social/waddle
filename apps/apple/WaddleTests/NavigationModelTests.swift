@@ -534,4 +534,16 @@ final class NavigationModelTests: XCTestCase {
 
         XCTAssertEqual(navigation.splitSection, .events)
     }
+
+    /// A link waits for whatever may hold something typed.
+    func testAMeetingLinkWaitsForSheetsButNotForACall() {
+        let meeting = SheetRoute.meeting(MeetingLink(eventID: "critique"))
+        XCTAssertFalse(AppState.meetingLinkWaits(behind: nil, and: []))
+        XCTAssertTrue(AppState.meetingLinkWaits(behind: .newChannel, and: [.sheet]))
+        XCTAssertTrue(AppState.meetingLinkWaits(behind: nil, and: [.sheet]))
+        XCTAssertFalse(AppState.meetingLinkWaits(behind: meeting, and: [.sheet]))
+        // The call minimises for the meeting, but not under a sheet of its own.
+        XCTAssertFalse(AppState.meetingLinkWaits(behind: nil, and: [.call]))
+        XCTAssertTrue(AppState.meetingLinkWaits(behind: nil, and: [.call, .sheet]))
+    }
 }

@@ -16,10 +16,12 @@ public enum EventStatus: Equatable, Sendable {
 extension EventOccurrence {
     static let missingTimedEndDuration: TimeInterval = 60 * 60
 
-    /// The end used for live status and the seven-day list.
+    /// The end used for live status, the seven-day list and a meeting's
+    /// link. A timed event without an end, or with one that is not after
+    /// its start, runs for an hour, as on the web (`eventRunningEndMs`).
     var displayEnd: CalendarMoment? {
         guard case let .instant(start) = start else { return end }
-        if case .instant? = end { return end }
+        if case let .instant(finish)? = end, finish > start { return end }
         return .instant(start.addingTimeInterval(Self.missingTimedEndDuration))
     }
 
