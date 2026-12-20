@@ -221,18 +221,33 @@ rollback, use Git:
      sets `appVersion` and bumps the chart's patch version;
    - values: restore the earlier `spec.values`.
 2. Merge in a window with no calls. On `main`, `gitopsPush` publishes the
-   artifact and a root bundle that pins it by digest. Flux fetches the root
-   bundle within 5 minutes (the OCIRepository interval) and then applies the
-   SFU bundle it names. If the SFU, or anything else the root bundle manages,
-   is unhealthy, this can take up to 20 minutes longer; see
-   [When the digest does not change](#when-the-digest-does-not-change). To
-   apply it sooner:
+   artifact and a root bundle that pins it by digest. How the artifact reaches
+   the cluster depends on whether the `bootstrap` Kustomization, which applies
+   the root bundle, is suspended. It has been since April 2026 (#2961):
 
    ```sh
+   kubectl -n flux-system get kustomization bootstrap -o jsonpath='{.spec.suspend}{"\n"}'
+   ```
+
+   - **Suspended (`true`):** the pin is not applied. The `livekit-sfu` source
+     follows `latest`, and Flux fetches the artifact within 5 minutes (the
+     OCIRepository interval).
+   - **Not suspended:** Flux fetches the root bundle within 5 minutes and then
+     the SFU bundle it names. If the SFU, or anything else the root bundle
+     manages, is unhealthy, this can take up to 20 minutes longer; see
+     [When the digest does not change](#when-the-digest-does-not-change).
+
+   To apply it sooner:
+
+   ```sh
+   # Suspended:
+   flux reconcile source oci livekit-sfu -n flux-system
+   # Not suspended:
    flux reconcile source oci bootstrap -n flux-system
-   # Wait until this prints the digest at the end of the gitopsPush log, twice.
+
+   # Wait until this names the digest at the end of the gitopsPush log.
    kubectl -n flux-system get ocirepository livekit-sfu \
-     -o jsonpath='{.spec.ref.digest}{"\n"}{.status.artifact.revision}{"\n"}'
+     -o jsonpath='{.status.artifact.revision}{"\n"}'
    flux reconcile kustomization infra-livekit-sfu -n flux-system
    flux reconcile helmrelease livekit-sfu -n livekit --with-source
    ```
@@ -263,11 +278,12 @@ the Kustomization apply the reverted HelmRelease before helm-controller acts
 again:
 
 ```sh
-# Fetch the root bundle now; it names the reverted artifact by digest.
-flux reconcile source oci bootstrap -n flux-system
-# Wait until this prints the digest at the end of the gitopsPush log, twice.
+# Fetch the reverted artifact now. Use `bootstrap` instead of `livekit-sfu`
+# when the bootstrap Kustomization is not suspended (step 2 above).
+flux reconcile source oci livekit-sfu -n flux-system
+# Wait until this names the digest at the end of the gitopsPush log.
 kubectl -n flux-system get ocirepository livekit-sfu \
-  -o jsonpath='{.spec.ref.digest}{"\n"}{.status.artifact.revision}{"\n"}'
+  -o jsonpath='{.status.artifact.revision}{"\n"}'
 # Not `flux resume kustomization`: it waits for the Kustomization to become
 # ready, which needs the HelmRelease that is still suspended.
 kubectl -n flux-system patch kustomization infra-livekit-sfu \
@@ -289,6 +305,10 @@ release back to the failed state. The Kustomization reports ready only after
 the HelmRelease has reconciled.
 
 #### When the digest does not change
+
+Only for a `bootstrap` Kustomization that is not suspended. While it is
+suspended, do not set a digest by hand: nothing would move it on, and later
+SFU changes would not reach the cluster.
 
 The `bootstrap` Kustomization waits up to 20 minutes for everything it manages
 to become healthy, and applies no newer root bundle meanwhile. A failed SFU

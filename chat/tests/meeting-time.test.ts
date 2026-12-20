@@ -33,7 +33,8 @@ describe("formatMeetingTime", () => {
 
 describe("formatMeetingInstant", () => {
   test("names the day, time and zone", () => {
-    expect(formatMeetingInstant(START + HOUR, oslo)).toBe("Mon, Mar 2 at 12:00 GMT+1");
+    // "at" or a comma before the time: ICU versions differ.
+    expect(formatMeetingInstant(START + HOUR, oslo)).toMatch(/^Mon, Mar 2(?: at|,) 12:00 GMT\+1$/);
   });
 });
 
