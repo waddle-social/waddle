@@ -1048,6 +1048,7 @@ class XmppSessionManager(
                 // re-sends current presence, and anyone who left while
                 // we were away must not linger. Mentions are live-only.
                 stores.presenceStore.resetForFreshSession()
+                callStore.mucCallPresence.clear()
                 stores.unreadStore.resetMentions()
             }
         }
@@ -1068,11 +1069,9 @@ class XmppSessionManager(
         // Push registration runs beside the ready pipeline, never in it:
         // a slow Push Service must not hold up queued sends or catch-up.
         if (activeSession.isCurrent(lease)) pushRegistrar.onReady(attemptScope, lease)
-        // Once per connect: retry the XEP-0166 mixer terminates a
-        // previous group-call leave still owes (terminate-pending
-        // session-cache entries survive process death and reconnects).
         attemptScope.launch {
-            if (activeSession.isCurrent(lease)) callStore.muc.retryPendingTerminates(activeSession.ownFullJid)
+            if (!activeSession.isCurrent(lease)) return@launch
+            callStore.onStreamReady { room, nick -> remoteRooms.enter(room, nick) == RoomEntryResult.Entered }
         }
     }
 

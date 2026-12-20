@@ -71,6 +71,7 @@ other session of the account is online.
 | Settings, profile, members | ✅ | — | `settings`, `members` | — |
 | Theme follows the system by default; Night or Daylight pin it | n/a | `UserPrefsTest` | `settings` | — |
 | Calls (1:1 and Muji) | ✅ | — | — | — |
+| A call during an XMPP outage: kept while its media is connected, for six minutes without a stream at most; ended at once by a rejected sign-in or while still being set up, and when its media drops; a hang-up is sent, and a room call advertised again, on the next stream | 🟡 | `CallOutageTest` | — | — |
 | Room call moderation, including lock and unlock, join refusal notices and viewer labels. | 🟡 | `RoomHostControlsTest`, `CallStoreMucTest`, `LiveKitGrantTest` | — | — |
 | Community: feed (0472), stories (0501) | ✅ | ❌ | — | — |
 | Events: create/edit/delete, RSVP and private trip workspaces (links, tasks, itinerary, decisions, polls, travel, expenses, calendar export) | 🟡 | No churn coverage; `EventDatesTest`, `PlanningValidationTest` and `PlanningMoneyTest` cover 11 date/timezone, URL, export and currency cases | `sidebar`, `sidebar_large_text`, `home_tab` (entry only) | — |

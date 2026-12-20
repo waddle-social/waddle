@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -197,6 +198,7 @@ class CallStore internal constructor(
             _state.value = CallState.Idle
             _lastError.value = null
         }
+        teardown.clear()
         muc.clear()
         mucCallPresence.clear()
     }
@@ -412,6 +414,29 @@ class CallStore internal constructor(
             sessionScope.launch(start = CoroutineStart.UNDISPATCHED) { teardown.sendClaimedHangUp(request) }
         }
     }
+
+    /**
+     * The XMPP stream is gone: a call still being set up ends now, as on
+     * the web ("setup phases fail fast"). An active call is left to the
+     * media layer, which alone knows whether it still has media.
+     */
+    suspend fun abandonSetup() {
+        teardown.claimSetup()?.let { teardown.sendClaimedHangUp(it) }
+    }
+
+    /**
+     * Once per connect: advertise a room call that outlived the last
+     * stream again, after [enterRoom] had its room let us back in; and
+     * send what that stream could not carry, the 1:1 teardown and the
+     * XEP-0166 mixer terminates group-call leaves still owe
+     * (terminate-pending cache entries survive process death).
+     */
+    internal suspend fun onStreamReady(enterRoom: suspend (roomJid: String, nick: String) -> Boolean) =
+        coroutineScope {
+            launch { muc.restoreOnFreshStream(enterRoom) }
+            teardown.sendOwed()
+            muc.retryPendingTerminates(ownFullJid())
+        }
 
     /** Internal logout path; ordinary UI callers cannot select a retired transport. */
     internal suspend fun hangUpWith(

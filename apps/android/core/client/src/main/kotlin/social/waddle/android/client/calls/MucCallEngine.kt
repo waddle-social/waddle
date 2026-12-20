@@ -2,18 +2,22 @@ package social.waddle.android.client.calls
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import social.waddle.android.client.bareJid
 import social.waddle.client.ffi.WaddleCallEvent
 import social.waddle.client.ffi.WaddleCallEventKind
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleInCallPresenceFlags
+import social.waddle.client.ffi.WaddleJingleReason
 import social.waddle.client.ffi.WaddleLiveKitJoin
 
 /**
@@ -336,6 +340,24 @@ class MucCallEngine internal constructor(
             )
             if (sent) RestampOutcome.SENT else RestampOutcome.FAILED
         }
+    }
+
+    /**
+     * A fresh stream joins the room without a `<muji/>`, so the room would
+     * read us as gone from a call our media never left (web
+     * `readvertiseActiveMucCallPresence`). Advertises the call again once
+     * [rejoin] says the room has let us in. A call whose room cannot be
+     * restored has no occupant and no control plane, so it ends.
+     */
+    internal suspend fun restoreOnFreshStream(rejoin: suspend (roomJid: String, nick: String) -> Boolean) {
+        val target = mucActiveOrNull() ?: return
+        val nick = target.selfNick ?: return
+        repeat(RESTORE_ATTEMPTS) {
+            if (rejoin(target.peer, nick) && restampActivePresence(target, nick) != RestampOutcome.FAILED) return
+            // A stream dying under the attempt cancels it here; the next one starts over.
+            delay(RESTORE_RETRY_MILLIS)
+        }
+        withContext(NonCancellable) { store.hangUpActiveIf(target.sid, WaddleJingleReason.GONE) }
     }
 
     /**
@@ -787,6 +809,8 @@ class MucCallEngine internal constructor(
         if (sendTerminate()) {
             sessionCache.forget(room, selfFullJid, sid)
         } else {
+            // The mixer is still owed this: [retryPendingTerminates].
+            sessionCache.markTerminatePending(room, sid, selfFullJid)
             store.reportCallError("muji session terminate failed")
         }
     }
@@ -836,5 +860,9 @@ class MucCallEngine internal constructor(
          * `MUJI_ACCEPT_TIMEOUT_MS`; covers slow SFU token mints).
          */
         const val MUJI_ACCEPT_TIMEOUT_MILLIS = 10_000L
+
+        /** Tries at restoring a call's room on a fresh stream (web parity). */
+        private const val RESTORE_ATTEMPTS = 2
+        private const val RESTORE_RETRY_MILLIS = 2_000L
     }
 }
