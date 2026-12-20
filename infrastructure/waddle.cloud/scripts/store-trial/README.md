@@ -55,8 +55,7 @@ with the store on. It checks what the Docker run cannot:
 - the network policies admit the release's own SFU and recorder, and refuse
   the other release's and an unrelated pod;
 - kubelet's probes end a frozen primary;
-- the last primary is the primary again after all pods or the node restart,
-  with the data;
+- after all pods or the node restart there is one primary, with the data;
 - an update, new passwords, and turning the store off and on again.
 
 ```sh
