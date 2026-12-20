@@ -42,7 +42,7 @@ extension CallStore {
         if case .outgoing(let call) = claimed {
             guard let responder = call.responder else {
                 let sent = await port.sendCallRetract(to: call.to, sid: call.sid)
-                if !sent { reportError("call retract failed", epoch: epoch) }
+                if !sent { owe(.direct(claimed, reason), error: "call retract failed", epoch: epoch) }
                 return
             }
             // A device has answered and may already be in the session, where
@@ -53,7 +53,7 @@ extension CallStore {
             guard generation == epoch else { return }
             if outcome == .error { reportError("call session terminate failed", epoch: epoch) }
             let sent = await port.sendCallFinish(to: responder, sid: call.sid, reason: nil)
-            if !sent { reportError("call finish failed", epoch: epoch) }
+            if !sent { owe(.direct(claimed, reason), error: "call finish failed", epoch: epoch) }
         }
         if case .active(let call) = claimed { await terminate(call, reason: reason, epoch: epoch) }
     }
@@ -63,7 +63,7 @@ extension CallStore {
         let outcome = await port.sendCallSessionTerminate(to: call.peer, sid: call.sid, reason: reason)
         guard generation == epoch else { return }
         if outcome == .error {
-            reportError("call session terminate failed", epoch: epoch)
+            owe(.direct(.active(call), reason), error: "call session terminate failed", epoch: epoch)
             return
         }
         let sent = await port.sendCallFinish(to: call.peer, sid: call.sid, reason: nil)
@@ -81,8 +81,20 @@ extension CallStore {
             sent = await port.sendCallReject(to: call.from, sid: call.sid, tieBreak: false)
         }
         guard generation == epoch else { return false }
-        if !sent { reportError(call.isAccepting ? "call finish failed" : "call reject failed", epoch: epoch) }
+        if !sent {
+            owe(
+                .direct(.incoming(call), .cancel), error: call.isAccepting ? "call finish failed" : "call reject failed",
+                epoch: epoch)
+        }
         return sent
+    }
+
+    /// Sent again on the next stream: the other side must not be left in a
+    /// call we are out of.
+    func owe(_ ending: OwedCallEnding, error: String, epoch: Int) {
+        guard generation == epoch else { return }
+        owedEndings.append(ending)
+        reportError(error, epoch: epoch)
     }
 }
 

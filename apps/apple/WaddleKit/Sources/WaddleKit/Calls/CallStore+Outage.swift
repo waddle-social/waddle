@@ -11,6 +11,14 @@ struct CallOutageTiming {
     var roomRetry: Duration = .seconds(2)
 }
 
+/// The end of a call no stream could carry (web `$pendingDmCallTerminate`).
+enum OwedCallEnding {
+    case direct(CallState, JingleReason)
+    /// A room's call ends at the mixer; the room itself forgot our place in
+    /// the call along with the stream.
+    case room(BareJID, sid: String)
+}
+
 /// Media runs over LiveKit, so a call outlives the XMPP stream it was set up
 /// on for as long as its media does: one rule with the web
 /// (`call-transport-recovery.ts`) and Android.
@@ -31,9 +39,31 @@ extension CallStore {
         }
     }
 
+    /// A fresh stream: it carries what the last one could not.
     func streamReady() {
         outageTask?.cancel()
         outageTask = nil
+        let endings = owedEndings
+        owedEndings = []
+        let epoch = generation
+        Task {
+            for ending in endings { await settle(ending, epoch: epoch) }
+        }
+    }
+
+    private func settle(_ ending: OwedCallEnding, epoch: Int) async {
+        guard generation == epoch else { return }
+        switch ending {
+        case .direct(let call, let reason):
+            await sendTeardown(of: call, reason: reason, epoch: epoch)
+        case .room(let room, let sid):
+            // In the presence queue, as any leave: joining that room's call
+            // again takes the session over, so nothing is owed for the old one.
+            _ = await groupControl.serializePresence { [self] in
+                if !groupSlotHolds(room) { await terminateGroup(in: room, sid: sid, epoch: epoch) }
+                return true
+            }
+        }
     }
 
     /// The server turned the account away: no stream will carry this call again.

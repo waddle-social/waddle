@@ -597,6 +597,7 @@ public final class SessionCoordinator {
             reconnectTask = nil
             status.connection = .online
             calls.streamReady()
+            restoreRoomOfCall()
             callLifecycleOutbox?.setOnline(true)
             if handlesCalls { scheduleCallActivity() }
             // Avatars may have changed while we were away; rows on screen
@@ -666,11 +667,7 @@ public final class SessionCoordinator {
                     updateRoomCallPresence(wirePresence)
                 case .joined(let room):
                     updateRoomCallPresence(wirePresence)
-                    // Back in the room of a call that went on without the
-                    // stream: the room is told again that we are in it.
-                    if calls.state.isInGroupCall(in: room) {
-                        Task { await self.calls.readvertiseGroupCall(in: room) }
-                    }
+                    announceCallAgain(in: room)
                 }
             }
             refreshRoomBotsIfUndeclared(by: wirePresence)

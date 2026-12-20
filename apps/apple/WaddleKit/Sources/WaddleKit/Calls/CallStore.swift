@@ -134,6 +134,7 @@ import Observation
     @ObservationIgnored var sealedGroupRooms: Set<BareJID> = []
     @ObservationIgnored var outageTiming = CallOutageTiming()
     @ObservationIgnored var outageTask: Task<Void, Never>?
+    @ObservationIgnored var owedEndings: [OwedCallEnding] = []
     @ObservationIgnored private var finishedSids: [String] = []
     @ObservationIgnored private var declinedBeforeProposalSids: [String] = []
     @ObservationIgnored private(set) var generation = 0
@@ -345,6 +346,7 @@ import Observation
         sealedGroupRooms.removeAll()
         outageTask?.cancel()
         outageTask = nil
+        owedEndings = []
         acceptInFlight?.outcome.cancel()
         acceptInFlight = nil
         generation += 1

@@ -185,6 +185,159 @@ import Testing
         await coordinator.stop()
     }
 
+    @Test func aHangUpDuringTheOutageReachesTheOtherSideOnTheNextStream() async {
+        await talkToBob()
+        await loseTheStream()
+        port.callResults["terminate"] = false
+        await coordinator.calls.hangUp()
+        #expect(coordinator.calls.state == .idle)
+        port.callSends = []
+        port.callResults["terminate"] = true
+
+        await bringTheStreamBack()
+        await eventually { port.callSends.count == 2 }
+        #expect(port.callSends == [.terminate(callPeer, "c1", .success), .finish(callPeer, "c1", nil)])
+
+        // Said once: the stream after that has nothing to add.
+        port.callSends = []
+        await loseTheStream()
+        await bringTheStreamBack()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(port.callSends.isEmpty)
+        await coordinator.stop()
+    }
+
+    @Test func aHangUpThatFailsAgainIsStillOwed() async {
+        await talkToBob()
+        await loseTheStream()
+        port.callResults["terminate"] = false
+        await coordinator.calls.hangUp()
+        port.callSends = []
+        await bringTheStreamBack()
+        await eventually { port.callSends == [.terminate(callPeer, "c1", .success)] }
+        await loseTheStream()
+        port.callSends = []
+        port.callResults["terminate"] = true
+
+        await bringTheStreamBack()
+        await eventually { port.callSends.count == 2 }
+
+        #expect(port.callSends == [.terminate(callPeer, "c1", .success), .finish(callPeer, "c1", nil)])
+        await coordinator.stop()
+    }
+
+    @Test func aCallBeingPlacedWhenTheStreamDiedIsTakenBackOnTheNextOne() async {
+        #expect(await coordinator.calls.startCall(to: callPeer.bare, media: callAudio))
+        let sid = coordinator.calls.state.sid ?? ""
+        port.callResults["retract"] = false
+        await loseTheStream()
+        await eventually { port.callSends.last == .retract(callPeer.bare, sid) }
+        port.callSends = []
+        port.callResults["retract"] = true
+
+        await bringTheStreamBack()
+        await eventually { !port.callSends.isEmpty }
+
+        #expect(port.callSends == [.retract(callPeer.bare, sid)])
+        await coordinator.stop()
+    }
+
+    @Test func leavingARoomsCallDuringTheOutageTellsItsMixerOnTheNextStream() async throws {
+        let sid = try await joinTheRoomsCall()
+        await loseTheStream()
+        port.callResults["groupPresence"] = false
+        port.callResults["groupTerminate"] = false
+        await coordinator.calls.hangUp()
+        port.callSends = []
+        port.callResults = [:]
+
+        await bringTheStreamBack()
+        await eventually { !port.callSends.isEmpty }
+
+        #expect(port.callSends == [.groupTerminate(groupRoom, sid)])
+        await coordinator.stop()
+    }
+
+    /// The room read our fresh join as someone in no call. If it will not
+    /// hear otherwise we are in its call with nobody knowing, so we leave.
+    @Test func aRoomsCallThatCannotBeAnnouncedAgainEnds() async throws {
+        coordinator.calls.outageTiming.roomRetry = .milliseconds(20)
+        let sid = try await joinTheRoomsCall()
+        await loseTheStream()
+        port.callSends = []
+        port.callResults["groupPresence"] = false
+
+        await bringTheStreamBack()
+        port.emit(.presence(ownPresence()))
+        await eventually { !coordinator.calls.state.isLive }
+
+        #expect(coordinator.calls.state == .ended(sid: sid, reason: .finished(.gone)))
+        let announcement = CallSend.groupPresence(groupRoom, "alice", .init(state: .active(video: false)))
+        #expect(port.callSends.filter { $0 == announcement }.count == 2)
+        await coordinator.stop()
+    }
+
+    @Test func aRoomThatRefusesUsBackEndsItsCall() async throws {
+        coordinator.calls.outageTiming.roomRetry = .milliseconds(20)
+        coordinator.onDemandRooms.insert(groupRoom)
+        let sid = try await joinTheRoomsCall()
+        await loseTheStream()
+
+        await bringTheStreamBack()
+        await eventually { port.joined == [groupRoom] }
+        port.emit(.presence(refusal))
+        // One more try, in case the room was only slow to forget our old seat.
+        await eventually { port.joined == [groupRoom, groupRoom] }
+        #expect(port.joined == [groupRoom, groupRoom])
+        #expect(coordinator.calls.state.isEstablished)
+        port.emit(.presence(refusal))
+        await eventually { !coordinator.calls.state.isLive }
+
+        #expect(coordinator.calls.state == .ended(sid: sid, reason: .finished(.gone)))
+        await coordinator.stop()
+    }
+
+    @Test func aStreamLostWhileTheRoomIsBeingRestoredDoesNotEndItsCall() async throws {
+        coordinator.calls.outageTiming.roomRetry = .milliseconds(20)
+        _ = try await joinTheRoomsCall()
+        await loseTheStream()
+        port.callResults["groupPresence"] = false
+
+        await bringTheStreamBack()
+        await loseTheStream()
+        try? await Task.sleep(for: .milliseconds(200))
+
+        #expect(coordinator.calls.state.isEstablished)
+        await coordinator.stop()
+    }
+
+    private func joinTheRoomsCall() async throws -> String {
+        port.emit(.presence(ownPresence()))
+        let joining = Task { await coordinator.calls.joinGroupCall(in: groupRoom, media: callAudio, nick: "alice") }
+        await eventually { port.callSends.contains(.groupPresence(groupRoom, "alice", .init(state: .preparing))) }
+        let sid = try #require(coordinator.calls.state.sid)
+        port.emit(.presence(ownPresence(groupCall: .init(isPreparing: true, media: nil))))
+        await eventually { port.callSends.contains(.groupInitiate(groupRoom, callOwn, sid, false)) }
+        port.emit(.call(CallEvent(from: JID(parsing: "calls.waddle.test/mixer")!, sid: sid,
+            kind: .sessionAccept(join: groupJoin, media: callAudio))))
+        #expect(await joining.value)
+        return sid
+    }
+
+    private func ownPresence(groupCall: GroupCallMarker? = nil) -> WirePresence {
+        WirePresence(from: JID(parsing: "room@muc.waddle.test/alice")!, kind: .available,
+            occupant: .init(affiliation: nil, role: nil, realJID: callOwn, statusCodes: [110]), groupCall: groupCall)
+    }
+
+    private var refusal: WirePresence {
+        WirePresence(from: JID(parsing: "room@muc.waddle.test/alice")!, kind: .error(condition: "conflict"))
+    }
+
+    private func bringTheStreamBack() async {
+        port.emit(.connected)
+        await eventually { coordinator.connection == .online }
+    }
+
     private func loseTheStream() async {
         port.emit(.disconnected)
         await eventually { if case .offline = coordinator.connection { true } else { false } }
