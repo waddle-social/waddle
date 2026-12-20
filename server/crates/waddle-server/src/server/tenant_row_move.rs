@@ -92,10 +92,22 @@
 //! and pin: members only if either is, public only if both are, pinning for
 //! administrators only if either says so, and the stranded password, which is
 //! the one the owner set, if there is one. Neither row's `updated_at` decides,
-//! as seeding writes it at every start. A tenant's group conversation or
-//! meeting room takes nothing, as its type decides these settings. Taking the
-//! stricter twice is taking it once, so this merge needs no record. Each room
-//! merged is logged by its id, never with its password.
+//! as seeding writes it at every start. Taking the stricter twice is taking
+//! it once, so this merge needs no record. Each room merged is logged by its
+//! id, never with its password, and with both types when its type changes.
+//!
+//! A room's type is an access setting too. Only an announcement room keeps
+//! those without a standing in it from posting, so a stranded `announcement`
+//! makes the tenant's `text` room one. Any other type of the tenant's stays:
+//! - `announcement` is the strictest already.
+//! - `forum` stays a forum even under a stranded `announcement`. In a forum
+//!   anyone who may enter may post.
+//! - `group-dm` and `meeting` take nothing from a stranded row. Only members
+//!   enter them, and members may post in an announcement room as well.
+//!
+//! A stranded `group-dm` or `meeting` row means members only and not listed,
+//! whatever its columns say, and the merge reads it so. Stranded `text` and
+//! `forum` rows restrict nothing by their type.
 //!
 //! A stranded `meeting` row without its event stays where it is and is
 //! logged. Meeting rooms are made on the tenant's database only, so such a row
@@ -183,8 +195,9 @@ struct MovedTable {
     /// deployment's database would delete with it. The delete is refused
     /// while it finds anything.
     cascade_guard: Option<&'static str>,
-    /// Whether to log the key of each row merged into one the tenant holds.
-    log_merged: bool,
+    /// Log each row merged into one the tenant holds, by its key, with this
+    /// column before and after when the merge changed it.
+    log_merged: Option<&'static str>,
 }
 
 /// What a pass over a moved table does with its stranded rows.
@@ -233,7 +246,7 @@ const fn moved(
         pass: Pass::Move,
         stays: None,
         cascade_guard: None,
-        log_merged: false,
+        log_merged: None,
     }
 }
 
@@ -284,8 +297,9 @@ const KEEP_LATEST_PUSH_REVISION: &str = "ON CONFLICT (service_jid, node_name) DO
 /// Merge a stranded room into the tenant's row for it: the stricter access
 /// settings win (see the module documentation).
 const MERGE_ROOM: &str = "ON CONFLICT (tenant_id, id) DO UPDATE SET \
-    members_only = MAX(excluded.members_only, channels.members_only), \
-    public_room = MIN(excluded.public_room, channels.public_room), \
+    channel_type = CASE WHEN excluded.channel_type = 'announcement' AND channels.channel_type = 'text' THEN 'announcement' ELSE channels.channel_type END, \
+    members_only = MAX(excluded.members_only, channels.members_only, excluded.channel_type IN ('group-dm', 'meeting')), \
+    public_room = MIN(excluded.public_room, channels.public_room, excluded.channel_type NOT IN ('group-dm', 'meeting')), \
     room_secret_hash = COALESCE(excluded.room_secret_hash, channels.room_secret_hash), \
     pin_permission = CASE WHEN excluded.pin_permission = 'admins-only' THEN excluded.pin_permission ELSE channels.pin_permission END \
     WHERE channels.channel_type NOT IN ('group-dm', 'meeting')";
@@ -352,7 +366,7 @@ const MOVED_TABLES: &[MovedTable] = &[
         cascade_guard: Some(
             "SELECT 1 FROM messages WHERE tenant_id = ? AND channel_id = ? LIMIT 1",
         ),
-        log_merged: true,
+        log_merged: Some("channel_type"),
         ..moved("channels", "tenant_id", &["tenant_id", "id"], "id")
     },
     moved(
@@ -467,6 +481,8 @@ struct TablePlan {
     page_position: Option<usize>,
     insert: String,
     exists: String,
+    /// Reads the [`MovedTable::log_merged`] column of a row by its key.
+    logged: Option<String>,
     delete: String,
     width: usize,
     key_positions: Vec<usize>,
@@ -563,9 +579,16 @@ struct Copied {
     /// The keys of the written rows the tenant's database still holds (a
     /// trimmed PubSub node no longer holds its oldest).
     kept: Vec<Vec<Value>>,
-    /// The keys of the written rows merged into the tenant's, when the table
-    /// logs them ([`MovedTable::log_merged`]).
-    merged: Vec<Vec<Value>>,
+    /// The written rows merged into the tenant's, when the table logs them.
+    merged: Vec<Merged>,
+}
+
+/// A row merged into the tenant's, with its [`MovedTable::log_merged`] column
+/// as the tenant held it and as the merge left it.
+struct Merged {
+    key: Vec<Value>,
+    before: Value,
+    after: Value,
 }
 
 /// The quoted `columns`, comma separated.
@@ -667,6 +690,9 @@ impl TablePlan {
             page_position,
             insert: format!("{} {}", insert_into(&name, &columns), table.on_conflict),
             exists: format!("SELECT 1 FROM {name} WHERE {key_match}"),
+            logged: table
+                .log_merged
+                .map(|column| format!("SELECT {} FROM {name} WHERE {key_match}", quote(column))),
             delete: format!("DELETE FROM {name} WHERE {key_match}"),
             width: columns.len(),
             key_positions,
@@ -737,8 +763,25 @@ impl TablePlan {
             } else {
                 let copied = self.copy_batch(target, owner, &batch).await?;
                 self.verify(target, &copied.kept).await?;
-                for key in &copied.merged {
-                    info!(table = self.table.name, owner, key = ?key.last(), "merged a stranded row into the tenant's, keeping the stricter settings");
+                for Merged { key, before, after } in &copied.merged {
+                    let (table, key) = (self.table.name, key.last());
+                    info!(
+                        table,
+                        owner,
+                        ?key,
+                        "merged a stranded row into the tenant's, keeping the stricter settings"
+                    );
+                    if before != after {
+                        info!(
+                            table,
+                            owner,
+                            ?key,
+                            column = self.table.log_merged,
+                            tenants = ?before,
+                            stranded = ?after,
+                            "took the stranded row's value, the stricter of the two"
+                        );
+                    }
                 }
                 report.moved += copied.written;
                 report.already_present += batch.len() as u64 - copied.written;
@@ -853,11 +896,14 @@ impl TablePlan {
             if self.skips(tx, row)? {
                 continue;
             }
-            let merges = self.table.log_merged
-                && !collect(tx.query(&self.exists, self.key_of(row))?, 1)?.is_empty();
+            let before = self.logged(tx, row)?;
             if tx.execute(&self.insert, values)? > 0 {
-                if merges {
-                    merged.push(self.key_of(row));
+                if let (Some(before), Some(after)) = (before, self.logged(tx, row)?) {
+                    merged.push(Merged {
+                        key: self.key_of(row),
+                        before,
+                        after,
+                    });
                 }
                 if let Some(ledger) = &self.ledger {
                     tx.execute(&ledger.record, ledger.taken.values_of(row))?;
@@ -884,6 +930,23 @@ impl TablePlan {
             kept: inserted,
             merged,
         })
+    }
+
+    /// The [`MovedTable::log_merged`] column of the tenant's row with the key
+    /// of `row`, if the table logs one and the tenant holds that row.
+    fn logged(
+        &self,
+        tx: &mut WriteTransaction<'_, '_>,
+        row: &[Value],
+    ) -> Result<Option<Value>, DatabaseError> {
+        let Some(logged) = &self.logged else {
+            return Ok(None);
+        };
+        let rows = collect(tx.query(logged, self.key_of(row))?, 1)?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .and_then(|row| row.into_iter().next()))
     }
 
     /// Every inserted row is on the tenant's database after the commit.
