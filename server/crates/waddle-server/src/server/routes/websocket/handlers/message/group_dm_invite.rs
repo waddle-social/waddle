@@ -1586,7 +1586,9 @@ async fn group_dm_archive_boundary(
     room_jid: &jid::BareJid,
     member_jid: &jid::BareJid,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     let row = actor
         .ask(DbQueryOne {
             sql: "SELECT visible_after FROM group_dm_archive_boundaries WHERE room_jid = ? AND member_jid = ?"
@@ -1615,7 +1617,9 @@ async fn delete_group_dm_archive_boundary(
     room_jid: &jid::BareJid,
     member_jid: &jid::BareJid,
 ) -> Result<(), String> {
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     actor
         .ask(DbExecute {
             sql: "DELETE FROM group_dm_archive_boundaries WHERE room_jid = ? AND member_jid = ?"
