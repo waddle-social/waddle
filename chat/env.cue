@@ -65,13 +65,6 @@ let _NativeTelemetryContractInputs = [
 // Execution roots hold declared inputs only, and bun's symlinked node_modules
 // is not one of them, so each task installs its workspace's dependencies in
 // its own root. Scripts stay off: they need the other workspaces' build output.
-// Ignored by git, so a glob does not select them: named explicitly.
-let _wasmPkgBuild = schema.#ModuleFiles & {paths: [
-	"server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.js",
-	"server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm",
-	"server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm.d.ts",
-]}
-
 let _bunManifests = schema.#ModuleFiles & {paths: [
 	"package.json",
 	"bun.lock",
@@ -165,6 +158,11 @@ schema.#Project & {
 			inputs: _WasmBuildInputs
 			outputs: [
 				"../server/wasm-pkg/waddle-xmpp-client-wasm/**",
+				// Ignored by git, so the glob above does not select them: named
+				// explicitly so dependents read them through buildWasm.outputFiles.
+				"../server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.js",
+				"../server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm",
+				"../server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm.d.ts",
 			]
 		}
 
@@ -290,7 +288,6 @@ schema.#Project & {
 			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run generate-service-worker && bun run copy-background-assets && ./node_modules/.bin/astro check && ./node_modules/.bin/astro build"]
 			dependsOn: [buildWasm, generateTypes, pandaCodegen]
 			inputs: [
-				_wasmPkgBuild,
 				buildWasm.outputFiles,
 				generateTypes.outputFiles,
 				pandaCodegen.outputFiles,
@@ -319,7 +316,6 @@ schema.#Project & {
 			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run copy-background-assets && ./node_modules/.bin/vite build -c vite.lib.config.mjs"]
 			dependsOn: [buildWasm, pandaCodegen]
 			inputs: [
-				_wasmPkgBuild,
 				buildWasm.outputFiles,
 				pandaCodegen.outputFiles,
 				"scripts/copy-background-assets.mjs",
