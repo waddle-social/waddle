@@ -43,6 +43,8 @@ cue export ./ci/rust-tests -e queueTasks | jq '
     else .inputs[] |
       if type == "string" then $prefix + .
       elif .cuenvFiles == "module" then .paths[]
+      # A dependency's output files add no source paths: that task's own inputs are already recursed.
+      elif .cuenvOutputFilesRef == true then empty
       else error("unsupported queue task input: " + tostring) end
     end;
   with_entries(.key as $name | .value = ([
