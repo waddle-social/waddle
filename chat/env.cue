@@ -43,6 +43,12 @@ let _NativeTelemetryContractInputs = [
 		"apps/android/core/client/build.gradle.kts",
 		"apps/android/gradle/libs.versions.toml",
 		"apps/android/settings.gradle.kts",
+		"apps/android/gradle.properties",
+		"apps/android/app/src/**",
+		"apps/apple/project.yml",
+		"apps/apple/Waddle.xcodeproj/project.pbxproj",
+		"apps/apple/Waddle/**",
+		"apps/apple/WaddleKit/**",
 		"scripts/check-native-remote-telemetry.sh",
 		"scripts/native-telemetry-cargo-closure.py",
 		// The wasm and FFI crates and their path-dependency closure; guarded by
@@ -55,6 +61,29 @@ let _NativeTelemetryContractInputs = [
 		"server/wasm-pkg/waddle-xmpp-client-wasm/**",
 	]},
 ]
+
+// Execution roots hold declared inputs only, and bun's symlinked node_modules
+// is not one of them, so each task installs its workspace's dependencies in
+// its own root. Scripts stay off: they need the other workspaces' build output.
+// Ignored by git, so a glob does not select them: named explicitly.
+let _wasmPkgBuild = schema.#ModuleFiles & {paths: [
+	"server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.js",
+	"server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm",
+	"server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm.d.ts",
+]}
+
+let _bunManifests = schema.#ModuleFiles & {paths: [
+	"package.json",
+	"bun.lock",
+	"chat/package.json",
+	"colony/package.json",
+	"design/package.json",
+	// chat, colony and website link @waddle/design from the workspace.
+	"design/src/**",
+	"design/assets/**",
+	"website/package.json",
+	"server/wasm-pkg/waddle-xmpp-client-wasm/package.json",
+]}
 
 schema.#Project & {
 	name: "waddle-chat"
@@ -126,8 +155,11 @@ schema.#Project & {
 
 		// Builds WASM from Rust source for lint and build tasks.
 		// The script always rebuilds so CI never needs committed artifacts.
+		// cargo loads every member manifest of the server workspace, which the narrow
+		// WASM inputs deliberately do not copy, so it runs in the checkout.
 		buildWasm: schema.#Task & {
-			command: "bun"
+			hermetic: false
+			command:  "bun"
 			args: ["run", "wasm:build"]
 			dependsOn: [wasmPipelineTrigger]
 			inputs: _WasmBuildInputs
@@ -137,10 +169,10 @@ schema.#Project & {
 		}
 
 		generateTypes: schema.#Task & {
-			command: "bun"
-			args: ["run", "generate-types"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run generate-types"]
 			inputs: [
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				_bunManifests,
 				"package.json",
 				"wrangler.jsonc",
 			]
@@ -153,10 +185,10 @@ schema.#Project & {
 		// panda.config.ts. tsconfig.json includes its .d.ts files and
 		// astro.config.mjs aliases it, so typecheck, build and Knip need it.
 		pandaCodegen: schema.#Task & {
-			command: "bun"
-			args: ["run", "panda:codegen"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run panda:codegen"]
 			inputs: [
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				_bunManifests,
 				"package.json",
 				"panda.config.ts",
 			]
@@ -166,14 +198,18 @@ schema.#Project & {
 		}
 
 		nativeTelemetryContract: schema.#Task & {
-			command: "bun"
-			args: ["test", "tests/native-telemetry-off.test.ts"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun test tests/native-telemetry-off.test.ts"]
 			dependsOn: [buildWasm, generateTypes]
-			inputs: _NativeTelemetryContractInputs
+			inputs: list.Concat([_NativeTelemetryContractInputs, [_bunManifests]])
 		}
 
+		// knip resolves the generated styled-system/ and the packaged dist-pkg/ that
+		// the fixture host imports, which no dependency of this task produces, so it
+		// runs in the checkout.
 		lint: schema.#Task & {
-			command: "bun"
+			hermetic: false
+			command:  "bun"
 			args: ["run", "knip"]
 			dependsOn: [buildWasm, generateTypes, pandaCodegen]
 			inputs: [
@@ -219,8 +255,11 @@ schema.#Project & {
 			]
 		}
 
+		// The suite reads generated outputs, tenant manifests, native sources and
+		// scripts across the repository, so it runs in the checkout.
 		test: schema.#Task & {
-			command: "bun"
+			hermetic: false
+			command:  "bun"
 			args: ["test"]
 			dependsOn: [build]
 			inputs: [
@@ -248,11 +287,16 @@ schema.#Project & {
 
 		build: schema.#Task & {
 			command: "bash"
-			args: ["-c", "bun run generate-service-worker && bun run copy-background-assets && ./node_modules/.bin/astro check && ./node_modules/.bin/astro build"]
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run generate-service-worker && bun run copy-background-assets && ./node_modules/.bin/astro check && ./node_modules/.bin/astro build"]
 			dependsOn: [buildWasm, generateTypes, pandaCodegen]
 			inputs: [
+				_wasmPkgBuild,
+				buildWasm.outputFiles,
+				generateTypes.outputFiles,
+				pandaCodegen.outputFiles,
+				"scripts/copy-background-assets.mjs",
+				_bunManifests,
 				schema.#ModuleFiles & {paths: ["env.cue"]},
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
 				"package.json",
 				"astro.config.mjs",
 				"panda.config.ts",
@@ -272,13 +316,18 @@ schema.#Project & {
 		// rawkode.chat), see vite.lib.config.mjs.
 		buildLib: schema.#Task & {
 			command: "bash"
-			args: ["-c", "bun run copy-background-assets && ./node_modules/.bin/vite build -c vite.lib.config.mjs"]
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run copy-background-assets && ./node_modules/.bin/vite build -c vite.lib.config.mjs"]
 			dependsOn: [buildWasm, pandaCodegen]
 			inputs: [
+				_wasmPkgBuild,
+				buildWasm.outputFiles,
+				pandaCodegen.outputFiles,
+				"scripts/copy-background-assets.mjs",
+				_bunManifests,
 				schema.#ModuleFiles & {paths: ["env.cue"]},
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
 				"package.json",
 				"panda.config.ts",
+				"scripts/resolve-commit-sha.mjs",
 				"tsconfig.json",
 				"vite.lib.config.mjs",
 				"scripts/vite-plugin-emit-assets.mjs",
@@ -294,12 +343,13 @@ schema.#Project & {
 		// mount() and instantiates the real WASM client.
 		libSmoke: schema.#Task & {
 			command: "bash"
-			args: ["-c", "CHROMIUM_PATH=\"$(command -v chromium)\" bun scripts/lib-smoke.mjs"]
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && CHROMIUM_PATH=\"$(command -v chromium)\" bun scripts/lib-smoke.mjs"]
 			dependsOn: [buildLib]
 			inputs: [
+				_bunManifests,
 				"package.json",
 				"scripts/lib-smoke.mjs",
-				"dist-lib/**",
+				buildLib.outputFiles,
 			]
 		}
 
@@ -307,9 +357,10 @@ schema.#Project & {
 		// typings and the service worker (scripts/package-lib.mjs).
 		buildPkg: schema.#Task & {
 			command: "bash"
-			args: ["-c", "bun run generate-service-worker && bun scripts/package-lib.mjs"]
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && bun run generate-service-worker && bun scripts/package-lib.mjs"]
 			dependsOn: [buildLib]
 			inputs: [
+				_bunManifests,
 				"package.json",
 				"scripts/generate-service-worker.mjs",
 				"scripts/resolve-commit-sha.mjs",
@@ -317,7 +368,7 @@ schema.#Project & {
 				"src/service-worker/**",
 				"integration/**",
 				"package/**",
-				"dist-lib/**",
+				buildLib.outputFiles,
 			]
 			outputs: [
 				"dist-pkg/**",
@@ -328,13 +379,14 @@ schema.#Project & {
 		// loads it in headless Chromium (scripts/pkg-smoke.mjs).
 		pkgSmoke: schema.#Task & {
 			command: "bash"
-			args: ["-c", "CHROMIUM_PATH=\"$(command -v chromium)\" bun run smoke:pkg"]
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter chat --filter @waddle/design && CHROMIUM_PATH=\"$(command -v chromium)\" bun run smoke:pkg"]
 			dependsOn: [buildPkg]
 			inputs: [
+				_bunManifests,
 				"package.json",
 				"scripts/pkg-smoke.mjs",
 				"fixtures/astro-host/**",
-				"dist-pkg/**",
+				buildPkg.outputFiles,
 			]
 		}
 
