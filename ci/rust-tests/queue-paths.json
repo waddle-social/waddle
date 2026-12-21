@@ -117,9 +117,6 @@
     "server/vendor/**",
     "server/wasm-pkg/waddle-xmpp-client-wasm/**",
     "server/wasm-pkg/waddle-xmpp-client-wasm/package.json",
-    "server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.js",
-    "server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm",
-    "server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm.d.ts",
     "website/package.json"
   ],
   "waddle-cloud-pullrequest": [
