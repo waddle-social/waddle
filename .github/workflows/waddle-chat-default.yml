@@ -11,21 +11,29 @@ on:
     - .github/workflows/waddle-chat-default.yml
     - apps/android/app/build.gradle.kts
     - apps/android/app/build.gradle.kts/**
+    - apps/android/app/src/**
     - apps/android/build.gradle.kts
     - apps/android/build.gradle.kts/**
     - apps/android/core/client/build.gradle.kts
     - apps/android/core/client/build.gradle.kts/**
+    - apps/android/gradle.properties
+    - apps/android/gradle.properties/**
     - apps/android/gradle/libs.versions.toml
     - apps/android/gradle/libs.versions.toml/**
     - apps/android/settings.gradle.kts
     - apps/android/settings.gradle.kts/**
+    - apps/apple/Waddle.xcodeproj/project.pbxproj
+    - apps/apple/Waddle.xcodeproj/project.pbxproj/**
+    - apps/apple/Waddle/**
+    - apps/apple/WaddleKit/**
+    - apps/apple/project.yml
+    - apps/apple/project.yml/**
     - bun.lock
     - bun.lock/**
     - chat/**
     - chat/*.cue
     - chat/astro.config.mjs
     - chat/astro.config.mjs/**
-    - chat/dist-lib/**
     - chat/dist/**
     - chat/env.cue
     - chat/env.cue/**
@@ -38,6 +46,8 @@ on:
     - chat/public/**
     - chat/scripts/build-xmpp-wasm.mjs
     - chat/scripts/build-xmpp-wasm.mjs/**
+    - chat/scripts/copy-background-assets.mjs
+    - chat/scripts/copy-background-assets.mjs/**
     - chat/scripts/generate-service-worker.mjs
     - chat/scripts/generate-service-worker.mjs/**
     - chat/scripts/package-lib.mjs
@@ -60,8 +70,14 @@ on:
     - chat/wrangler.jsonc/**
     - ci/*.cue
     - ci/contributors/*.cue
+    - colony/package.json
+    - colony/package.json/**
     - cue.mod/**
     - design/**
+    - design/assets/**
+    - design/package.json
+    - design/package.json/**
+    - design/src/**
     - env.cue
     - env.cue/**
     - flake.lock
@@ -86,6 +102,16 @@ on:
     - server/rust-toolchain.toml/**
     - server/vendor/**
     - server/wasm-pkg/waddle-xmpp-client-wasm/**
+    - server/wasm-pkg/waddle-xmpp-client-wasm/package.json
+    - server/wasm-pkg/waddle-xmpp-client-wasm/package.json/**
+    - server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.js
+    - server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.js/**
+    - server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm
+    - server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm.d.ts
+    - server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm.d.ts/**
+    - server/wasm-pkg/waddle-xmpp-client-wasm/waddle_xmpp_client_wasm_bg.wasm/**
+    - website/package.json
+    - website/package.json/**
   workflow_dispatch: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}

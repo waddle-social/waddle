@@ -11,6 +11,8 @@ on:
     - .github/workflows/waddle-colony-default.yml
     - bun.lock
     - bun.lock/**
+    - chat/package.json
+    - chat/package.json/**
     - ci/*.cue
     - ci/contributors/*.cue
     - colony/**
@@ -33,6 +35,8 @@ on:
     - colony/src/**
     - colony/tsconfig.json
     - colony/tsconfig.json/**
+    - colony/worker-configuration.d.ts
+    - colony/worker-configuration.d.ts/**
     - colony/wrangler.jsonc
     - colony/wrangler.jsonc/**
     - cue.mod/**
@@ -43,6 +47,10 @@ on:
     - design/src/**
     - package.json
     - package.json/**
+    - server/wasm-pkg/waddle-xmpp-client-wasm/package.json
+    - server/wasm-pkg/waddle-xmpp-client-wasm/package.json/**
+    - website/package.json
+    - website/package.json/**
   workflow_dispatch: {}
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
