@@ -212,14 +212,20 @@ schema.#Project & {
 
 		// Fails when the committed Kotlin UniFFI bindings drift from the
 		// Rust FFI crate (host-only, no SDK needed).
+		// cargo loads every member manifest of the server workspace, which the
+		// narrow trigger inputs deliberately do not copy, so it runs in the checkout.
 		checkBindingsDrift: schema.#Task & {
-			command: "bash"
+			hermetic: false
+			command:  "bash"
 			args: ["../../scripts/check-android-ffi-bindings.sh"]
 			inputs: list.Concat([_ffiInputs, ["core/client/src/main/kotlin/social/waddle/client/ffi/**"]])
 		}
 
+		// Evaluates the whole CUE module and compares the committed workflows, so it
+		// runs in the checkout: an execution root of declared inputs has no cue.mod.
 		checkCiDrift: schema.#Task & {
-			command: "cuenv"
+			hermetic: false
+			command:  "cuenv"
 			args: ["sync", "ci", "--check", "-p", "."]
 			inputs: ["env.cue", schema.#ModuleFiles & {paths: [
 				".github/workflows/waddle-android-default.yml",
@@ -287,8 +293,11 @@ schema.#Project & {
 
 		// Exercise evaluated CI entrypoints without an SDK or Gradle build.
 		// Resource-policy edits must select the real lint/test/build tasks too.
+		// The contract script evaluates `cuenv task` over the whole CUE module, so it
+		// runs in the checkout; its declared inputs still decide when it is selected.
 		ciGradleContract: schema.#Task & {
-			command: "python3"
+			hermetic: false
+			command:  "python3"
 			args: ["../../scripts/test_android_ci_gradle.py"]
 			inputs: ["env.cue", schema.#ModuleFiles & {paths: ["scripts/android-ci-gradle.sh", "scripts/test_android_ci_gradle.py", ".github/workflows/waddle-android-default.yml", ".github/workflows/waddle-android-devicetests.yml", ".github/workflows/waddle-android-pullrequest.yml", ".github/workflows/waddle-android-queuechecks.yml"]}]
 		}
