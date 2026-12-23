@@ -54,6 +54,7 @@ use super::{build_iq_error_xml_typed, IqConnState, IqHandlerContext};
 use crate::server::routes::websocket::frame::ResponseBatch;
 use crate::server::routes::websocket::tenancy::TenantContext;
 use crate::server::routes::websocket::{get_room_actor_result, iq_to_xml, Session, WebSocketState};
+use crate::server::tenant_routing::TenantHostResolver;
 
 /// Whether `owner` offers its room calls to visitors now.
 pub(crate) fn offered_by(state: &WebSocketState, owner: &TenantContext) -> bool {
@@ -71,11 +72,10 @@ fn lets_visitors_in(state: &WebSocketState, owner: &TenantContext) -> bool {
 /// Why `account` may not enter the call of `room` now, when it is a visitor
 /// to the room's tenant and that tenant has switched visitors off.
 pub(crate) fn closed_to(
-    state: &WebSocketState,
+    resolver: &TenantHostResolver,
     room: &BareJid,
     account: &BareJid,
 ) -> Option<StanzaError> {
-    let resolver = &state.deps.app_state.tenant_resolver;
     let host = resolver.host_of_visitor(room, account)?;
     (!resolver.lets_visitors_in(&host.tenant_id)).then(closed)
 }

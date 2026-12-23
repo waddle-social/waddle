@@ -5,14 +5,15 @@
 //! room's owner alone decides about its calls (ADR-0023). Everything crosses
 //! the real WebSocket of one server; only LiveKit is a fake.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use jid::{BareJid, FullJid};
 use minidom::Element;
 use waddle_server::audit_trail::{CallAuditEvent, CallParticipant};
 use waddle_server::call_binding::{BindingEndReason, CallBinding};
-use waddle_server::db::Database;
+use waddle_server::db::{Database, DatabaseError};
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
     account_resources, attach_co_hosted_room_hosts, call_fixture_room_registry,
@@ -950,6 +951,104 @@ async fn a_switch_turned_off_during_the_setup_wins() {
     });
 
     let refused = jingle(&mut bob, MIXER, "race", Action::SessionInitiate, Some(ROOM)).await;
+
+    assert_eq!(
+        refusal(refused),
+        (DefinedCondition::Forbidden, CLOSED.to_owned())
+    );
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+/// Keeps the writer of a database busy until it is dropped.
+struct HeldWriter {
+    _release: mpsc::Sender<()>,
+}
+
+impl HeldWriter {
+    /// Blocks until the writer is held, from a thread of its own.
+    fn hold(database: &Database) -> Self {
+        let database = database.clone();
+        let (started, running) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(database.write(move |_| {
+                    started.send(()).expect("the test waits");
+                    let _ = released.recv();
+                    Ok::<_, DatabaseError>(())
+                }))
+                .expect("hold the writer");
+        });
+        running.recv().expect("the writer is held");
+        Self { _release: release }
+    }
+}
+
+/// Bob asks to join while the owner's writer is held, from the last question
+/// to the SFU until `meanwhile` drops it.
+async fn join_with_the_writer_held<F: Future<Output = ()>>(
+    visit: &Visit,
+    meanwhile: impl FnOnce(HeldWriter) -> F,
+) -> (Client, Iq) {
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let (send, held) = tokio::sync::oneshot::channel();
+    let database = visit.fixture.database.clone();
+    visit.livekit.on_next_occupancy_probe(move || {
+        let _ = send.send(HeldWriter::hold(&database));
+    });
+    let answer = {
+        let asked = jingle(&mut bob, MIXER, "race", Action::SessionInitiate, Some(ROOM));
+        let turned = async {
+            let writer = held.await.expect("the SFU was asked");
+            // Until the request waits for the writer.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            meanwhile(writer).await;
+        };
+        tokio::join!(asked, turned).0
+    };
+    (bob, answer)
+}
+
+#[tokio::test]
+async fn a_switch_turned_off_while_the_token_waits_to_be_signed_wins() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+
+    let (bob, refused) = join_with_the_writer_held(&visit, |writer| async {
+        visit.reload(&owner(true, false));
+        drop(writer);
+    })
+    .await;
+
+    assert_eq!(
+        refusal(refused),
+        (DefinedCondition::Forbidden, CLOSED.to_owned())
+    );
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+#[tokio::test]
+async fn a_switch_turned_off_while_the_token_waits_to_be_handed_out_wins() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+
+    let (bob, refused) = join_with_the_writer_held(&visit, |writer| async {
+        // Held again once the token is signed, before it is confirmed.
+        let database = visit.fixture.database.clone();
+        let next = tokio::task::spawn_blocking(move || HeldWriter::hold(&database));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(writer);
+        let writer = next.await.expect("the writer is held again");
+        visit.reload(&owner(true, false));
+        drop(writer);
+    })
+    .await;
 
     assert_eq!(
         refusal(refused),

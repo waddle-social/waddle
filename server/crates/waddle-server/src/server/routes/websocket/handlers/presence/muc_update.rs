@@ -288,7 +288,8 @@ pub(crate) async fn try_handle_muc_presence_update(
         // in the call keeps its place and its marker. The refusal changes
         // nothing: it is never read as the XEP-0272 leave a missing marker
         // is, which would remove the participant from the media.
-        if let Some(error) = visitor_calls::closed_to(state, room_jid, &sender_jid.to_bare())
+        let resolver = &state.deps.app_state.tenant_resolver;
+        if let Some(error) = visitor_calls::closed_to(resolver, room_jid, &sender_jid.to_bare())
             .filter(|_| !visitor_calls::in_call(state, room_jid, sender_jid))
         {
             return Some(vec![super::muc::build_muc_presence_error_xml(

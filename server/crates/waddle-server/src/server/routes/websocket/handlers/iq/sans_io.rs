@@ -534,19 +534,6 @@ async fn publish_prepared_binding(
             ctx.media_capabilities,
         ));
     }
-    // So does the owner's visitors switch: one turned off since the request
-    // arrived keeps a visitor out.
-    let closed = room
-        .as_ref()
-        .and_then(|room| super::visitor_calls::closed_to(state, room, &ctx.full_jid.to_bare()));
-    if let Some(error) = closed {
-        return Err(fail_prepared(
-            prepared,
-            CallSetupFailureReason::NotAuthorized,
-            reply,
-            error,
-        ));
-    }
     // Hold the owning tenant's write fence through synchronous publication
     // and commit before any returned token-bearing event is interpreted.
     // The continuation runs on the tenant's writer thread, so it owns its
@@ -579,9 +566,10 @@ async fn publish_prepared_binding(
         let language = crate::call_notices::owner_language(state, &room);
         (room, language, state.deps.occupant_id_secret.clone())
     });
+    let tenant_resolver = std::sync::Arc::clone(&state.deps.app_state.tenant_resolver);
     // The writer needs `None` to roll back admission. Carry the stanza error
     // separately so it survives that rollback.
-    let (notice_error_tx, mut notice_error_rx) = tokio::sync::oneshot::channel();
+    let (refusal_tx, mut refusal_rx) = tokio::sync::oneshot::channel();
     let published = manager
         .publish_for_participants(
             &call_id,
@@ -594,6 +582,21 @@ async fn publish_prepared_binding(
                 }
                 permit
                     .start_if_current(move || {
+                        // The owner's visitors switch is read here, after the
+                        // waits for the call and the writer: one turned off
+                        // since the request arrived keeps a visitor out.
+                        let closed = notice_context.as_ref().and_then(|(room, _, _)| {
+                            super::visitor_calls::closed_to(
+                                &tenant_resolver,
+                                room,
+                                &full_jid.to_bare(),
+                            )
+                        });
+                        if let Some(error) = closed {
+                            prepared.fail(CallSetupFailureReason::NotAuthorized);
+                            let _ = refusal_tx.send(error);
+                            return None;
+                        }
                         let ctx = ProtocolStanzaContext {
                             domain: publication_scope.account_domain(),
                             muc_domain: publication_scope.muc_domain(),
@@ -627,7 +630,7 @@ async fn publish_prepared_binding(
                         };
                         let Some(mut notice_events) = notice_events else {
                             prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
-                            let _ = notice_error_tx.send(service_unavailable_iq_error(
+                            let _ = refusal_tx.send(service_unavailable_iq_error(
                                 "active consent notices unavailable; please retry",
                             ));
                             return None;
@@ -663,7 +666,7 @@ async fn publish_prepared_binding(
                 muji_binding,
             });
         }
-        Ok(None) => match notice_error_rx.try_recv() {
+        Ok(None) => match refusal_rx.try_recv() {
             Ok(error) => error,
             Err(_) => {
                 return Err(vec![build_iq_error_xml_typed(
@@ -700,18 +703,20 @@ async fn publish_prepared_binding(
 }
 
 /// Final authorization of a held token after Muji's displaced-media outbox
-/// writes and actor checks. A terminal transition or drain cutoff can win
-/// that wait; neither an absent route nor a replacement may receive the
-/// original token. Rollback uses the exact prepared registration fence.
+/// writes and actor checks. A terminal transition, a drain cutoff or the
+/// owner switching visitors off can win that wait; neither an absent route
+/// nor a replacement may receive the original token. Rollback uses the exact
+/// prepared registration fence.
 async fn confirm_held_muji_binding(
     state: &WebSocketState,
+    room: &jid::BareJid,
     call_id: &CallId,
     binding_id: CallBindingId,
     full_jid: &FullJid,
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
     registration: Option<ParticipantRegistrationExpectation>,
 ) -> Result<(), Box<StanzaError>> {
-    let mut locked = false;
+    let mut refusal = None;
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
         match manager
             .admit_exact_for_participants(
@@ -725,7 +730,9 @@ async fn confirm_held_muji_binding(
                 binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
             }
             Err(error) => {
-                locked = error.call_locked();
+                refusal = error
+                    .call_locked()
+                    .then(|| forbidden_iq_error(LOCKED_JOIN_TEXT));
                 warn!(%error, "held Muji token no longer has an admissible call incarnation");
                 false
             }
@@ -742,20 +749,25 @@ async fn confirm_held_muji_binding(
                 .local_binding_permit_if_owner(full_jid, owner)
         })
         .is_some_and(|permit| permit.is_active());
-    if current && owner_current {
+    if refusal.is_none() {
+        refusal = super::visitor_calls::closed_to(
+            &state.deps.app_state.tenant_resolver,
+            room,
+            &full_jid.to_bare(),
+        );
+    }
+    if current && owner_current && refusal.is_none() {
         return Ok(());
     }
     if let (Some(expected), Some(sfu)) = (registration, state.deps.protocol.sfu.as_ref()) {
         let identity = Identity::from_jid(full_jid.clone());
         let _ = sfu.rollback_participant_registration(call_id, &identity, expected);
     }
-    Err(Box::new(if locked {
-        forbidden_iq_error(LOCKED_JOIN_TEXT)
-    } else {
+    Err(Box::new(refusal.unwrap_or_else(|| {
         service_unavailable_iq_error(
             "call or resource binding ended before token delivery; please retry",
         )
-    }))
+    })))
 }
 
 enum FollowupResolution {
@@ -1590,6 +1602,7 @@ async fn handle_sans_io_iq_with_relay_override(
                 if let Some((call_id, binding_id)) = muji_binding.as_ref() {
                     if let Err(error) = confirm_held_muji_binding(
                         state,
+                        &room,
                         call_id,
                         *binding_id,
                         full_jid,

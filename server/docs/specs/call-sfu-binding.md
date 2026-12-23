@@ -184,9 +184,10 @@ asked, so calls may be off there.
   can start one there. That call counts against the owner's limit of
   concurrent rooms, and the visitor against the owner's limit of participants.
   This follows from the limits rule of #3349.
-- `calls.visitorsEnabled` of the owner is read when the request arrives and
-  again just before the token is published. The refusal is `forbidden` with a
-  text. It comes before the room is asked for the seat, so an account of
+- `calls.visitorsEnabled` of the owner is read when the request arrives,
+  again as the token is signed (after the waits for the call and the tenant's
+  database writer), and once more before the token is handed out. The refusal
+  is `forbidden` with a text. The first one comes before the room is asked for the seat, so an account of
   another tenant that is in no room can tell that visitors are switched off.
 - The visitor's own account is charged once for each Jingle request other than
   a hang-up (below), in the same per-account limit as a member's room-call
