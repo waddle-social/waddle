@@ -50,7 +50,8 @@ JID, for a live moderator of a live room call whose level is below `everyone`.
 | A lower level | `<not-acceptable/>` |
 | The call has ended or been replaced, or its room is not on record | `<item-not-found/>` |
 | No longer a moderator | `<forbidden/>` |
-| A field missing, repeated or unknown | `<bad-request/>` with `<bad-payload/>` |
+| `call` or `level` missing, repeated or malformed | `<bad-request/>` with `<bad-payload/>` |
+| Other fields as well | Ignored, as XEP-0004 requires |
 
 Two moderators can have the form open at once. When one has raised the call to
 `everyone`, the command is no longer offered, but the other's submission is still
