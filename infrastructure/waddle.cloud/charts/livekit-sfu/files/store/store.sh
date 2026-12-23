@@ -47,11 +47,13 @@ current_primary() {
 # The SFU gets the same Secret through its environment, so a value that has to
 # be quoted or trimmed here would not match there.
 check_password() {
-  case $2 in
+  checked_name=$1 checked_value=$2
+  case $checked_value in
     '' | *[!A-Za-z0-9._~+/=-]*)
-      echo >&2 "the $1 must be letters, digits or ._~+/=- only, without a final newline"
+      echo >&2 "the $checked_name must be letters, digits or ._~+/=- only, without a final newline"
       exit 1
       ;;
+    *) ;;
   esac
 }
 
@@ -135,11 +137,13 @@ local_sentinel() {
 }
 
 replication() {
-  local_store INFO replication | tr -d '\r' | sed -n "s/^$1://p"
+  replication_field=$1
+  local_store INFO replication | tr -d '\r' | sed -n "s/^$replication_field://p"
 }
 
 probe() {
-  case $1 in
+  probe_name=$1
+  case $probe_name in
     # It answers, or it is loading the copy it got from the primary.
     store-live) local_store PING | grep -Eq '^(PONG|LOADING)' ;;
     # It serves its data, and a replica could take over with a current copy.
@@ -151,7 +155,7 @@ probe() {
     # It sees enough other sentinels to agree on a failover.
     sentinel-ready) local_sentinel SENTINEL ckquorum "$STORE_PRIMARY_NAME" | grep -q '^OK' ;;
     *)
-      echo >&2 "unknown probe $1"
+      echo >&2 "unknown probe $probe_name"
       return 2
       ;;
   esac

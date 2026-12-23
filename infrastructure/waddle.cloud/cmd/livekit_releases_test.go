@@ -283,6 +283,22 @@ func livekitDuplicate[T comparable](a, b []T) (T, bool) {
 	return zero, false
 }
 
+// checkLivekitStoreReach fails if the policy of owner's store covers or admits
+// a pod of the other release.
+func checkLivekitStoreReach(owner, other livekitReleaseInventory) error {
+	for _, pod := range append([]map[string]string{other.podLabels}, other.storePods...) {
+		if owner.storePods != nil && policySelects(owner.storePolicy, pod) {
+			return fmt.Errorf("store network policy selects the other release's pod")
+		}
+		for _, admitted := range owner.storeAdmits {
+			if policySelects(admitted, pod) {
+				return fmt.Errorf("store admits the other release's pod %v", pod)
+			}
+		}
+	}
+	return nil
+}
+
 func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 	if name, clash := livekitDuplicate(a.resources, b.resources); clash {
 		return fmt.Errorf("resource name clash: %v", name)
@@ -291,15 +307,8 @@ func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 		return fmt.Errorf("SFU network policy selects the other release's pod")
 	}
 	for _, pair := range [][2]livekitReleaseInventory{{a, b}, {b, a}} {
-		for _, pod := range append([]map[string]string{pair[1].podLabels}, pair[1].storePods...) {
-			if pair[0].storePods != nil && policySelects(pair[0].storePolicy, pod) {
-				return fmt.Errorf("store network policy selects the other release's pod")
-			}
-			for _, admitted := range pair[0].storeAdmits {
-				if policySelects(admitted, pod) {
-					return fmt.Errorf("store admits the other release's pod %v", pod)
-				}
-			}
+		if err := checkLivekitStoreReach(pair[0], pair[1]); err != nil {
+			return err
 		}
 	}
 	if a.storeSecret != "" && a.storeSecret == b.storeSecret {

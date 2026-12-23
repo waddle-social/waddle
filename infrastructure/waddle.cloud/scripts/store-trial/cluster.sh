@@ -16,12 +16,12 @@ ns=calls
 created='' writer=''
 finish() {
   status=$?
-  [ -z "$writer" ] || kill "$writer" 2>/dev/null || true
-  if [ -z "$created" ]; then
+  [[ -z "$writer" ]] || kill "$writer" 2>/dev/null || true
+  if [[ -z "$created" ]]; then
     # kind itself removes a cluster that does not start.
     echo "kind did not create $cluster, so nothing is deleted"
     rm -rf "$work"
-  elif [ "${KEEP:-}" = 1 ]; then
+  elif [[ "${KEEP:-}" = 1 ]]; then
     echo "kept: kind cluster $cluster, kubeconfig $KUBECONFIG"
   else
     kind delete cluster --name "$cluster"
@@ -34,7 +34,10 @@ trap finish EXIT
 k() { kubectl -n "$ns" "$@"; }
 say() { echo "[$(date +%H:%M:%S)] $*"; }
 now() { python3 -c 'import time; print(time.time())'; }
-since() { python3 -c 'import sys, time; print(f"{time.time() - float(sys.argv[1]):.1f} s")' "$1"; }
+since() {
+  local began=$1
+  python3 -c 'import sys, time; print(f"{time.time() - float(sys.argv[1]):.1f} s")' "$began"
+}
 fail() {
   say "FAILED: $*"
   k get pods -o wide || true
@@ -57,41 +60,57 @@ primary() {
   return 1
 }
 sentinel_says() {
+  local number=$1
   # shellcheck disable=SC2016
-  k exec "a-store-sentinel-$1" -c sentinel -- sh -c \
+  k exec "a-store-sentinel-$number" -c sentinel -- sh -c \
     'VALKEYCLI_AUTH=$STORE_SENTINEL_PASSWORD timeout 2 valkey-cli -p 26379 SENTINEL get-master-addr-by-name a' 2>/dev/null |
     sed -n '1s/\..*//p'
 }
-other() { [ "$1" = a-store-0 ] && echo a-store-1 || echo a-store-0; }
+other() {
+  local pod=$1
+  if [[ "$pod" = a-store-0 ]]; then echo a-store-1; else echo a-store-0; fi
+}
 until_primary() {
   local want=$1 deadline=$((SECONDS + 120))
-  until [ "$(primary || true)" = "$want" ] && [ "$(store "$want" ROLE | head -1)" = master ]; do
-    [ $SECONDS -lt $deadline ] || fail "$want did not become the primary"
+  until [[ "$(primary || true)" = "$want" ]] && [[ "$(store "$want" ROLE | head -1)" = master ]]; do
+    [[ $SECONDS -lt $deadline ]] || fail "$want did not become the primary"
     sleep 0.3
   done
 }
 all_ready() { # [RELEASE]: 5 ready pods, none still stopping, and one primary
-  local deadline=$((SECONDS + 240))
-  until [ "$(k get pods -l "app.kubernetes.io/instance=${1:-a},app.kubernetes.io/name=livekit-sfu-store" -o json | jq '[.items[]
-      | select(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')" = 5 ]; do
-    [ $SECONDS -lt $deadline ] || fail "the store of release ${1:-a} is not ready"
+  local release=${1:-a} deadline=$((SECONDS + 240))
+  until [[ "$(k get pods -l "app.kubernetes.io/instance=$release,app.kubernetes.io/name=livekit-sfu-store" -o json | jq '[.items[]
+      | select(.metadata.deletionTimestamp == null and any(.status.conditions[]?; .type == "Ready" and .status == "True"))] | length')" = 5 ]]; do
+    [[ $SECONDS -lt $deadline ]] || fail "the store of release $release is not ready"
     sleep 0.5
   done
-  k rollout status "statefulset/${1:-a}-store" --timeout 180s >/dev/null
-  one_primary "${1:-a}"
+  k rollout status "statefulset/$release-store" --timeout 180s >/dev/null
+  one_primary "$release"
 }
 one_primary() { # RELEASE: asks the data pods, not the sentinels
-  local deadline=$((SECONDS + 120))
-  until [ "$(roles "$1" | tr ' ' '\n' | sed 's/.*=//' | sort | paste -sd, -)" = master,slave ]; do
-    [ $SECONDS -lt $deadline ] || fail "release $1 has no single primary: $(roles "$1")"
+  local release=$1 deadline=$((SECONDS + 120))
+  until [[ "$(roles "$release" | tr ' ' '\n' | sed 's/.*=//' | sort | paste -sd, -)" = master,slave ]]; do
+    [[ $SECONDS -lt $deadline ]] || fail "release $release has no single primary: $(roles "$release")"
     sleep 0.5
   done
 }
-roles() { for i in 0 1; do echo "${1:-a}-store-$i=$(store "${1:-a}-store-$i" ROLE | head -1)"; done | paste -sd' ' -; }
-keep() { [ "$(store "$(primary)" SET trial:marker "$1")" = OK ] || fail "the primary refuses writes"; }
-kept() { [ "$(store "$(primary)" GET trial:marker)" = "$1" ] || fail "the store lost what was written before: $1"; }
+roles() {
+  local release=${1:-a} i
+  for i in 0 1; do echo "$release-store-$i=$(store "$release-store-$i" ROLE | head -1)"; done | paste -sd' ' -
+}
+keep() {
+  local value=$1
+  [[ "$(store "$(primary)" SET trial:marker "$value")" = OK ]] || fail "the primary refuses writes"
+}
+kept() {
+  local value=$1
+  [[ "$(store "$(primary)" GET trial:marker)" = "$value" ]] || fail "the store lost what was written before: $value"
+}
 # The process of a data pod, from the node.
-signal() { docker exec "$node" sh -c "kill -$1 \$(crictl inspect \$(crictl ps -q --label io.kubernetes.pod.name=$2) | jq .info.pid)"; }
+signal() {
+  local name=$1 pod=$2
+  docker exec "$node" sh -c "kill -$name \$(crictl inspect \$(crictl ps -q --label io.kubernetes.pod.name=$pod) | jq .info.pid)"
+}
 
 say "creating $cluster"
 cat >"$work/kind.yaml" <<KIND
@@ -127,25 +146,26 @@ install_release b tenant-b --set networkPolicy.enabled=false
 all_ready
 all_ready b
 say "both stores ready after $(since "$start"), primary $(primary), $(roles)"
-[ "$(primary)" = a-store-0 ] || fail "a new store must start with the first pod as primary"
+[[ "$(primary)" = a-store-0 ]] || fail "a new store must start with the first pod as primary"
 k rollout status deployment/a --timeout 180s >/dev/null && say "the SFU of release a is ready, not connected to its store"
 sfu=$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)
 
 say "== network policy"
 reach() { # POD_LABELS HOST PORT: open, or closed
-  k run "probe-$RANDOM" --rm -i --quiet --restart Never --labels "$1" --image "$image" --command -- \
-    timeout 5 valkey-cli -h "$2" -p "$3" PING 2>&1 | grep NOAUTH >/dev/null && echo open || echo closed
+  local labels=$1 host=$2 port=$3
+  k run "probe-$RANDOM" --rm -i --quiet --restart Never --labels "$labels" --image "$image" --command -- \
+    timeout 5 valkey-cli -h "$host" -p "$port" PING 2>&1 | grep NOAUTH >/dev/null && echo open || echo closed
 }
 image=$(k get pod a-store-0 -o jsonpath='{.spec.containers[0].image}')
-expect_reach() {
-  local got
-  got=$(reach "$2" "$3" "$4")
-  say "$1 -> $3:$4 is $got"
-  [ "$got" = "$5" ] || fail "expected $5"
+expect_reach() { # WHO POD_LABELS HOST PORT open|closed
+  local who=$1 labels=$2 host=$3 port=$4 want=$5 got
+  got=$(reach "$labels" "$host" "$port")
+  say "$who -> $host:$port is $got"
+  [[ "$got" = "$want" ]] || fail "expected $want"
 }
 for port in 6379 26379; do
   host=a-store-0.a-store
-  [ $port = 6379 ] || host=a-store-sentinel-0.a-store-sentinel
+  [[ $port = 6379 ]] || host=a-store-sentinel-0.a-store-sentinel
   expect_reach "the recorder of release a" app.kubernetes.io/instance=a,app.kubernetes.io/component=recorder $host $port open
   expect_reach "the recorder of release b" app.kubernetes.io/instance=b,app.kubernetes.io/component=recorder $host $port closed
   expect_reach "an unrelated pod" app=unrelated $host $port closed
@@ -179,13 +199,13 @@ k delete pod a-store-0 a-store-1 >/dev/null
 sleep 80
 one_primary a
 alone=$(roles | tr ' ' '\n' | sed -n 's/=master$//p')
-[ "$alone" = "$new" ] || fail "$new was the primary, now it is $alone"
-[ "$(store "$alone" GET trial:marker)" = alone ] || fail "the store lost its data without sentinels"
+[[ "$alone" = "$new" ]] || fail "$new was the primary, now it is $alone"
+[[ "$(store "$alone" GET trial:marker)" = alone ]] || fail "the store lost its data without sentinels"
 say "without sentinels: $(roles)"
 k scale statefulset/a-store-sentinel --replicas 3 >/dev/null
 all_ready
 for i in 0 1 2; do
-  [ "$(sentinel_says "$i")" = "$alone" ] || fail "sentinel $i says $(sentinel_says "$i"), not $alone"
+  [[ "$(sentinel_says "$i")" = "$alone" ]] || fail "sentinel $i says $(sentinel_says "$i"), not $alone"
 done
 kept alone
 say "the sentinels are back and agree on $alone: $(roles)"
@@ -208,7 +228,7 @@ start=$(now)
 signal STOP "$old"
 until_primary "$new"
 say "$new took over after $(since "$start")"
-until [ "$(k get pod "$old" -o jsonpath='{.status.containerStatuses[0].restartCount}')" -gt "$restarts" ]; do sleep 0.5; done
+until [[ "$(k get pod "$old" -o jsonpath='{.status.containerStatuses[0].restartCount}')" -gt "$restarts" ]]; do sleep 0.5; done
 say "kubelet restarted the frozen $old after $(since "$start")"
 all_ready
 kept frozen
@@ -217,7 +237,7 @@ say "$(roles)"
 # The second pod must be the primary now, or the next checks prove nothing:
 # a full restart has to bring back the last primary, not the first pod.
 second_is_primary() {
-  [ "$(primary)" = a-store-1 ] && return
+  [[ "$(primary)" = a-store-1 ]] && return
   k delete pod a-store-0 >/dev/null
   until_primary a-store-1
   all_ready
@@ -250,7 +270,7 @@ say "ready after $(since "$start"), primary was a-store-1, is $last: $(roles)"
 
 say "== update the store while it is written to"
 (
-  while [ ! -e "$work/stop" ]; do
+  while [[ ! -e "$work/stop" ]]; do
     for pod in a-store-0 a-store-1; do store "$pod" SET trial:writes "$(now)" || true; done | grep OK >/dev/null || now >>"$work/refused"
   done
 ) &
@@ -292,7 +312,7 @@ say "all pods use the new passwords: $(roles)"
 say "== turn the store off, and on again"
 helm upgrade a charts/livekit-sfu -n "$ns" -f cmd/testdata/livekit-sfu/tenant-a.yaml >/dev/null
 k wait pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --for delete --timeout 120s >/dev/null
-[ "$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)" = "$sfu" ] || fail "the SFU pod was replaced"
+[[ "$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)" = "$sfu" ]] || fail "the SFU pod was replaced"
 say "store gone, SFU pod untouched, $(k get pvc -l app.kubernetes.io/instance=a --no-headers | wc -l | tr -d ' ') volumes left"
 install_release a tenant-a
 sleep 5

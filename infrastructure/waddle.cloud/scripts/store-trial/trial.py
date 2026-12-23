@@ -37,6 +37,10 @@ NAMESPACE = "calls"
 STORES = [f"{RELEASE}-store-{i}" for i in range(2)]
 SENTINELS = [f"{RELEASE}-store-sentinel-{i}" for i in range(3)]
 
+LABEL = "social.waddle.trial=sfu-store"
+STORE_SCRIPT = "/etc/store/store.sh"
+MARKER = "trial:marker"
+
 
 def log(message):
     print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
@@ -94,7 +98,7 @@ class Trial:
 
     def start(self, name, *args, network=None):
         run("docker", "run", "-d", "--name", f"{self.id}-{name}", "--network", network or self.id,
-            "--label", "social.waddle.trial=sfu-store", *args)
+            "--label", LABEL, *args)
         self.containers.append(name)
 
     def docker(self, *command):
@@ -119,7 +123,7 @@ class Trial:
 
     def start_pod(self, pod, command):
         volume = f"{self.id}-{pod}"
-        run("docker", "volume", "create", "--label", "social.waddle.trial=sfu-store", volume)
+        run("docker", "volume", "create", "--label", LABEL, volume)
         self.volumes.append(volume)
         self.start(
             pod, "--network-alias", dns(pod), "--read-only", "--cap-drop", "ALL",
@@ -129,7 +133,7 @@ class Trial:
             "-e", f"STORE_PASSWORD={self.store_password}", "-e", f"STORE_SENTINEL_PASSWORD={self.sentinel_password}",
             "-e", "STORE_MAX_MEMORY=128mb", "-e", f"STORE_DOWN_AFTER_MS={self.options.down_after_ms}",
             "-e", f"STORE_FAILOVER_TIMEOUT_MS={self.options.failover_timeout_ms}",
-            "--user", "999:999", "--entrypoint", "sh", self.options.store_image, "/etc/store/store.sh", command)
+            "--user", "999:999", "--entrypoint", "sh", self.options.store_image, STORE_SCRIPT, command)
 
     def cli(self, pod, *args, password=None):
         sentinel = pod in SENTINELS
@@ -140,12 +144,12 @@ class Trial:
 
     def ready(self, pod):
         kind = "sentinel" if pod in SENTINELS else "store"
-        return run("docker", "exec", f"{self.id}-{pod}", "sh", "/etc/store/store.sh", "probe", f"{kind}-ready",
+        return run("docker", "exec", f"{self.id}-{pod}", "sh", STORE_SCRIPT, "probe", f"{kind}-ready",
                    check=False).returncode == 0
 
     def wait_ready(self, pods=STORES + SENTINELS):
         for pod in pods:
-            wait_for(f"{pod} to be ready", lambda: self.ready(pod), timeout=90)
+            wait_for(f"{pod} to be ready", lambda pod=pod: self.ready(pod), timeout=90)
 
     def primary(self):
         """The primary that every running sentinel names."""
@@ -207,8 +211,9 @@ class Trial:
             status = stream.readline().split()
             if status[1] != b"101":
                 raise RuntimeError(f"join refused with {status[1].decode()}")
-            while stream.readline() not in (b"\r\n", b""):
-                pass
+            header = stream.readline()
+            while header not in (b"\r\n", b""):
+                header = stream.readline()
             # A server frame with data: 0x82 is a final binary frame.
             if stream.read(1) != b"\x82":
                 raise RuntimeError("join closed before the join response")
@@ -300,7 +305,7 @@ def failover(trial, room, kind):
     """Take the primary away, wait for a new one, and bring the old one back as its replica."""
     old = trial.primary()
     new = next(pod for pod in STORES if pod != old)
-    trial.cli(old, "SET", "trial:marker", kind)
+    trial.cli(old, "SET", MARKER, kind)
     network = (trial.id, f"{trial.id}-{old}")
     with Watch(trial, room) as watch:
         if kind == "crash":
@@ -310,7 +315,7 @@ def failover(trial, room, kind):
         elif kind == "unreachable":
             run("docker", "network", "disconnect", "-f", *network)
         else:
-            run("docker", "exec", f"{trial.id}-{old}", "sh", "/etc/store/store.sh", "step-down")
+            run("docker", "exec", f"{trial.id}-{old}", "sh", STORE_SCRIPT, "step-down")
             trial.docker("stop", old)
         wait_for("a new primary", lambda: trial.role(new) == "master", timeout=90, interval=0.1)
         promoted = time.monotonic() - watch.broke
@@ -326,7 +331,7 @@ def failover(trial, room, kind):
         wait_for("the old primary to follow", lambda: trial.role(old) == "slave" and trial.ready(old), timeout=120)
         followed = time.monotonic()
         time.sleep(3)
-    kept = trial.cli(new, "GET", "trial:marker") == kind
+    kept = trial.cli(new, "GET", MARKER) == kind
     trial.wait_ready()
     result = {"kind": kind, "promoted_s": round(promoted, 2), "old_primary_back_s": round(back - watch.broke, 2),
               "old_primary_follows_s": round(followed - watch.broke, 2), "last_write_kept": kept, **watch.report()}
@@ -355,6 +360,11 @@ def egress_info(trial, egress):
     return trial.api("ListEgress", "Egress", egress_id=egress)["items"][0]
 
 
+def finished_egress(trial, egress):
+    info = egress_info(trial, egress)
+    return None if info["status"] in ("EGRESS_ACTIVE", "EGRESS_ENDING") else info
+
+
 def trial_run(trial):
     options, report = trial.options, {}
     report["host"] = {"docker": run("docker", "version", "-f", "{{.Server.Version}} {{.Server.Os}}/{{.Server.Arch}}").stdout.strip()}
@@ -366,7 +376,7 @@ def trial_run(trial):
             log(f"pulling {image}")
             run("docker", "pull", "--quiet", image, timeout=3600)
 
-    run("docker", "network", "create", "--label", "social.waddle.trial=sfu-store", trial.id)
+    run("docker", "network", "create", "--label", LABEL, trial.id)
     started = time.monotonic()
     for pod in STORES:
         trial.start_pod(pod, "serve")
@@ -405,10 +415,11 @@ def trial_run(trial):
     output = trial.work / "recordings"
     output.mkdir()
     output.chmod(0o777)
+    # On the SFU's network stack, so that its unencrypted signalling stays on loopback.
     trial.start("recorder", "--cap-add", "SYS_ADMIN", "--shm-size", "1g", "-v", f"{output}:/out", "-e", "EGRESS_CONFIG_BODY=" + json.dumps({
-        "api_key": trial.api_key, "api_secret": trial.api_secret, "ws_url": f"ws://{trial.id}-sfu:7880", "insecure": True,
+        "api_key": trial.api_key, "api_secret": trial.api_secret, "ws_url": "ws://127.0.0.1:7880", "insecure": True,
         "redis": {**trial.redis_config(), "password": trial.store_password, "sentinel_password": trial.sentinel_password}}),
-                options.recorder_image)
+                options.recorder_image, network=f"container:{trial.id}-sfu")
     recording = wait_for("the recording to start", lambda: trial.api(
         "StartRoomCompositeEgress", "Egress", room_name=room, layout="grid", file_outputs=[{"filepath": "/out/call.mp4"}]),
         timeout=90, interval=2)["egress_id"]
@@ -419,8 +430,7 @@ def trial_run(trial):
     report["failovers"] = [failover(trial, room, "crash")]
     report["recording_through_failover"] = egress_info(trial, recording)["status"]
     trial.api("StopEgress", "Egress", egress_id=recording)
-    done = wait_for("the recording to finish", lambda: (info := egress_info(trial, recording))["status"] not in (
-        "EGRESS_ACTIVE", "EGRESS_ENDING") and info, timeout=120)
+    done = wait_for("the recording to finish", lambda: finished_egress(trial, recording), timeout=120)
     trial.docker("stop", "recorder")
     report["recording"] = {"status": done["status"], "error": done.get("error", ""), **played_back(output / "call.mp4")}
     log(f"recording: {report['recording']}")
@@ -434,10 +444,11 @@ def trial_run(trial):
     trial.docker("kill", next(pod for pod in STORES if pod != trial.primary()))
     time.sleep(2)
     report["without_a_replica"] = {
-        "write": trial.cli(trial.primary(), "SET", "trial:marker", "alone"),
+        "write": trial.cli(trial.primary(), "SET", MARKER, "alone"),
         "write_with_min_replicas_1": (trial.cli(trial.primary(), "CONFIG", "SET", "min-replicas-to-write", "1"),
-                                      time.sleep(12), trial.cli(trial.primary(), "SET", "trial:marker", "alone"))[2]}
-    info = dict(line.split(":", 1) for line in trial.cli(trial.primary(), "INFO", "everything").splitlines() if ":" in line)
+                                      time.sleep(12), trial.cli(trial.primary(), "SET", MARKER, "alone"))[2]}
+    lines = trial.cli(trial.primary(), "INFO", "everything").splitlines()
+    info = {key: value for key, _, value in (line.partition(":") for line in lines if ":" in line)}
     report["primary_load"] = {key: info[key] for key in ("used_memory_peak_human", "used_memory_rss_human", "connected_clients",
                                                          "total_commands_processed", "uptime_in_seconds")}
     participants = trial.api("ListParticipants", room=room)["participants"]

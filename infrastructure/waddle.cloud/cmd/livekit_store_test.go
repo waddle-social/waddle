@@ -167,12 +167,14 @@ func TestLivekitStorePodsAreHardened(t *testing.T) {
 		if pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault || *pod.AutomountServiceAccountToken {
 			t.Errorf("%s needs the default seccomp profile and no API token", name)
 		}
-		for _, list := range []corev1.ResourceList{container.Resources.Requests, container.Resources.Limits} {
-			if list.Cpu().IsZero() || list.Memory().IsZero() {
-				t.Errorf("%s needs CPU and memory requests and limits, got %+v", name, container.Resources)
-			}
+		if !namesCPUAndMemory(container.Resources.Requests) || !namesCPUAndMemory(container.Resources.Limits) {
+			t.Errorf("%s needs CPU and memory requests and limits, got %+v", name, container.Resources)
 		}
 	}
+}
+
+func namesCPUAndMemory(list corev1.ResourceList) bool {
+	return !list.Cpu().IsZero() && !list.Memory().IsZero()
 }
 
 func TestLivekitStoreProbesAreDistinctAndAskTheStore(t *testing.T) {
@@ -182,35 +184,41 @@ func TestLivekitStoreProbesAreDistinctAndAskTheStore(t *testing.T) {
 	}
 	for name, pod := range livekitStorePods(t) {
 		container := pod.Containers[0]
-		probes := map[string]*corev1.Probe{"startup": container.StartupProbe, "readiness": container.ReadinessProbe, "liveness": container.LivenessProbe}
-		for kind, probe := range probes {
-			if probe == nil || probe.Exec == nil || !slices.Contains(probe.Exec.Command, "probe") {
-				t.Fatalf("%s %s probe must ask the store itself, not only find an open port: %+v", name, kind, probe)
-			}
-			if check := probe.Exec.Command[len(probe.Exec.Command)-1]; !strings.Contains(string(script), "\n    "+check+")") {
-				t.Errorf("store.sh does not know the %s probe %q of %s", kind, check, name)
-			}
-			if probe.TimeoutSeconds <= 0 || probe.TimeoutSeconds >= probe.PeriodSeconds || probe.FailureThreshold <= 0 {
-				t.Errorf("%s %s probe needs explicit timings with the timeout below the period, got %+v", name, kind, probe)
-			}
-		}
-		if reflect.DeepEqual(probes["readiness"].Exec, probes["liveness"].Exec) || reflect.DeepEqual(probes["startup"], probes["liveness"]) {
+		startup, readiness, liveness := container.StartupProbe, container.ReadinessProbe, container.LivenessProbe
+		checkLivekitStoreProbe(t, name+" startup", startup, string(script))
+		checkLivekitStoreProbe(t, name+" readiness", readiness, string(script))
+		checkLivekitStoreProbe(t, name+" liveness", liveness, string(script))
+		if reflect.DeepEqual(readiness.Exec, liveness.Exec) || reflect.DeepEqual(startup, liveness) {
 			t.Errorf("%s probes must be distinct", name)
 		}
 		// Loading a full 128 MB, after up to 70 s of asking for the primary.
-		if budget := probes["startup"].PeriodSeconds * (probes["startup"].FailureThreshold - 1); budget < 120 {
+		if budget := startup.PeriodSeconds * (startup.FailureThreshold - 1); budget < 120 {
 			t.Errorf("%s has only %ds to start", name, budget)
 		}
 		// The SFU cannot leave a frozen primary until this probe ends it, and
 		// new joins fail until then. A frozen process ignores SIGTERM, so it
 		// also gets the whole grace period.
-		live := probes["liveness"]
-		if live.TerminationGracePeriodSeconds == nil {
+		if liveness.TerminationGracePeriodSeconds == nil {
 			t.Fatalf("%s liveness probe needs its own short grace period", name)
 		}
-		if frozen := int64(live.PeriodSeconds*live.FailureThreshold+live.TimeoutSeconds) + *live.TerminationGracePeriodSeconds; frozen > 30 {
+		if frozen := int64(liveness.PeriodSeconds*liveness.FailureThreshold+liveness.TimeoutSeconds) + *liveness.TerminationGracePeriodSeconds; frozen > 30 {
 			t.Errorf("%s can stay frozen for %ds", name, frozen)
 		}
+	}
+}
+
+// checkLivekitStoreProbe wants a probe that runs a check store.sh knows, with
+// timings of its own.
+func checkLivekitStoreProbe(t *testing.T, name string, probe *corev1.Probe, script string) {
+	t.Helper()
+	if probe == nil || probe.Exec == nil || !slices.Contains(probe.Exec.Command, "probe") {
+		t.Fatalf("%s probe must ask the store itself, not only find an open port: %+v", name, probe)
+	}
+	if check := probe.Exec.Command[len(probe.Exec.Command)-1]; !strings.Contains(script, "\n    "+check+")") {
+		t.Errorf("store.sh does not know the check %q of the %s probe", check, name)
+	}
+	if probe.TimeoutSeconds <= 0 || probe.TimeoutSeconds >= probe.PeriodSeconds || probe.FailureThreshold <= 0 {
+		t.Errorf("%s probe needs explicit timings with the timeout below the period, got %+v", name, probe)
 	}
 }
 
@@ -325,81 +333,97 @@ sentinel_addresses:
 	}
 }
 
+// livekitPodLabels are a pod's labels as Cilium sees them.
+func livekitPodLabels(name, instance, component string) map[string]string {
+	labels := map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/instance": instance, "io.kubernetes.pod.namespace": "livekit-test"}
+	if component != "" {
+		labels["app.kubernetes.io/component"] = component
+	}
+	return labels
+}
+
 // Who may open which port of the store. The recorder's labels are those that
 // the chart's component rules give it (#1564).
 func TestLivekitStorePolicyAdmitsOnlyThisRelease(t *testing.T) {
 	objects := renderLivekitObjects(t, livekitStoreOn...)
-	policy := livekitObject[livekitStorePolicy](t, objects, "CiliumNetworkPolicy/tenant-a-store-policy").Spec
-	pod := func(name, instance, component string) map[string]string {
-		labels := map[string]string{"app.kubernetes.io/name": name, "app.kubernetes.io/instance": instance, "io.kubernetes.pod.namespace": "livekit-test"}
-		if component != "" {
-			labels["app.kubernetes.io/component"] = component
-		}
-		return labels
-	}
+	policy := livekitObject[livekitStorePolicy](t, objects, "CiliumNetworkPolicy/tenant-a-store-policy")
 	for _, component := range []string{"store", "store-sentinel"} {
-		if !policy.EndpointSelector.matches(pod("livekit-sfu-store", "tenant-a", component)) {
+		if !policy.Spec.EndpointSelector.matches(livekitPodLabels("livekit-sfu-store", "tenant-a", component)) {
 			t.Errorf("the policy does not cover %s", component)
 		}
 	}
+	all, none := []string{"26379/TCP", "6379/TCP"}, []string{}
 	for name, test := range map[string]struct {
 		labels map[string]string
-		admit  bool
+		want   []string
 	}{
-		"the SFU":                    {livekitObject[appsv1.Deployment](t, objects, "Deployment/tenant-a").Spec.Template.Labels, true},
-		"the recorder":               {pod("livekit-sfu-recorder", "tenant-a", "recorder"), true},
-		"a data pod":                 {pod("livekit-sfu-store", "tenant-a", "store"), true},
-		"a sentinel":                 {pod("livekit-sfu-store", "tenant-a", "store-sentinel"), true},
-		"another release's SFU":      {pod("livekit-sfu", "tenant-b", ""), false},
-		"another release's recorder": {pod("livekit-sfu-recorder", "tenant-b", "recorder"), false},
-		"another release's store":    {pod("livekit-sfu-store", "tenant-b", "store"), false},
-		"this release's coturn":      {pod("livekit-sfu-coturn", "tenant-a", "coturn"), false},
-		"an unrelated pod":           {map[string]string{"app": "web", "io.kubernetes.pod.namespace": "livekit-test"}, false},
+		"the SFU":                    {livekitObject[appsv1.Deployment](t, objects, "Deployment/tenant-a").Spec.Template.Labels, all},
+		"the recorder":               {livekitPodLabels("livekit-sfu-recorder", "tenant-a", "recorder"), all},
+		"a data pod":                 {livekitPodLabels("livekit-sfu-store", "tenant-a", "store"), all},
+		"a sentinel":                 {livekitPodLabels("livekit-sfu-store", "tenant-a", "store-sentinel"), all},
+		"another release's SFU":      {livekitPodLabels("livekit-sfu", "tenant-b", ""), none},
+		"another release's recorder": {livekitPodLabels("livekit-sfu-recorder", "tenant-b", "recorder"), none},
+		"another release's store":    {livekitPodLabels("livekit-sfu-store", "tenant-b", "store"), none},
+		"this release's coturn":      {livekitPodLabels("livekit-sfu-coturn", "tenant-a", "coturn"), none},
+		"an unrelated pod":           {map[string]string{"app": "web", "io.kubernetes.pod.namespace": "livekit-test"}, none},
 	} {
-		admitted := []string{}
-		for _, rule := range policy.Ingress {
-			if len(rule.FromEndpoints) == 0 {
-				t.Fatal("an ingress rule without fromEndpoints admits everyone")
-			}
-			for _, from := range rule.FromEndpoints {
-				if from.matches(test.labels) {
-					for _, port := range rule.ToPorts[0].Ports {
-						admitted = append(admitted, port.Port+"/"+port.Protocol)
-					}
-				}
-			}
-		}
-		want := []string{}
-		if test.admit {
-			want = []string{"26379/TCP", "6379/TCP"}
-		}
-		slices.Sort(admitted)
-		if got := slices.Compact(admitted); !slices.Equal(got, want) {
-			t.Errorf("%s may open %v, want %v", name, got, want)
+		if got := policy.admits(t, test.labels); !slices.Equal(got, test.want) {
+			t.Errorf("%s may open %v, want %v", name, got, test.want)
 		}
 	}
 	// The store's pods reach each other and DNS, and nothing else.
+	if got, want := policy.reaches(t), []string{"dns:53", "store:26379", "store:6379"}; !slices.Equal(got, want) {
+		t.Errorf("the store may reach %v, want %v", got, want)
+	}
+}
+
+// admits lists the ports that a pod with these labels may open.
+func (policy livekitStorePolicy) admits(t *testing.T, labels map[string]string) []string {
+	t.Helper()
+	ports := []string{}
+	for _, rule := range policy.Spec.Ingress {
+		if len(rule.FromEndpoints) == 0 {
+			t.Fatal("an ingress rule without fromEndpoints admits everyone")
+		}
+		if !slices.ContainsFunc(rule.FromEndpoints, func(from livekitStoreSelector) bool { return from.matches(labels) }) {
+			continue
+		}
+		for _, port := range rule.ToPorts[0].Ports {
+			ports = append(ports, port.Port+"/"+port.Protocol)
+		}
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports)
+}
+
+// reaches lists what the store's pods may open, as target:port.
+func (policy livekitStorePolicy) reaches(t *testing.T) []string {
+	t.Helper()
 	var egress []string
-	for _, rule := range policy.Egress {
+	for _, rule := range policy.Spec.Egress {
 		if len(rule.ToEndpoints) == 0 {
 			t.Fatal("an egress rule without toEndpoints reaches everything")
 		}
 		for _, to := range rule.ToEndpoints {
-			target := "other"
-			if to.matches(pod("livekit-sfu-store", "tenant-a", "store")) && to.matches(pod("livekit-sfu-store", "tenant-a", "store-sentinel")) &&
-				!to.matches(pod("livekit-sfu-store", "tenant-b", "store")) {
-				target = "store"
-			} else if to.MatchLabels["k8s:k8s-app"] == "kube-dns" {
-				target = "dns"
-			}
 			for _, port := range rule.ToPorts[0].Ports {
-				egress = append(egress, target+":"+port.Port)
+				egress = append(egress, livekitEgressTarget(to)+":"+port.Port)
 			}
 		}
 	}
 	slices.Sort(egress)
-	if want := []string{"dns:53", "store:26379", "store:6379"}; !slices.Equal(egress, want) {
-		t.Errorf("the store may reach %v, want %v", egress, want)
+	return egress
+}
+
+func livekitEgressTarget(to livekitStoreSelector) string {
+	ownStore := to.matches(livekitPodLabels("livekit-sfu-store", "tenant-a", "store")) &&
+		to.matches(livekitPodLabels("livekit-sfu-store", "tenant-a", "store-sentinel"))
+	switch {
+	case ownStore && !to.matches(livekitPodLabels("livekit-sfu-store", "tenant-b", "store")):
+		return "store"
+	case to.MatchLabels["k8s:k8s-app"] == "kube-dns":
+		return "dns"
+	default:
+		return "other"
 	}
 }
 
