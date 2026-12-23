@@ -1125,9 +1125,8 @@ async fn a_visitor_in_a_call_is_charged_once_for_each_request_and_not_for_its_ha
     assert!(!visit.in_call(&full_jid(&bob.0)));
 }
 
-/// A hang-up that names a session or a place in the call is not charged. One
-/// that names neither has the room asked whether it seats the sender, so it
-/// is charged before that.
+/// A hang-up that names no room of the owner costs nothing. Any other has the
+/// room asked whether it seats the sender, so it is charged before that.
 #[tokio::test]
 async fn hang_ups_of_calls_the_sender_is_not_in_are_limited_once_they_cost_anything() {
     let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
@@ -1145,6 +1144,44 @@ async fn hang_ups_of_calls_the_sender_is_not_in_are_limited_once_they_cost_anyth
     let hang_ups = request("session-terminate", Some(ROOM));
     let [last, over] = flood(&mut eve, &metrics, &hang_ups).await;
     assert_eq!(last, (Some("item-not-found".to_owned()), 0));
+    assert_eq!(over, (Some("policy-violation".to_owned()), 0));
+    assert!(visit.in_call(&full_jid(&alice)));
+}
+
+/// A session the visitor was taken out of, and one that is not its call's,
+/// end nothing, but each has the owner's call looked up.
+#[tokio::test]
+async fn hang_ups_that_do_not_end_the_senders_call_are_limited() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let visit = Visit::start(&owner(true, true)).await;
+    let _alice = visit.fixture.creator().await;
+    let mut bob = bob_in_call(&visit).await;
+
+    let other = request("session-terminate", Some(ROOM));
+    let [_, over] = flood(&mut bob, &metrics, &other).await;
+    assert_eq!(over, (Some("policy-violation".to_owned()), 0));
+    assert!(visit.in_call(&full_jid(&bob.0)));
+
+    // The limit does not keep it in the call.
+    let ended = hang_up(&mut bob, "visit", None).await;
+    assert!(matches!(ended, Iq::Result { .. }), "{ended:?}");
+    assert!(!visit.in_call(&full_jid(&bob.0)));
+}
+
+#[tokio::test]
+async fn hang_ups_of_a_session_the_sender_was_kicked_from_are_limited() {
+    let metrics = waddle_xmpp::telemetry::test_support::acquire().await;
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host").await;
+    let mut bob = bob_in_call(&visit).await;
+    set_role(&mut alice, "bob@other.example", Role::None).await;
+    leaves(&visit, &full_jid(&bob.0)).await;
+
+    let mut left = request("session-terminate", None);
+    left.set_attr(minidom::rxml::Namespace::NONE, attr!("sid"), "visit");
+    let [_, over] = flood(&mut bob, &metrics, &left).await;
+
     assert_eq!(over, (Some("policy-violation".to_owned()), 0));
     assert!(visit.in_call(&full_jid(&alice)));
 }

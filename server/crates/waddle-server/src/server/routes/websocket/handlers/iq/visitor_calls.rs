@@ -28,7 +28,7 @@
 
 use jid::{BareJid, FullJid, Jid};
 use minidom::Element;
-use waddle_sfu::{CallId, Identity};
+use waddle_sfu::{CallId, Identity, SessionBinding};
 use waddle_xmpp::disco::{
     build_disco_items_response, parse_disco_items_query, DISCO_INFO_NS, DISCO_ITEMS_NS,
 };
@@ -41,7 +41,7 @@ use waddle_xmpp::telemetry::attributes::{CallSetupFailureReason, TenantLabel};
 use waddle_xmpp::telemetry::call::record_call_setup_rejected;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
 use xmpp_parsers::iq::Iq;
-use xmpp_parsers::jingle::{Action, Jingle};
+use xmpp_parsers::jingle::{Action, Jingle, SessionId};
 use xmpp_parsers::stanza_error::StanzaError;
 
 use super::disco_info::calls_mixer_info;
@@ -175,10 +175,11 @@ fn list(iq: &Iq, owner: &TenantContext, state: &WebSocketState) -> Result<Iq, Bo
 /// decided by the handlers behind this, as for a local occupant.
 ///
 /// Every request is charged to the visitor once, before it costs the owner a
-/// metric, an ask or a read. A hang-up is charged only when the room has to
-/// be asked whether it seats the visitor: one for a session or a place in
-/// the call that this process knows is always let through, and one that
-/// names neither that nor a room of the owner is refused for nothing.
+/// metric, an ask or a read. A hang-up that ends the visitor's own call is
+/// free, so the limit never keeps anybody in one. It is free once: the call
+/// is over after it. Any other hang-up is charged, one for a session the
+/// visitor has already left or for another session than its call's included,
+/// unless it names no room of the owner and is refused for nothing.
 async fn admit(
     iq: &Iq,
     payload: &Element,
@@ -219,24 +220,49 @@ async fn admit(
             Some(_) => Ok(()),
         };
     }
-    let started = state.muji_session_rooms.room_of(sender, &jingle.sid.0);
-    let room = match (named, started) {
-        (Some(named), Some(started)) if named == started && on_owner(&named) => return Ok(()),
-        (None, Some(started)) if on_owner(&started) => return Ok(()),
+    let started = state
+        .muji_session_rooms
+        .room_of(sender, &jingle.sid.0)
+        .filter(on_owner);
+    let room = match (named, &started) {
         (Some(named), _) if on_owner(&named) => named,
+        (None, Some(started)) => started.clone(),
         _ => return Err(unknown_session_error().into()),
     };
-    if in_call(state, &room, sender) {
-        return Ok(());
-    }
-    if hang_up {
+    if hang_up && !ends_own_call(state, &room, sender, &jingle.sid) {
         charge(state, sender)?;
     }
-    if seats(state, &room, sender).await {
+    if started.as_ref() == Some(&room)
+        || in_call(state, &room, sender)
+        || seats(state, &room, sender).await
+    {
         Ok(())
     } else {
         Err(unknown_session_error().into())
     }
+}
+
+/// Whether hanging up `sid` takes `visitor` out of the call of `room`: it has
+/// a place there, under that session or under none that is known.
+fn ends_own_call(
+    state: &WebSocketState,
+    room: &BareJid,
+    visitor: &FullJid,
+    sid: &SessionId,
+) -> bool {
+    let (Some(sfu), Ok(call)) = (
+        state.deps.protocol.sfu.as_ref(),
+        CallId::try_new(room.as_str()),
+    ) else {
+        return false;
+    };
+    let identity = Identity::from_jid(visitor.clone());
+    sfu.has_call_participant(&call, &identity)
+        && sfu
+            .participant_session_binding(&call, &identity)
+            .is_none_or(|bound| {
+                SessionBinding::try_new(sid.0.clone()).is_ok_and(|sid| sid == bound)
+            })
 }
 
 fn charge(state: &WebSocketState, visitor: &FullJid) -> Result<(), Box<StanzaError>> {

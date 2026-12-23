@@ -197,8 +197,11 @@ asked, so calls may be off there.
   Once it drops out, it cannot rejoin.
 - A `session-terminate` is taken, whatever the switch says, for a session the
   visitor started on this process, for a call it has a place in, or for a room
-  that seats it. Any other one is answered `unknown-session`. Only the last
-  case needs the room to be asked, so only there is it charged.
+  that seats it. Any other one is answered `unknown-session`. One that ends
+  the visitor's own call is never charged, so the limit keeps nobody in a call.
+  Any other one that names a room of the owner, or a session the visitor
+  started and has since left, is charged before the room or the call is looked
+  up.
 - The room must be held by the process the visitor is connected to, as for its
   MUC join.
 
