@@ -98,6 +98,11 @@ schema.#Project & {
 				"package.json",
 				"drizzle.config.ts",
 				"src/db/schema.ts",
+				// The generated tree is also an input: a hermetic task owns what
+				// it declares as output and removes tracked files in it that it
+				// did not write, so drizzle-kit would delete earlier migrations
+				// and meta files it only reads.
+				"drizzle/**",
 			]
 			outputs: [
 				"drizzle/**",
