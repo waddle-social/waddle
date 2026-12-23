@@ -9,10 +9,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.calls.CallKind
 import social.waddle.android.client.calls.CallState
@@ -75,6 +77,13 @@ class CallSessionController(
             // transport, so an Active slot would otherwise hold the FGS
             // and a dead Room forever.
             media.connection.collect { connection -> onMediaConnection(connection) }
+        }
+        scope.launch {
+            // collectLatest: the stream coming back calls off the rest.
+            sessionManager.connectionState
+                .map { it == ConnectionState.Ready }
+                .distinctUntilChanged()
+                .collectLatest { ready -> if (!ready) judgeCallWithoutStream() }
         }
         scope.launch {
             consumeCaughtUpLeaveMarkers()
@@ -182,16 +191,40 @@ class CallSessionController(
         }
     }
 
+    /**
+     * One rule with the web (call-transport-recovery.ts): media runs over
+     * LiveKit, so losing the XMPP stream alone does not end a call. A call
+     * still being set up ends at once, and one whose media is not connected
+     * has nothing left to keep it: that is looked at every
+     * [MEDIA_GRACE_MILLIS], for as long as there is no stream. The
+     * connection loop never gives up, so [OUTAGE_LIMIT_MILLIS] stands in
+     * for the web's last attempt: past it a hang-up by the peer has been
+     * out of reach for too long to keep the microphone open.
+     */
+    private suspend fun judgeCallWithoutStream() {
+        sessionManager.callStore.abandonSetup()
+        for (waited in MEDIA_GRACE_MILLIS..OUTAGE_LIMIT_MILLIS step MEDIA_GRACE_MILLIS) {
+            delay(MEDIA_GRACE_MILLIS)
+            val isConnected = media.connection.value == CallMediaConnection.Connected
+            if (!isConnected || waited == OUTAGE_LIMIT_MILLIS) endCallForOutage()
+        }
+    }
+
+    private fun endCallForOutage() {
+        val call = sessionManager.callStore.state.value as? CallState.Active ?: return
+        // On the controller scope: the stream's return must not cancel it halfway.
+        scope.launch { sessionManager.callStore.hangUpActiveIf(call.sid, WaddleJingleReason.GONE) }
+    }
+
     private suspend fun onMediaConnection(connection: CallMediaConnection) {
         if (connection !is CallMediaConnection.Failed) return
         val sid = connectedSid ?: return
         val current = sessionManager.callStore.state.value
         if (current is CallState.Active && current.sid == sid) {
-            // Deliberate divergence from the web, which keeps the slot
-            // up on mid-call transport death (use-call-engine.ts
-            // records telemetry only): on Android an Active slot pins a
+            // The media is the call, with or without an XMPP stream (the
+            // web's engine ends it here too): an Active slot pins a
             // foreground service and mic capture, so a dead Room must
-            // end the call. XEP-0166 §7.4: connectivity problems →
+            // end it. XEP-0166 §7.4: connectivity problems →
             // <connectivity-error/>. Scoped to the sid this media
             // session belonged to — by the time we run, the slot may
             // already be a migration ring or a fresh call.
@@ -251,5 +284,13 @@ class CallSessionController(
 
     private fun stopCallService() {
         context.stopService(CallForegroundService.intent(context))
+    }
+
+    private companion object {
+        /** Web `CALL_MEDIA_CONNECT_GRACE_MS`. */
+        const val MEDIA_GRACE_MILLIS = 60_000L
+
+        /** The web's ten reconnect attempts, 2 s doubling to 60 s, add up to about this. */
+        const val OUTAGE_LIMIT_MILLIS = 6 * 60_000L
     }
 }

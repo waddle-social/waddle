@@ -226,14 +226,17 @@ import Testing
     /// a hang-up sent now would go nowhere and clear the slot.
     @Test func quittingWhileReconnectingHangsUpOnceTheConnectSettles() async throws {
         let (coordinator, port) = await connectedSession(emitsDisconnectEvent: false)
-        #expect(await coordinator.calls.startCall(to: callPeer.bare, media: callAudio))
-        let sid = try #require(coordinator.calls.state.sid)
+        // Only a call already in session outlives its stream.
+        coordinator.calls.handle(.init(from: callPeer, sid: "c1", kind: .propose(callAudio)))
+        #expect(await coordinator.calls.acceptIncoming())
+        coordinator.calls.handle(.init(from: callPeer, sid: "c1", kind: .sessionInitiate(join: callJoin, media: callAudio)))
+        await eventually { port.completedCallSends.contains(.accept(callPeer, callOwn, "c1", callAudio)) }
         port.holdsConnects = true
         port.emit(.disconnected)
         await eventually { coordinator.connection != .online }
         coordinator.resume()
         await eventually { port.connectCount == 2 }
-        #expect(coordinator.calls.state.sid == sid)
+        #expect(coordinator.calls.state.isEstablished)
         let sendsWhileReconnecting = port.callSends.count
 
         var completions = 0
@@ -244,8 +247,10 @@ import Testing
 
         port.holdsConnects = false
         port.releaseConnects()
-        await eventually { port.callSends.last == .retract(callPeer.bare, sid) }
+        await eventually { port.callSends.contains(.terminate(callPeer, "c1", .success)) }
+        #expect(port.callSends.contains(.terminate(callPeer, "c1", .success)))
         await eventually { port.disconnectCount == 1 }
+        #expect(port.callSends.last == .finish(callPeer, "c1", nil))
         #expect(completions == 0)
         port.emit(.disconnected)
         await eventually { completions > 0 }

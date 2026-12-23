@@ -35,9 +35,7 @@ struct SessionCallTests {
         await eventually { port.callSends.contains(.accept(callPeer, callOwn, "c1", callAudio)) }
         port.callSends = []
         port.emit(.disconnected)
-        // The next arrival proves stream loss was consumed first.
-        port.emit(.authenticationFailed)
-        await eventually { coordinator.connection == .authenticationFailed }
+        await eventually { if case .offline = coordinator.connection { true } else { false } }
         #expect(
             coordinator.calls.state == .active(ActiveCall(peer: callPeer, sid: "c1", media: callAudio, join: callJoin, initiator: callPeer))
         )

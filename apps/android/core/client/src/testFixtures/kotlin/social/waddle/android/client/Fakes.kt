@@ -1137,6 +1137,10 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     @Volatile
     var callProposeStall: CompletableDeferred<Unit>? = null
 
+    /** Gate [sendCallRetract] waits at before it reaches the wire. */
+    @Volatile
+    var callRetractStall: CompletableDeferred<Unit>? = null
+
     /**
      * Virtual-time stall before [sendCallRetractTieBreak] answers —
      * lets tests land an inbound event mid-tie-break.
@@ -1199,6 +1203,7 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     }
 
     override suspend fun sendCallRetract(peerBareJid: String, sid: String): Boolean {
+        callRetractStall?.await()
         callVerbs += RecordedCallVerb.Retract(peerBareJid, sid)
         return callVerbResult
     }
