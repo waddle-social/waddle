@@ -332,12 +332,12 @@ class AppGraph(
         }
     }
 
-    /** Whether any account still owes a peer the end of a call. */
+    /** Whether any account still owes a peer, or a room's mixer, the end of a call. */
     private val owesCallEnding: Flow<Boolean> = _runtimes.flatMapLatest { runtimes ->
         if (runtimes.isEmpty()) {
             flowOf(false)
         } else {
-            combine(runtimes.values.map { it.sessionManager.callStore.owesEnding }) { owes -> owes.any { it } }
+            combine(runtimes.values.map { it.owesCallEnding }) { owes -> owes.any { it } }
         }
     }
 

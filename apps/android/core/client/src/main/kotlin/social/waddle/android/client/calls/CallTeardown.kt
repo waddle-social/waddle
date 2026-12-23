@@ -8,6 +8,9 @@ import social.waddle.android.client.bareJid
 import social.waddle.client.ffi.WaddleCallSessionTerminateOutcome
 import social.waddle.client.ffi.WaddleJingleReason
 
+/** Reported when a `<reject/>` did not leave this device. */
+internal const val CALL_REJECT_FAILED = "call reject failed"
+
 /**
  * Owns the call-slot transition and wire effects for local teardown.
  * Kept separate from [CallStore]'s event reducer so lifecycle fencing
@@ -130,7 +133,7 @@ internal class CallTeardown(
                     callbacks.reportError("call finish failed")
                 }
             } else if (!sender.rejectForLogout(claimed.from, claimed.sid)) {
-                callbacks.reportError("call reject failed")
+                callbacks.reportError(CALL_REJECT_FAILED)
             }
             else -> Unit
         }
@@ -164,7 +167,7 @@ internal class CallTeardown(
         } else {
             request.sender.reject(declined.from, declined.sid)
         }
-        if (!answered) owe(request, if (declined.accepting) "call finish failed" else "call reject failed")
+        if (!answered) owe(request, if (declined.accepting) "call finish failed" else CALL_REJECT_FAILED)
         return answered
     }
 

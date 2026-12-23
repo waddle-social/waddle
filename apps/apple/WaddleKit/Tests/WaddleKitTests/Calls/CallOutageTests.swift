@@ -250,8 +250,8 @@ import Testing
             account: AccountIdentity(jid: BareJID(parsing: "me@b.example")!, nick: "me", resource: "r"),
             port: otherPort, handlesCalls: true, callMedia: RecordingCallMedia())
         let line = CallLine()
-        line.connect(coordinator.calls, for: AccountKey(origin: URL(string: "https://a.example")!, jid: callOwn.bare))
-        line.connect(other.calls, for: AccountKey(origin: URL(string: "https://b.example")!, jid: BareJID(parsing: "me@b.example")!))
+        line.connect(coordinator.calls, for: accountKey("a.example", callOwn.bare))
+        line.connect(other.calls, for: accountKey("b.example", BareJID(parsing: "me@b.example")!))
         other.start()
 
         otherPort.emit(.disconnected)
@@ -506,12 +506,14 @@ import Testing
         await eventually { clock.sleeps.contains(.seconds(2)) }
 
         port.heldCallVerbs = ["groupPresence", "groupTerminate"]
-        #expect(coordinator.beginCallTermination(timeout: .seconds(1)) {})
+        var completed = false
+        #expect(coordinator.beginCallTermination(timeout: .seconds(1)) { completed = true })
         await clock.pass(.seconds(2))
         for _ in 0..<20 { await Task.yield() }
 
         #expect(port.joined == [groupRoom])
         port.releaseCallSends()
+        await eventually { completed }
         await coordinator.stop()
     }
 
@@ -531,6 +533,10 @@ import Testing
         #expect(coordinator.calls.state.isEstablished)
         #expect(port.joined == [groupRoom])
         await coordinator.stop()
+    }
+
+    private func accountKey(_ host: String, _ jid: BareJID) -> AccountKey {
+        AccountKey(origin: URL(string: "https://\(host)")!, jid: jid)
     }
 
     private func bobRings() async {

@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -339,16 +340,16 @@ class CallOutageTest {
         val harness = signedIn()
         answeredCall(harness)
         val owes = harness.manager.callStore.owesEnding
-        assertFalse(owes.value)
+        assertFalse(owes.first())
 
         goOffline(harness)
         harness.manager.callStore.hangUp()
         runCurrent()
         assertEquals(CallState.Idle, harness.state)
-        assertTrue(owes.value)
+        assertTrue(owes.first())
 
         backOnline(harness)
-        assertFalse(owes.value)
+        assertFalse(owes.first())
         harness.manager.logout()
     }
 
@@ -619,9 +620,11 @@ class CallOutageTest {
         harness.manager.callStore.hangUp()
         runCurrent()
         assertEquals(CallState.Idle, harness.state)
+        assertTrue("owed, so the app keeps reconnecting", harness.manager.callStore.owesEnding.first())
 
         backOnline(harness)
         assertEquals(listOf(RecordedCallVerb.MujiSessionTerminate(ROOM, call.sid)), harness.client.callVerbs)
+        assertFalse(harness.manager.callStore.owesEnding.first())
         harness.manager.logout()
     }
 

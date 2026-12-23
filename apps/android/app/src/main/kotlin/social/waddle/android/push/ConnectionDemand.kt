@@ -32,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - a call is ringing or in progress;
  * - a notification action is delivering (an inline reply, a mark-read),
  *   which holds a [Lease] until it is done;
- * - a peer has not been told yet that its call is over ([holdWhile]).
+ * - a peer or a mixer has not been told yet that its call is over ([holdWhile]).
  *
  * Demand rises at once and falls after [graceMillis], so switching apps
  * briefly does not drop and rebuild the stream. Every input starts false:
