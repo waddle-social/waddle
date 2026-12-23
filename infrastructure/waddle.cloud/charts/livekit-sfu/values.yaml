@@ -181,3 +181,82 @@ resources:
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# The SFU's store: a Valkey primary and replica, watched by 3 sentinels. It
+# serves this release's SFU and recorder only. It covers a store restart, not
+# the loss of a node. Nothing connects to it yet: see README.md.
+store:
+  enabled: false
+  image:
+    # Bump and pin like the SFU's image above.
+    repository: valkey/valkey
+    tag: 9.2.2@sha256:1789cb9924bde095461d6d1f4543deefa5929aaff7808a86f4b8f0f275a60b91
+    pullPolicy: IfNotPresent
+  auth:
+    # Required: a Secret in the release's namespace holding one password for
+    # the data pods and one for the sentinels, of letters, digits and ._~+/=-
+    existingSecret: ""
+    passwordKey: password
+    sentinelPasswordKey: sentinel-password
+  persistence:
+    # One volume for each of the 5 pods. Empty uses the cluster's default class.
+    storageClassName: ""
+    size: 1Gi
+  # The store refuses writes above this. Keep it at half the memory limit or
+  # less: a rewrite of the append-only file can need as much again.
+  maxMemory: 128mb
+  sentinel:
+    # How long the primary is silent before the sentinels replace it.
+    downAfterMilliseconds: 5000
+    # A failed election is repeated after twice this time.
+    failoverTimeoutMilliseconds: 5000
+    resources:
+      requests:
+        cpu: 20m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 64Mi
+  # For the data pods and the sentinels. README.md explains each number.
+  probes:
+    startup:
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 30
+      terminationGracePeriodSeconds: 10
+    readiness:
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 2
+      successThreshold: 1
+    # A restart ends no call. Joins fail while a frozen primary holds the SFU's
+    # connections, and this is what ends that.
+    liveness:
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 4
+      terminationGracePeriodSeconds: 3
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  # 999 is the image's valkey user.
+  podSecurityContext:
+    fsGroup: 999
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+    readOnlyRootFilesystem: true
+    runAsGroup: 999
+    runAsNonRoot: true
+    runAsUser: 999
+  nodeSelector: {}
+  tolerations: []

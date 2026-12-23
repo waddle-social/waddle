@@ -75,6 +75,9 @@ func TestLivekitChartRejectsUnscopedNames(t *testing.T) {
 		{"RTC suffix", "tenant-a-rtc", "", "release name"},
 		{"TURN suffix", "tenant-a-turn", "", "release name"},
 		{"TURN UDP suffix", "tenant-a-turn-udp", "", "release name"},
+		{"store suffix", "tenant-a-store", "", "release name"},
+		{"sentinel suffix", "tenant-a-store-sentinel", "", "release name"},
+		{"store connection suffix", "tenant-a-store-connection", "", "release name"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			args := []string{"-f", "testdata/livekit-sfu/tenant-a.yaml"}
@@ -101,6 +104,12 @@ type livekitReleaseInventory struct {
 	tlsSecrets                []string
 	relayStart                int
 	relayEnd                  int
+	// With the store on: its pods' labels, what its policy covers and admits,
+	// the Secret with its passwords and the name its sentinels watch.
+	storePods                 []map[string]string
+	storePolicy               map[string]string
+	storeAdmits               []map[string]string
+	storeSecret, storePrimary string
 }
 
 // Inspect the rendered resources and LiveKit config, not just input values.
@@ -115,6 +124,7 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			Metadata struct {
 				Name        string            `yaml:"name"`
 				Namespace   string            `yaml:"namespace"`
+				Labels      map[string]string `yaml:"labels"`
 				Annotations map[string]string `yaml:"annotations"`
 			} `yaml:"metadata"`
 			Data map[string]string `yaml:"data"`
@@ -122,6 +132,11 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 				EndpointSelector struct {
 					MatchLabels map[string]string `yaml:"matchLabels"`
 				} `yaml:"endpointSelector"`
+				Ingress []struct {
+					FromEndpoints []struct {
+						MatchLabels map[string]string `yaml:"matchLabels"`
+					} `yaml:"fromEndpoints"`
+				} `yaml:"ingress"`
 				Ports []struct {
 					NodePort int `yaml:"nodePort"`
 				} `yaml:"ports"`
@@ -156,6 +171,34 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			namespace = livekitTestNamespace
 		}
 		inventory.resources = append(inventory.resources, livekitResourceName{resource.Kind, namespace, resource.Metadata.Name})
+		if strings.HasPrefix(resource.Metadata.Labels["app.kubernetes.io/component"], "store") {
+			switch resource.Kind {
+			case "StatefulSet":
+				inventory.storePods = append(inventory.storePods, resource.Spec.Template.Metadata.Labels)
+			case "CiliumNetworkPolicy":
+				inventory.storePolicy = resource.Spec.EndpointSelector.MatchLabels
+				for _, rule := range resource.Spec.Ingress {
+					if len(rule.FromEndpoints) == 0 {
+						t.Fatalf("a rule of %s admits everyone", resource.Metadata.Name)
+					}
+					for _, from := range rule.FromEndpoints {
+						inventory.storeAdmits = append(inventory.storeAdmits, from.MatchLabels)
+					}
+				}
+			case "ConfigMap":
+				if secret := resource.Data["secretName"]; secret != "" {
+					inventory.storeSecret = secret
+					var redis struct {
+						Primary string `yaml:"sentinel_master_name"`
+					}
+					if err := yaml.Unmarshal([]byte(resource.Data["redis.yaml"]), &redis); err != nil {
+						t.Fatalf("decode store connection: %v", err)
+					}
+					inventory.storePrimary = redis.Primary
+				}
+			}
+			continue
+		}
 		switch resource.Kind {
 		case "Service":
 			if host := resource.Metadata.Annotations["waddle.social/signaling-host"]; host != "" {
@@ -204,7 +247,11 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 	if len(inventory.policySelector) == 0 || !policySelects(inventory.policySelector, inventory.podLabels) {
 		t.Fatalf("missing or incorrect SFU policy selector %v for pod %v", inventory.policySelector, inventory.podLabels)
 	}
-	if len(inventory.resources) != 9 || len(inventory.nodePorts) != 3 || len(inventory.hosts) != 2 || len(inventory.tlsSecrets) != 2 || inventory.relayStart <= 0 || inventory.relayEnd < inventory.relayStart {
+	want := 9
+	if inventory.storePods != nil {
+		want += 7
+	}
+	if len(inventory.resources) != want || len(inventory.nodePorts) != 3 || len(inventory.hosts) != 2 || len(inventory.tlsSecrets) != 2 || inventory.relayStart <= 0 || inventory.relayEnd < inventory.relayStart {
 		t.Fatalf("incomplete release inventory: %+v", inventory)
 	}
 	for i, host := range inventory.hosts {
@@ -236,12 +283,36 @@ func livekitDuplicate[T comparable](a, b []T) (T, bool) {
 	return zero, false
 }
 
+// checkLivekitStoreReach fails if the policy of owner's store covers or admits
+// a pod of the other release.
+func checkLivekitStoreReach(owner, other livekitReleaseInventory) error {
+	for _, pod := range append([]map[string]string{other.podLabels}, other.storePods...) {
+		if owner.storePods != nil && policySelects(owner.storePolicy, pod) {
+			return fmt.Errorf("store network policy selects the other release's pod")
+		}
+		for _, admitted := range owner.storeAdmits {
+			if policySelects(admitted, pod) {
+				return fmt.Errorf("store admits the other release's pod %v", pod)
+			}
+		}
+	}
+	return nil
+}
+
 func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 	if name, clash := livekitDuplicate(a.resources, b.resources); clash {
 		return fmt.Errorf("resource name clash: %v", name)
 	}
 	if policySelects(a.policySelector, b.podLabels) || policySelects(b.policySelector, a.podLabels) {
 		return fmt.Errorf("SFU network policy selects the other release's pod")
+	}
+	for _, pair := range [][2]livekitReleaseInventory{{a, b}, {b, a}} {
+		if err := checkLivekitStoreReach(pair[0], pair[1]); err != nil {
+			return err
+		}
+	}
+	if a.storeSecret != "" && a.storeSecret == b.storeSecret {
+		return fmt.Errorf("store Secret clash: %s", a.storeSecret)
 	}
 	if port, clash := livekitDuplicate(a.nodePorts, b.nodePorts); clash {
 		return fmt.Errorf("NodePort clash: %d", port)

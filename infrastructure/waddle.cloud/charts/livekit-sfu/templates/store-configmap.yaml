@@ -1,0 +1,24 @@
+{{- if .Values.store.enabled -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "livekit-sfu.store.filesName" . | quote }}
+  labels:
+    {{- include "livekit-sfu.store.labels" (dict "root" . "component" "store") | nindent 4 }}
+data:
+  {{- include "livekit-sfu.store.files" . | trimPrefix "\n" | nindent 2 }}
+---
+# What the release's SFU and recorder need to use the store.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-connection" (include "livekit-sfu.store.fullname" .) | quote }}
+  labels:
+    {{- include "livekit-sfu.store.labels" (dict "root" . "component" "store") | nindent 4 }}
+data:
+  redis.yaml: |
+    {{- include "livekit-sfu.store.redis" . | nindent 4 }}
+  secretName: {{ .Values.store.auth.existingSecret | quote }}
+  passwordKey: {{ .Values.store.auth.passwordKey | quote }}
+  sentinelPasswordKey: {{ .Values.store.auth.sentinelPasswordKey | quote }}
+{{- end }}

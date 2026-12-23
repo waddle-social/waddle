@@ -42,14 +42,18 @@ before the required PR smoke check can run.
 | Apple | Exact `packages.LiveKit.exactVersion` in `apps/apple/project.yml`, the XcodeGen project and its workspace `Package.resolved`, including the WebRTC and FFI pins. |
 | Linux | `livekit` in `apps/linux/Cargo.lock` plus `Cargo.toml` when the current range needs changing. |
 
-As each companion lands, put its image in `coturn.image`, `store.image`,
-`recorder.image` or `captioning-worker.image` under the chart's values.
+The store's image is `store.image` in the chart's values. Before merging a
+bump of it, or of the SFU or recorder it serves, repeat the
+[store trial](../scripts/store-trial/README.md) on the branch of the bump. It
+takes the store and the SFU from the chart. The recorder is not in the chart
+yet, so pass the new one with `--recorder-image` and change the default in
+`trial.py`. As each other companion lands,
+put its image in `coturn.image`, `recorder.image` or `captioning-worker.image`.
 Use adjacent `repository` and `tag` keys as for the SFU: a versioned tag
 followed by `@sha256:` and the digest of the image index. The chart rejects
 a tag without a digest. Keep overrides in the same shape. The
 [chart README](../charts/livekit-sfu/README.md#rules-for-future-components)
 lists the rest of the rules for components, probes included.
-The image name comes from the chart, so either Valkey or Redis works.
 For captions, use `livekit-agents` in `pyproject.toml` or `requirements*.txt`,
 or `@livekit/agents` in a Bun workspace. These rules stay idle until the
 corresponding pins exist. Update the rules and fixtures in the introducing
