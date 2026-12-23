@@ -213,7 +213,9 @@ a member and can join, but somebody has to give them the room's address. It is
 sent once and is best effort, as a bookmark is: one that could not be sent is
 not sent again.
 
-**What they cannot do yet.** Join the room's call (#3349).
+**The call.** A seated visitor joins the room's call as a member does, while
+the owner's tenant lets visitors in ([Visitors](call-sfu-binding.md#visitors)).
+It cannot be a host of the call yet (#3349).
 
 ## Lifecycle
 
@@ -415,8 +417,8 @@ It is about cancelling dates and nothing else:
 
 ## Not in this slice
 
-Guest invitations and their per-occurrence windows (#1574), and joining the
-room's call from a co-hosted tenant (#3349).
+Guest invitations and their per-occurrence windows (#1574), and call hosts from
+a co-hosted tenant (#3349).
 
 Tests: `crates/waddle-server/tests/it/proto_calendar_meeting_ws.rs`,
 `crates/waddle-server/tests/it/proto_calendar_cohosted_meeting_ws.rs`,

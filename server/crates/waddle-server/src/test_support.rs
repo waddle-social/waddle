@@ -611,6 +611,30 @@ pub async fn run_ingress_custody_sweep(state: &WebSocketState) -> bool {
     crate::server::session_janitors::run_ingress_custody_sweep(state, &mut cursor).await
 }
 
+/// Remove `tenant_id` from the tenants `state` serves and leave `remaining`,
+/// as a reload that finds its manifest gone does: the routing table first,
+/// then the tenant's services.
+///
+/// # Panics
+/// Panics if the tenant's id or a manifest is invalid.
+#[cfg(feature = "test-support")]
+pub async fn remove_tenant(
+    state: &WebSocketState,
+    tenant_id: &str,
+    remaining: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+) {
+    reload_tenants(state, remaining);
+    let tenant_id = waddle_broker_core::identity::TenantId::parse(tenant_id).expect("tenant id");
+    crate::server::tenant_storage::release_tenant(&state.deps.app_state, &tenant_id).await;
+}
+
+/// One pass of the session janitor: every detached session whose resume
+/// window elapsed ends, as it would at the janitor's next minute.
+#[cfg(feature = "test-support")]
+pub async fn run_session_expiry_sweep(state: &WebSocketState) {
+    crate::server::routes::websocket::run_durable_sm_sweep(state).await;
+}
+
 /// The default in-memory WebSocket state of a replica that runs the S2S
 /// snapshot `config`, as startup records it when S2S is enabled: decisions
 /// about remote principals read its admission policy and trusted-home list.

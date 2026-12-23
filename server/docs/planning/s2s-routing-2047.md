@@ -1176,7 +1176,8 @@ Presence carries its availability (`show`, `status`, `priority`), its
 entity capabilities (the XEP-0115 `<c/>` element, rebuilt from its
 attributes) and, for a join, the bare `muc` element (XEP-0045 §17.1.1 lets
 a service reduce presence). This deployment's presence extensions (calls,
-hats) mean something only for its own sessions, and a history request is
+hats) mean something only for its own sessions (co-hosted tenants are an
+exception for calls, below), and a history request is
 not honoured. A `muc#user` element is not carried inbound: XEP-0045 has
 the room author it (§7.2.2), the room strips one from a session's presence
 before it adds its own, and the router reads the status codes of the
@@ -1214,6 +1215,17 @@ range in the single body. It checks the XEP-0513 count before filtering
 targets to current occupants in the dispatch snapshot. The usual inbox
 and notification rules apply. Channel mentions and data references remain
 excluded. External streams have no such exception.
+
+The same sender may take part in the room's call (#3349). Its presence also
+carries the XEP-0272 `<muji/>`, rebuilt: whether it is preparing, and the name,
+creator and media kind of at most four contents. The element's `room` and the
+payload types of a content are not kept. A malformed or larger marker is
+refused with an error presence, since dropping it would read as leaving the
+call. The call mixer answers the sender's `disco#info`, `disco#items` and Jingle
+requests for rooms of the mixer's own tenant while that tenant offers calls and
+lets visitors in (`handlers/iq/visitor_calls.rs`); hanging up works whatever the
+settings. This is decided outside the S2S reachability function, which keeps
+refusing the mixer.
 
 Dropped from an external server's occupant message: this deployment's own payloads
 (pins, forum actions, framework envelopes and everything else in a

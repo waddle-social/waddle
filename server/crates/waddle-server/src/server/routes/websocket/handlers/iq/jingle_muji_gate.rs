@@ -43,7 +43,8 @@ use xmpp_parsers::jingle::{Action, Jingle};
 use xmpp_parsers::stanza_error::StanzaError;
 
 use super::super::super::call_signaling_telemetry::{
-    account_tenant_label, record_call_signal, record_sfu_token_denial, CallSignalTarget,
+    account_tenant_label, record_call_signal, record_sfu_token_denial, room_call_tenant_label,
+    CallSignalTarget,
 };
 use super::super::super::cleanup::get_room_actor_result;
 use super::super::super::WebSocketState;
@@ -370,7 +371,7 @@ async fn prepare_registration(
         if record_rejection {
             waddle_xmpp::telemetry::call::record_call_setup_rejected(
                 waddle_xmpp::telemetry::attributes::CallSetupFailureReason::MediaPreparationFailed,
-                account_tenant_label(state, full_jid.domain().as_str()),
+                room_call_tenant_label(state, room, full_jid),
             );
         }
         tracing::warn!(room = %room, preparation_cause = ?cause,
@@ -490,7 +491,7 @@ async fn verify_room_membership(
                     room_jid,
                     &full_jid.to_bare(),
                     SfuDenialReason::InternalError,
-                    account_tenant_label(state, full_jid.domain().as_str()),
+                    room_call_tenant_label(state, room_jid, full_jid),
                 );
             }
             // Telemetry records the true cause, but the wire error
@@ -524,7 +525,7 @@ async fn verify_room_membership(
                         room_jid,
                         &full_jid.to_bare(),
                         denial.reason,
-                        account_tenant_label(state, full_jid.domain().as_str()),
+                        room_call_tenant_label(state, room_jid, full_jid),
                     );
                 }
                 GateOutcome::Deny(denial.error)
@@ -536,7 +537,7 @@ async fn verify_room_membership(
                     room_jid,
                     &full_jid.to_bare(),
                     SfuDenialReason::MembershipDenied,
-                    account_tenant_label(state, full_jid.domain().as_str()),
+                    room_call_tenant_label(state, room_jid, full_jid),
                 );
             }
             GateOutcome::Deny(Box::new(forbidden_iq_error(
@@ -549,7 +550,7 @@ async fn verify_room_membership(
                     room_jid,
                     &full_jid.to_bare(),
                     SfuDenialReason::InternalError,
-                    account_tenant_label(state, full_jid.domain().as_str()),
+                    room_call_tenant_label(state, room_jid, full_jid),
                 );
             }
             // Actor ask flaked — this is a transient server-side

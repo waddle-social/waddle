@@ -292,6 +292,19 @@ pub(crate) async fn drain_tenant_ingress(tenant_id: &TenantId, services: &Tenant
     }
 }
 
+/// Stop serving `tenant_id`, which the routing table no longer names, from
+/// its services. Its data stays.
+pub(crate) async fn release_tenant(state: &AppState, tenant_id: &TenantId) {
+    if let Some(manager) = state.call_binding_manager() {
+        manager.detach_tenant(tenant_id).await;
+    }
+    let held = state.take_tenant_services(tenant_id);
+    state.reconcile_tenant_runtimes();
+    if let Some(services) = held {
+        drain_tenant_ingress(tenant_id, &services).await;
+    }
+}
+
 /// Opens a tenant's database into the running server state.
 struct TenantServicesProvisioner {
     state: Arc<AppState>,
@@ -329,14 +342,7 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         if *tenant_id != self.default_tenant {
-            if let Some(manager) = self.state.call_binding_manager() {
-                manager.detach_tenant(tenant_id).await;
-            }
-            let held = self.state.take_tenant_services(tenant_id);
-            self.state.reconcile_tenant_runtimes();
-            if let Some(services) = held {
-                drain_tenant_ingress(tenant_id, &services).await;
-            }
+            release_tenant(&self.state, tenant_id).await;
         }
         Ok(())
     }
