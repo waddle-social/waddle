@@ -4,11 +4,11 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
@@ -26,7 +26,10 @@ import social.waddle.android.client.InMemoryPreferencesDataStore
 import social.waddle.android.client.account.accountKey
 import social.waddle.android.client.testSessionInfo
 import social.waddle.android.push.KeyWrapper
+import social.waddle.client.ffi.WaddleCallEvent
+import social.waddle.client.ffi.WaddleCallEventKind
 import social.waddle.client.ffi.WaddleCallMedia
+import social.waddle.client.ffi.WaddleClientEvent
 
 /**
  * Several accounts in one process: separate runtimes, stores and keys, a
@@ -42,9 +45,10 @@ class AccountsGraphTest {
     }
 
     private val stores = InMemoryAccountStores()
+    private val clients = FakeClientFactory()
     private val graph = AppGraph(
         context = ApplicationProvider.getApplicationContext(),
-        clientFactory = FakeClientFactory(),
+        clientFactory = clients,
         defaultServerDomain = "a.example",
         legacySessionStore = InMemoryPreferencesDataStore(),
         accountStores = stores,
@@ -64,6 +68,21 @@ class AccountsGraphTest {
 
     private fun signIn(origin: String, jid: String, sessionId: String) = runBlocking {
         graph.signIn(testSessionInfo(sessionId = sessionId, username = jid.substringBefore('@'), jid = jid), origin)
+    }
+
+    /** Signs [jid] in and has a call ring there, on a stream that is up. */
+    private fun signInAndRing(origin: String, jid: String): AccountRuntime {
+        val streams = clients.clients.size
+        signIn(origin, jid, "sess-ring")
+        val runtime = graph.runtimes.value.getValue(accountKey(origin, jid))
+        // The account opens its stream on its own time.
+        val deadline = System.currentTimeMillis() + 30_000
+        while (clients.clients.size == streams && System.currentTimeMillis() < deadline) Thread.sleep(20)
+        clients.emit(WaddleClientEvent.Connected)
+        val ring = WaddleCallEventKind.Propose(WaddleCallMedia(audio = true, video = false))
+        clients.emit(WaddleClientEvent.Call(WaddleCallEvent("carol@c.example/phone", null, "ring", ring)))
+        runBlocking { withTimeout(30_000) { runtime.sessionManager.callStore.state.first { runtime.hasCall() } } }
+        return runtime
     }
 
     @Test
@@ -198,27 +217,26 @@ class AccountsGraphTest {
 
     @Test
     fun `an account sees the call that another account keeps up`() {
-        signIn("https://a.example", "ann@a.example", "sess-a")
+        val a = signInAndRing("https://a.example", "ann@a.example")
         signIn("https://b.example", "bob@b.example", "sess-b")
-        val a = graph.runtimes.value.getValue(accountKey("https://a.example", "ann@a.example"))
         val b = graph.runtimes.value.getValue(accountKey("https://b.example", "bob@b.example"))
         val fromA = graph.callOnAnotherAccount(a.key)
         val fromB = graph.callOnAnotherAccount(b.key)
-        assertEquals(false, runBlocking { fromB.first() })
-
-        graph.applicationScope.launch {
-            a.sessionManager.callStore.muc.begin(
-                roomJid = "room@muc.a.example",
-                media = WaddleCallMedia(audio = true, video = false),
-                selfNick = "ann",
-                selfFullJid = "ann@a.example/phone",
-                mixerJid = "calls.a.example",
-            )
-        }
         runBlocking {
             withTimeout(5_000) { fromB.first { it } }
             assertEquals("its own call is not another's", false, fromA.first())
         }
+    }
+
+    @Test
+    fun `an account in a call stays connected however many others are used after it`() {
+        val inCall = signInAndRing("https://a.example", "ann@a.example")
+
+        for (n in 1..5) signIn("https://s$n.example", "bob@s$n.example", "sess-$n")
+
+        assertFalse(inCall.isParked.value)
+        val parked = graph.runtimes.value.values.filter { it.isParked.value }
+        assertEquals(listOf("bob@s1.example"), parked.map { it.account.bareJid })
     }
 
     @Test

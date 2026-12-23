@@ -334,6 +334,24 @@ class CallOutageTest {
         harness.manager.logout()
     }
 
+    @Test
+    fun `the end of a call is owed until a stream has taken it`() = runTest {
+        val harness = signedIn()
+        answeredCall(harness)
+        val owes = harness.manager.callStore.owesEnding
+        assertFalse(owes.value)
+
+        goOffline(harness)
+        harness.manager.callStore.hangUp()
+        runCurrent()
+        assertEquals(CallState.Idle, harness.state)
+        assertTrue(owes.value)
+
+        backOnline(harness)
+        assertFalse(owes.value)
+        harness.manager.logout()
+    }
+
     private fun TestScope.bobRings(harness: Harness): CallState.Incoming {
         harness.factory.emit(
             WaddleClientEvent.Call(WaddleCallEvent(PEER, null, RING, WaddleCallEventKind.Propose(AUDIO))),
@@ -559,10 +577,12 @@ class CallOutageTest {
 
         goOffline(harness)
         backOnline(harness)
-        repeat(2) {
-            roomRefuses(harness)
-            pass(5_000)
-        }
+        roomRefuses(harness)
+        pass(5_000)
+        assertEquals("one more try", listOf(ROOM, ROOM), harness.client.joinRoomCalls.map { it.first })
+        assertEquals(call, harness.state)
+        roomRefuses(harness)
+        pass(5_000)
 
         assertEquals(CallState.Idle, harness.state)
         assertTrue(RecordedCallVerb.MujiSessionTerminate(ROOM, call.sid) in harness.client.callVerbs)

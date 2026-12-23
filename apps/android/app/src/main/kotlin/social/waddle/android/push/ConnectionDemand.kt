@@ -4,9 +4,11 @@ import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -29,7 +31,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - the user stays connected (no push delivery, or the explicit setting);
  * - a call is ringing or in progress;
  * - a notification action is delivering (an inline reply, a mark-read),
- *   which holds a [Lease] until it is done.
+ *   which holds a [Lease] until it is done;
+ * - a peer has not been told yet that its call is over ([holdWhile]).
  *
  * Demand rises at once and falls after [graceMillis], so switching apps
  * briefly does not drop and rebuild the stream. Every input starts false:
@@ -153,6 +156,19 @@ class ConnectionDemand(
     fun acquire(): Lease {
         leases.update { it + 1 }
         return Lease()
+    }
+
+    /** Hold a [Lease] whenever [needed] turns true, until it is false again or [limitMillis] have passed. */
+    suspend fun holdWhile(needed: Flow<Boolean>, limitMillis: Long) {
+        needed.distinctUntilChanged().collectLatest {
+            if (!it) return@collectLatest
+            val lease = acquire()
+            try {
+                delay(limitMillis)
+            } finally {
+                lease.release()
+            }
+        }
     }
 
     inner class Lease internal constructor() {

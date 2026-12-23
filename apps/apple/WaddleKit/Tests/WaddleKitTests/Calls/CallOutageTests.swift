@@ -216,6 +216,20 @@ import Testing
         await coordinator.stop()
     }
 
+    /// Signed out before its hang-up went out: the next session owes nothing.
+    @Test func anAnsweredCallGivenUpIsNotEndedByTheNextSession() async {
+        await bobRings()
+        #expect(await coordinator.calls.acceptIncoming())
+        port.callSends = []
+
+        coordinator.calls.streamLost()
+        coordinator.calls.clear()
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(port.callSends.isEmpty)
+        await coordinator.stop()
+    }
+
     /// No stream will ever carry an answer.
     @Test func aRejectedSignInEndsARingNobodyAnswered() async {
         await bobRings()
@@ -479,6 +493,25 @@ import Testing
         await eventually { !coordinator.calls.state.isLive }
 
         #expect(coordinator.calls.state == .ended(sid: sid, reason: .finished(.gone)))
+        await coordinator.stop()
+    }
+
+    @Test func aRoomIsNotAskedAgainWhileTheAppQuits() async throws {
+        coordinator.onDemandRooms.insert(groupRoom)
+        _ = try await joinTheRoomsCall()
+        await loseTheStream()
+        await bringTheStreamBack()
+        await eventually { port.joined == [groupRoom] }
+        port.emit(.presence(refusal))
+        await eventually { clock.sleeps.contains(.seconds(2)) }
+
+        port.heldCallVerbs = ["groupPresence", "groupTerminate"]
+        #expect(coordinator.beginCallTermination(timeout: .seconds(1)) {})
+        await clock.pass(.seconds(2))
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(port.joined == [groupRoom])
+        port.releaseCallSends()
         await coordinator.stop()
     }
 

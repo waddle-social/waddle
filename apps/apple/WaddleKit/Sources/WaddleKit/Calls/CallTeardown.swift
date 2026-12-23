@@ -38,7 +38,7 @@ extension CallStore {
             await teardownGroup(claimed, identity: ownJID(), epoch: epoch)
             return
         }
-        if case .incoming(let call) = claimed { await answerDeclined(call) }
+        if case .incoming(let call) = claimed { await answerDeclined(call, epoch: epoch) }
         if case .outgoing(let call) = claimed {
             guard let responder = call.responder else {
                 await send(orOwe: .direct(claimed, reason), error: "call retract failed", epoch: epoch) {
@@ -83,14 +83,14 @@ extension CallStore {
     /// Once our `<proceed/>` is out, the abandon verb is `<finish/>` with
     /// `<cancel/>`; a reject would contradict the proceed.
     @discardableResult
-    func answerDeclined(_ call: IncomingCall) async -> Bool {
+    func answerDeclined(_ call: IncomingCall, epoch: Int) async -> Bool {
         let ending = OwedCallEnding.direct(.incoming(call), .cancel)
         if call.isAccepting {
-            return await send(orOwe: ending, error: "call finish failed", epoch: generation) {
+            return await send(orOwe: ending, error: "call finish failed", epoch: epoch) {
                 await port.sendCallFinish(to: call.from, sid: call.sid, reason: .cancel)
             }
         }
-        return await send(orOwe: ending, error: "call reject failed", epoch: generation) {
+        return await send(orOwe: ending, error: "call reject failed", epoch: epoch) {
             await port.sendCallReject(to: call.from, sid: call.sid, tieBreak: false)
         }
     }

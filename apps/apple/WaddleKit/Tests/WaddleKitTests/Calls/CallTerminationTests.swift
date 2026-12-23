@@ -250,6 +250,7 @@ import Testing
         await eventually { port.callSends.contains(.terminate(callPeer, "c1", .success)) }
         #expect(port.callSends.contains(.terminate(callPeer, "c1", .success)))
         await eventually { port.disconnectCount == 1 }
+        #expect(port.callSends.last == .finish(callPeer, "c1", nil))
         #expect(completions == 0)
         port.emit(.disconnected)
         await eventually { completions > 0 }

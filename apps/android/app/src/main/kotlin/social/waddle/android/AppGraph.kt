@@ -332,6 +332,15 @@ class AppGraph(
         }
     }
 
+    /** Whether any account still owes a peer the end of a call. */
+    private val owesCallEnding: Flow<Boolean> = _runtimes.flatMapLatest { runtimes ->
+        if (runtimes.isEmpty()) {
+            flowOf(false)
+        } else {
+            combine(runtimes.values.map { it.sessionManager.callStore.owesEnding }) { owes -> owes.any { it } }
+        }
+    }
+
     /** Whether an account other than [key]'s has a call ringing or live. */
     fun callOnAnotherAccount(key: String): Flow<Boolean> =
         callStates.map { states -> states.any { (owner, call) -> owner != key && call.needsStream() } }
@@ -491,6 +500,7 @@ class AppGraph(
                 connectionDemand.setInCall(states.values.any { it is CallState.Active })
             }
         }
+        applicationScope.launch { connectionDemand.holdWhile(owesCallEnding, OWED_ENDING_HOLD_MILLIS) }
         pushDistributor.refresh()
     }
 
@@ -563,10 +573,14 @@ class AppGraph(
         rebalanceLocked()
     }
 
-    /** The newest [LIVE_ACCOUNT_CAP] accounts stay connected; the rest wait, signed in but paused. */
+    /**
+     * The newest [LIVE_ACCOUNT_CAP] accounts stay connected, and before them
+     * the selected one and any with a call; the rest wait, signed in but paused.
+     */
     private fun rebalanceLocked() {
         val ranked = _runtimes.value.values.sortedWith(
             compareByDescending<AccountRuntime> { it.key == _activeKey.value }
+                .thenByDescending { it.needsStreamForCall() }
                 .thenByDescending { lastUsed[it.key] ?: 0L },
         )
         ranked.forEachIndexed { index, runtime -> runtime.setParked(index >= LIVE_ACCOUNT_CAP) }
@@ -698,6 +712,13 @@ class AppGraph(
     private companion object {
         /** Accounts beyond this many are paused (signed in, stream closed) until selected. */
         const val LIVE_ACCOUNT_CAP = 5
+
+        /**
+         * How long a hang-up no stream could carry keeps the app reconnecting
+         * in the background. After that it waits for the app to connect for
+         * another reason.
+         */
+        const val OWED_ENDING_HOLD_MILLIS = 120_000L
 
         /** Key of the signed-out stand-in runtime; never a real account key (those are 16 hex chars). */
         const val IDLE_KEY = "idle"

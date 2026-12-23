@@ -197,7 +197,8 @@ import Observation
                     let epoch = generation
                     enqueue { [weak self] in
                         guard let self, self.generation == epoch else { return }
-                        await self.answerDeclined(IncomingCall(from: event.from, sid: event.sid, media: media))
+                        await self.answerDeclined(
+                            IncomingCall(from: event.from, sid: event.sid, media: media), epoch: epoch)
                     }
                 }
             }
@@ -339,7 +340,7 @@ import Observation
         cancelTimers()
         exitCause = .decline
         state = .idle
-        return await answerDeclined(target)
+        return await answerDeclined(target, epoch: generation)
     }
 
     /// Clearing a session fences all suspended sends as well as queued effects.

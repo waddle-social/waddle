@@ -400,7 +400,11 @@ class CallStore internal constructor(
 
     /** Best-effort teardown for the live slot (web `tearDownActiveCall`). */
     suspend fun hangUp(reason: WaddleJingleReason = WaddleJingleReason.SUCCESS) {
-        val request = teardown.claimHangUp(reason) ?: return
+        sendOnSession(teardown.claimHangUp(reason) ?: return)
+    }
+
+    /** On the session's scope, so that no caller's end cuts the hang-up off halfway. */
+    private suspend fun sendOnSession(request: CallTeardownRequest) {
         val sessionScope = synchronized(stateLock) { scope }
         if (sessionScope == null) {
             teardown.sendClaimedHangUp(request)
@@ -409,6 +413,9 @@ class CallStore internal constructor(
         }
     }
 
+    /** Whether a call ended here that its peer has not been told of yet. */
+    val owesEnding: StateFlow<Boolean> get() = teardown.owesEnding
+
     /**
      * The XMPP stream is gone: a call still being set up ends now, as on
      * the web ("setup phases fail fast"). A ring nobody answered keeps
@@ -416,7 +423,7 @@ class CallStore internal constructor(
      * knows whether it still has media.
      */
     suspend fun abandonSetup() {
-        teardown.claimSetup()?.let { teardown.sendClaimedHangUp(it) }
+        sendOnSession(teardown.claimSetup() ?: return)
     }
 
     /**

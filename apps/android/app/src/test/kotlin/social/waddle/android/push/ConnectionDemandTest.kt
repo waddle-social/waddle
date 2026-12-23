@@ -2,6 +2,8 @@ package social.waddle.android.push
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -154,6 +156,30 @@ class ConnectionDemandTest {
         advanceTimeBy(GRACE * 2)
         runCurrent()
         assertFalse(demand.wanted.value)
+    }
+
+    @Test
+    fun `an owed hang-up holds the stream until it is said, and only for so long`() = runTest {
+        val demand = demand()
+        val owes = MutableStateFlow(false)
+        backgroundScope.launch { demand.holdWhile(owes, limitMillis = 5 * MINUTE_MILLIS) }
+
+        owes.value = true
+        advanceTimeBy(GRACE * 2)
+        runCurrent()
+        assertTrue(demand.wanted.value)
+        owes.value = false
+        advanceTimeBy(GRACE * 2)
+        runCurrent()
+        assertFalse("said", demand.wanted.value)
+
+        owes.value = true
+        advanceTimeBy(5 * MINUTE_MILLIS)
+        runCurrent()
+        assertTrue(demand.wanted.value)
+        advanceTimeBy(GRACE * 2)
+        runCurrent()
+        assertFalse("given up for now", demand.wanted.value)
     }
 
     @Test

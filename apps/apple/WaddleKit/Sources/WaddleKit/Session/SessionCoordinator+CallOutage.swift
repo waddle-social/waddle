@@ -10,7 +10,12 @@ extension SessionCoordinator {
         guard case .inGroup(let call) = calls.state else { return }
         keep(call) { [weak self] isLastTry in
             guard let self else { return true }
-            if isLastTry, !self.presence.joinedRooms.contains(call.room) { await self.join(call.room) }
+            if isLastTry, !self.presence.joinedRooms.contains(call.room) {
+                // Listening before asking: the room may answer at once.
+                let answer = self.presence.nextJoinAnswer(of: call.room)
+                await self.join(call.room)
+                return await self.presence.wait(for: answer, of: call.room) == .joined
+            }
             return await self.presence.waitForRoomJoin(call.room)
         }
     }
@@ -36,7 +41,7 @@ extension SessionCoordinator {
                     await self.calls.hangUpActive(ifSid: call.sid, reason: .gone, cause: .mediaFailure)
                 } else {
                     try? await self.calls.outageTiming.sleep(self.calls.outageTiming.roomRetry)
-                    guard self.connectionEpoch == epoch else { return }
+                    guard self.connectionEpoch == epoch, !self.isTerminating else { return }
                 }
             }
         }

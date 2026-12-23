@@ -2,6 +2,8 @@ package social.waddle.android.client.calls
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import social.waddle.android.client.bareJid
 import social.waddle.client.ffi.WaddleCallSessionTerminateOutcome
 import social.waddle.client.ffi.WaddleJingleReason
@@ -61,12 +63,21 @@ internal class CallTeardown(
         sendCurrentTeardown(request)
     }
 
+    private val _owesEnding = MutableStateFlow(false)
+
+    /** Whether a peer still has to be told, on a stream to come, that its call is over. */
+    val owesEnding: StateFlow<Boolean> = _owesEnding.asStateFlow()
+
     /**
      * The 1:1 teardowns no stream could carry, owed to the peer until one
      * can (web `$pendingDmCallTerminate`). A room call owes its mixer
      * instead, through [MucCallSessionCache]. Guarded by [stateLock].
      */
     private var owed: List<CallTeardownRequest> = emptyList()
+        set(value) {
+            field = value
+            _owesEnding.value = value.isNotEmpty()
+        }
 
     private fun owe(request: CallTeardownRequest, error: String) {
         synchronized(stateLock) { owed = owed + request }
