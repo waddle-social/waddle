@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -237,6 +238,28 @@ class AccountsGraphTest {
         assertFalse(inCall.isParked.value)
         val parked = graph.runtimes.value.values.filter { it.isParked.value }
         assertEquals(listOf("bob@s1.example"), parked.map { it.account.bareJid })
+    }
+
+    @Test
+    fun `an account found to owe a room's mixer a hang-up is connected until it is said`() {
+        signIn("https://a.example", "ann@a.example", "sess-a")
+        for (n in 1..5) signIn("https://s$n.example", "bob@s$n.example", "sess-$n")
+        val ann = graph.runtimes.value.getValue(accountKey("https://a.example", "ann@a.example"))
+        assertTrue(ann.isParked.value)
+        graph.applicationScope.launch { graph.rankOwingAccounts() }
+        val sessions = ann.sessionPrefs.mucCallSessions
+
+        runBlocking {
+            sessions.markTerminatePending("room@muc.a.example", "sid", "ann@a.example/phone")
+            withTimeout(30_000) { ann.isParked.first { !it } }
+        }
+        val parked = graph.runtimes.value.values.filter { it.isParked.value }
+        assertEquals(listOf("bob@s1.example"), parked.map { it.account.bareJid })
+
+        runBlocking {
+            sessions.forget("room@muc.a.example", "ann@a.example/phone")
+            withTimeout(30_000) { ann.isParked.first { it } }
+        }
     }
 
     @Test

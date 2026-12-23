@@ -1,6 +1,5 @@
 package social.waddle.android.client.calls
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -87,19 +86,18 @@ internal class CallTeardown(
         callbacks.reportError(error)
     }
 
-    /** A fresh stream is ready: tell the peers what the last one could not. */
+    /**
+     * A fresh stream is ready: tell the peers what the last one could not.
+     * Each ending is owed until its send is over, so that [owesEnding] holds
+     * this stream meanwhile. If the stream dies halfway, the next one tries
+     * again. A terminate it repeats is for a session the server no longer
+     * knows, which counts as ended.
+     */
     suspend fun sendOwed() {
-        val requests = synchronized(stateLock) { owed.also { owed = emptyList() } }
-        requests.forEachIndexed { index, request ->
-            try {
-                sendClaimedHangUp(request)
-            } catch (cancellation: CancellationException) {
-                // This stream died too, halfway: the next one tries again. A
-                // terminate it repeats is for a session the server no longer
-                // knows, which counts as ended.
-                synchronized(stateLock) { owed = requests.drop(index) + owed }
-                throw cancellation
-            }
+        for (request in synchronized(stateLock) { owed }) {
+            // One that fails is owed anew by the send, behind this entry.
+            sendClaimedHangUp(request)
+            synchronized(stateLock) { owed = owed - request }
         }
     }
 

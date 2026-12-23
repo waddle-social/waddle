@@ -2,6 +2,7 @@ package social.waddle.android.feature.call
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
@@ -349,6 +350,24 @@ class CallOutageTest {
         assertTrue(owes.first())
 
         backOnline(harness)
+        assertFalse(owes.first())
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `the end of a call is owed while it is being sent`() = runTest {
+        val harness = signedIn()
+        assertTrue(harness.manager.callStore.startCall(PEER_BARE, AUDIO))
+        val owes = harness.manager.callStore.owesEnding
+        val wire = CompletableDeferred<Unit>()
+        harness.factory.onCreate = { it.callRetractStall = wire }
+
+        goOffline(harness)
+        backOnline(harness)
+        assertTrue(owes.first())
+
+        wire.complete(Unit)
+        runCurrent()
         assertFalse(owes.first())
         harness.manager.logout()
     }

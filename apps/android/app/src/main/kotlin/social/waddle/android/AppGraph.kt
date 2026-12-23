@@ -332,14 +332,16 @@ class AppGraph(
         }
     }
 
-    /** Whether any account still owes a peer, or a room's mixer, the end of a call. */
-    private val owesCallEnding: Flow<Boolean> = _runtimes.flatMapLatest { runtimes ->
+    /** The accounts that still owe a peer, or a room's mixer, the end of a call. */
+    private val accountsOwingCallEnding: Flow<Set<String>> = _runtimes.flatMapLatest { runtimes ->
         if (runtimes.isEmpty()) {
-            flowOf(false)
+            flowOf(emptySet())
         } else {
-            combine(runtimes.values.map { it.owesCallEnding }) { owes -> owes.any { it } }
+            combine(runtimes.map { (key, runtime) -> runtime.owesCallEnding.map { owes -> key.takeIf { owes } } }) {
+                it.filterNotNull().toSet()
+            }
         }
-    }
+    }.distinctUntilChanged()
 
     /** Whether an account other than [key]'s has a call ringing or live. */
     fun callOnAnotherAccount(key: String): Flow<Boolean> =
@@ -500,8 +502,20 @@ class AppGraph(
                 connectionDemand.setInCall(states.values.any { it is CallState.Active })
             }
         }
-        applicationScope.launch { connectionDemand.holdWhile(owesCallEnding, OWED_ENDING_HOLD_MILLIS) }
+        applicationScope.launch { rankOwingAccounts() }
+        applicationScope.launch {
+            connectionDemand.holdWhile(accountsOwingCallEnding.map { it.isNotEmpty() }, OWED_ENDING_HOLD_MILLIS)
+        }
         pushDistributor.refresh()
+    }
+
+    /**
+     * Rank the accounts again whenever one starts or stops owing the end of
+     * a call. What a room's mixer is owed is read from disk, so after a
+     * restart it is known only once the accounts have been ranked.
+     */
+    internal suspend fun rankOwingAccounts() {
+        accountsOwingCallEnding.collect { synchronized(accountsLock) { rebalanceLocked() } }
     }
 
     /** Wire the long-lived collectors and kick off account restore. */
