@@ -29,7 +29,9 @@ actor's copy can lag another replica's change and a save would then undo it.
       deployment's.
 
     Submitting the field elsewhere is `<not-acceptable/>`.
-  - A change sends status 104 to the occupants (§10.2.1).
+  - A change sends status 104 to the occupants (§10.2.1). The notice is part
+    of the room's own update, like that of any other setting, and is withdrawn if
+    the level cannot be saved.
 - **Public information.** The same field name, as `text-single`, in the
   `urn:waddle:room:0` form of the room's disco#info.
 

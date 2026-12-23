@@ -116,17 +116,23 @@ impl LevelChange {
         }))
     }
 
+    /// Whether this changes the level of the room whose catalog row is
+    /// `channel`. A room without one starts at the default.
+    pub(super) fn changes(&self, channel: Option<&XmppChannelRecord>) -> bool {
+        channel.map_or_else(WaitingRoomLevel::default, |channel| channel.waiting_room) != self.level
+    }
+
     /// Store the level on the room's catalog row and record the change in
-    /// the audit trail, in `tx`. Returns whether the level changed.
+    /// the audit trail, in `tx`. A level the room has already is neither.
     pub(super) fn store(
         self,
         tx: &mut WriteTransaction<'_, '_>,
         catalog: &TenantKey,
         channel_id: &str,
-    ) -> Result<bool, AuditTrailError> {
+    ) -> Result<(), AuditTrailError> {
         let Some(previous) = replace_waiting_room_level(tx, catalog, channel_id, self.level)?
         else {
-            return Ok(false);
+            return Ok(());
         };
         AuditTrailStore::append_room_waiting_level(
             tx,
@@ -137,8 +143,7 @@ impl LevelChange {
                 from: previous,
                 to: self.level,
             },
-        )?;
-        Ok(true)
+        )
     }
 }
 
