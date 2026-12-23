@@ -136,11 +136,11 @@ class Trial:
             "--user", "999:999", "--entrypoint", "sh", self.options.store_image, STORE_SCRIPT, command)
 
     def cli(self, pod, *args, password=None):
-        sentinel = pod in SENTINELS
+        is_sentinel = pod in SENTINELS
         if password is None:
-            password = self.sentinel_password if sentinel else self.store_password
+            password = self.sentinel_password if is_sentinel else self.store_password
         return run("docker", "exec", "-e", f"VALKEYCLI_AUTH={password}", f"{self.id}-{pod}", "timeout", "2",
-                   "valkey-cli", "-p", "26379" if sentinel else "6379", *args, check=False).stdout.strip()
+                   "valkey-cli", "-p", "26379" if is_sentinel else "6379", *args, check=False).stdout.strip()
 
     def ready(self, pod):
         kind = "sentinel" if pod in SENTINELS else "store"
