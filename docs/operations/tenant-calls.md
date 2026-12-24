@@ -277,10 +277,27 @@ call service: a tenant with `calls.sfu` calls on its own SFU, and a tenant
 without one has no SFU to use. Each tenant offers calls only when calls are on
 for it and it has an SFU. Otherwise its server lists no `calls.<domain>` mixer
 in service discovery, the mixer answers `item-not-found`, the server advertises
-no call features, and call requests, XEP-0215 TURN requests and call
-lifecycle reports are answered `service-unavailable`. A connection reads its
-tenant's calls policy when it binds: after a reload turns calls on, its TURN
-requests are refused until it reconnects.
+no call features, and new calls are unavailable. The server domain's XEP-0215
+requests and call lifecycle reports return `service-unavailable`. The server
+domain uses the connection's calls policy from bind time. After a reload turns
+calls on, those TURN requests are refused until the client reconnects.
+
+## Call relay credentials
+
+Ask the call's bare mixer address, `calls.<tenant domain>`, for XEP-0215
+services or credentials. For a room call, use the mixer of the tenant that
+owns the room. For a 1:1 call, use the mixer of your own tenant.
+
+The mixer uses the requesting resource's latest admission to a live call
+at that tenant. Clients can ask after session acceptance, before connecting
+to LiveKit, and renew while their admission is active. A resource that was
+never admitted, hung up, left or was removed receives `forbidden`, including
+for STUN-only requests.
+Turning visitors off blocks new visitor joins. Visitors already admitted
+can still renew.
+
+The relay host, ports and credential lifetime come from the SFU bound to
+that call, including while the SFU drains.
 
 ## Call settings
 
@@ -707,7 +724,7 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
 | `apiSecretFile` | required | File name of the API secret, at least 32 bytes. |
 | `webhookApiKey` | `apiKey` | The webhook signer name in LiveKit’s `webhook.apiKey`. |
 | `webhookSecretFile` | the API secret | File name of the secret LiveKit signs webhooks with. LiveKit signs with the API key pair, so omit it unless your deployment separates them. At least 32 bytes. |
-| `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
+| `turnHost` | required | TURN host advertised through XEP-0215 for calls bound to this SFU. |
 | `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
 | `turnSharedSecretFile` | required | File name of the TURN REST shared secret (coturn `static-auth-secret`). |
 | `tokenTtlSeconds` | 600 | Join-token lifetime, 30 to 3600 seconds. The tenant's outer `calls.tokenTtlSeconds` can only shorten this. |

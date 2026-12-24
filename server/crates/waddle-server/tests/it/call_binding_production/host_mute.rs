@@ -2,7 +2,7 @@
 
 mod locking;
 pub(super) mod races;
-mod removal;
+pub(super) mod removal;
 mod waiting_room;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -40,7 +40,7 @@ use crate::xep0050_call_mute_all_ws::{assert_error, execute};
 
 #[derive(Default)]
 pub(super) struct MuteAdmin {
-    occupancy: Mutex<Vec<waddle_sfu::LiveParticipant>>,
+    pub(super) occupancy: Mutex<Vec<waddle_sfu::LiveParticipant>>,
     pub(super) inventory: Mutex<Vec<ParticipantPublications>>,
     pub(super) inventory_reads: AtomicUsize,
     fail_listing: AtomicBool,
@@ -548,7 +548,7 @@ fn completion_note(reply: Iq) -> Note {
     result.notes.into_iter().next().expect("completion note")
 }
 
-async fn live_mute_fixture() -> (Fixture, WsXmppClient, Arc<MuteAdmin>, CallBinding) {
+pub(super) async fn live_mute_fixture() -> (Fixture, WsXmppClient, Arc<MuteAdmin>, CallBinding) {
     let endpoint =
         WebsocketUrl::try_new(PROVIDER_URL.parse().expect("shared URL")).expect("endpoint");
     let key = ApiKey::new("fixture-shared-mute-key");

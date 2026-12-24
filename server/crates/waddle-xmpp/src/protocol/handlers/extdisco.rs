@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use jid::FullJid;
 use minidom::Element;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
@@ -60,33 +61,51 @@ impl ExtDiscoHandler {
     }
 }
 
-impl ExtDiscoHandler {
-    /// Apply the per-user rate limit and mint a TURN credential bound
-    /// to the authenticated session JID (never the client-supplied
-    /// `iq.from`, which could spoof any identity into the username).
-    /// The error arm is the ready-to-send reply.
-    fn mint_credential(
-        &self,
-        iq: &Iq,
-        ctx: &StanzaContext<'_>,
-    ) -> Result<(TurnCredential, TurnEndpoint), Vec<OutboundEvent>> {
-        let requester = ctx.full_jid.to_bare();
-        if let Err(exceeded) = self.turn_credential_rate_limit.check_and_record(&requester) {
-            tracing::warn!(
-                jid = %requester,
-                %exceeded,
-                "rate-limit dropped TURN credential request"
-            );
-            crate::telemetry::call::increment_call_control_rate_limited(
-                CallControlRateLimitedSurface::Turn,
-            );
-            return Err(error_reply(
-                iq,
-                DefinedCondition::PolicyViolation,
-                "TURN credential rate limit exceeded",
-            ));
+/// Charge the server's TURN budget before processing a relay request.
+pub fn charge_turn_request(
+    limiter: &TurnCredentialRateLimit,
+    requester: &FullJid,
+) -> Result<(), Box<StanzaError>> {
+    let requester = requester.to_bare();
+    if let Err(exceeded) = limiter.check_and_record(&requester) {
+        tracing::warn!(jid = %requester, %exceeded, "rate-limit dropped TURN credential request");
+        crate::telemetry::call::increment_call_control_rate_limited(
+            CallControlRateLimitedSurface::Turn,
+        );
+        return Err(error(
+            DefinedCondition::PolicyViolation,
+            "TURN credential rate limit exceeded",
+        ));
+    }
+    Ok(())
+}
+
+/// Answer for an admitted participant after the caller charged the TURN budget
+/// and resolved the SFU bound to their call.
+pub fn answer_for_bound_sfu(iq: &Iq, requester: &FullJid, sfu: &dyn SfuService) -> Iq {
+    let source = RelaySource {
+        sfu,
+        requester,
+        mint_limiter: None,
+    };
+    reply(iq, request_query(iq).and_then(|query| source.answer(query)))
+}
+
+type Refusal = Box<StanzaError>;
+
+struct RelaySource<'a> {
+    sfu: &'a dyn SfuService,
+    requester: &'a FullJid,
+    /// The server domain only charges when it is about to mint.
+    mint_limiter: Option<&'a TurnCredentialRateLimit>,
+}
+
+impl RelaySource<'_> {
+    fn mint_credential(&self) -> Result<(TurnCredential, TurnEndpoint), Refusal> {
+        if let Some(limiter) = self.mint_limiter {
+            charge_turn_request(limiter, self.requester)?;
         }
-        let identity = Identity::from_jid(ctx.full_jid.clone());
+        let identity = Identity::from_jid(self.requester.clone());
         match self.sfu.issue_turn_credentials_with_endpoint(&identity) {
             Ok((cred, Some(endpoint))) => {
                 record_turn_credential_outcome(RequestOutcome::Success);
@@ -96,78 +115,64 @@ impl ExtDiscoHandler {
             // offer this requester; there is no deployment-wide relay.
             Ok((_, None)) => {
                 record_turn_credential_outcome(RequestOutcome::Failure);
-                Err(unavailable_reply(iq))
+                Err(unavailable())
             }
             Err(e) => {
                 record_turn_credential_outcome(RequestOutcome::Failure);
                 tracing::error!(
-                    user = %ctx.full_jid.to_bare(),
+                    user = %self.requester.to_bare(),
                     error = %e,
                     "TURN credential mint failed"
                 );
                 Err(if matches!(e, SfuError::BindingUnavailable) {
-                    unavailable_reply(iq)
+                    unavailable()
                 } else {
-                    error_reply(iq, DefinedCondition::InternalServerError, "internal error")
+                    error(DefinedCondition::InternalServerError, "internal error")
                 })
             }
         }
     }
 
-    /// Where this requester reaches TURN: the SFU of the requester's tenant,
-    /// which has its own host and ports. No SFU for that tenant: unavailable.
-    fn turn_endpoint(
-        &self,
-        iq: &Iq,
-        ctx: &StanzaContext<'_>,
-    ) -> Result<TurnEndpoint, Vec<OutboundEvent>> {
-        let identity = Identity::from_jid(ctx.full_jid.clone());
+    fn turn_endpoint(&self) -> Result<TurnEndpoint, Refusal> {
+        let identity = Identity::from_jid(self.requester.clone());
         match self.sfu.discover_turn_endpoint(&identity) {
             Ok(Some(endpoint)) => Ok(endpoint),
-            Ok(None) | Err(_) => Err(unavailable_reply(iq)),
+            Ok(None) | Err(_) => Err(unavailable()),
         }
     }
 
-    fn handle_services(
-        &self,
-        iq: &Iq,
-        query: &Element,
-        ctx: &StanzaContext<'_>,
-    ) -> Vec<OutboundEvent> {
-        // Optional `type` attribute restricts the response to services
-        // of exactly that type. Unknown values are rejected; an absent
-        // attribute returns every service.
-        let type_filter = match query.attr("type") {
-            None => None,
-            Some(value) => match ServiceKind::parse(value) {
-                Some(kind) => Some(kind),
-                None => {
-                    return error_reply(
-                        iq,
+    fn answer(&self, query: &Element) -> Result<Element, Refusal> {
+        match query.name() {
+            "services" => self.handle_services(query),
+            "credentials" => self.handle_credentials(query),
+            _ => Err(unsupported_query()),
+        }
+    }
+
+    fn handle_services(&self, query: &Element) -> Result<Element, Refusal> {
+        let type_filter = query
+            .attr("type")
+            .map(|value| {
+                ServiceKind::parse(value).ok_or_else(|| {
+                    error(
                         DefinedCondition::BadRequest,
                         &format!("unsupported services type filter: {value}"),
-                    );
-                }
-            },
-        };
-        let wants = |kind: ServiceKind| type_filter.is_none_or(|f| f == kind);
+                    )
+                })
+            })
+            .transpose()?;
+        let wants = |kind: ServiceKind| type_filter.is_none_or(|filter| filter == kind);
 
-        // Mint TURN credentials only when the response will include a
-        // credential-bearing entry.
+        // Mint only when the reply carries a credential.
         let (cred, endpoint) = if wants(ServiceKind::Turn) || wants(ServiceKind::Turns) {
-            match self.mint_credential(iq, ctx) {
-                Ok((cred, endpoint)) => (Some(cred), endpoint),
-                Err(reply) => return reply,
-            }
+            let (cred, endpoint) = self.mint_credential()?;
+            (Some(cred), endpoint)
         } else {
-            match self.turn_endpoint(iq, ctx) {
-                Ok(endpoint) => (None, endpoint),
-                Err(reply) => return reply,
-            }
+            (None, self.turn_endpoint()?)
         };
 
         let host = &endpoint.host;
-        let mut services: Vec<Element> = Vec::with_capacity(3);
+        let mut services = Vec::with_capacity(3);
         if let Some(cred) = &cred {
             if wants(ServiceKind::Turn) {
                 services.push(build_turn_service(host, endpoint.udp_port, cred));
@@ -179,64 +184,57 @@ impl ExtDiscoHandler {
         if wants(ServiceKind::Stun) {
             services.push(build_stun_service_element(host, endpoint.udp_port));
         }
-        let result = build_services_result_element(type_filter.map(ServiceKind::as_str), services);
-        result_reply(iq, result)
+        Ok(build_services_result_element(
+            type_filter.map(ServiceKind::as_str),
+            services,
+        ))
     }
 
     /// XEP-0215 "Requesting Credentials": `<credentials/>` carries
     /// `<service/>` children whose `host` and `type` MUST be present
     /// (`port` MAY disambiguate). Services Waddle does not issue
     /// credentials for yield `item-not-found`.
-    fn handle_credentials(
-        &self,
-        iq: &Iq,
-        query: &Element,
-        ctx: &StanzaContext<'_>,
-    ) -> Vec<OutboundEvent> {
+    fn handle_credentials(&self, query: &Element) -> Result<Element, Refusal> {
         let mut requested: Vec<(&str, ServiceKind, Option<u16>)> = Vec::new();
         for child in query.children() {
             if !child.is("service", NS_EXT_DISCO) {
-                return error_reply(
-                    iq,
+                return Err(error(
                     DefinedCondition::BadRequest,
                     "<credentials/> may only contain <service/> children",
-                );
+                ));
             }
             let (Some(host), Some(type_attr)) = (child.attr("host"), child.attr("type")) else {
-                return error_reply(
-                    iq,
+                return Err(error(
                     DefinedCondition::BadRequest,
                     "<service/> requires 'host' and 'type' attributes",
-                );
+                ));
             };
             let Some(kind) = ServiceKind::parse(type_attr) else {
-                return error_reply(iq, DefinedCondition::ItemNotFound, "unknown service type");
+                return Err(error(
+                    DefinedCondition::ItemNotFound,
+                    "unknown service type",
+                ));
             };
             let port = match child.attr("port").map(str::parse::<u16>) {
                 None => None,
                 Some(Ok(port)) => Some(port),
                 Some(Err(_)) => {
-                    return error_reply(
-                        iq,
+                    return Err(error(
                         DefinedCondition::BadRequest,
                         "'port' must be an unsigned short",
-                    );
+                    ));
                 }
             };
             requested.push((host, kind, port));
         }
         if requested.is_empty() {
-            return error_reply(
-                iq,
+            return Err(error(
                 DefinedCondition::BadRequest,
                 "<credentials/> requires a <service/> child",
-            );
+            ));
         }
 
-        let endpoint = match self.turn_endpoint(iq, ctx) {
-            Ok(endpoint) => endpoint,
-            Err(reply) => return reply,
-        };
+        let endpoint = self.turn_endpoint()?;
         let host = &endpoint.host;
         let offered = [
             (ServiceKind::Turn, endpoint.udp_port),
@@ -253,32 +251,27 @@ impl ExtDiscoHandler {
             })
             .collect();
         if matched.is_empty() {
-            return error_reply(
-                iq,
+            return Err(error(
                 DefinedCondition::ItemNotFound,
                 "no credentials available for the requested service",
-            );
+            ));
         }
 
-        let (cred, minted_endpoint) = match self.mint_credential(iq, ctx) {
-            Ok(cred) => cred,
-            Err(reply) => return reply,
-        };
+        let (cred, minted_endpoint) = self.mint_credential()?;
         // A manifest may rotate while a client requests credentials for
         // the previous endpoint. Never return a newly signed credential
         // for old service coordinates; the client can refresh discovery.
         if minted_endpoint != endpoint {
-            return error_reply(
-                iq,
+            return Err(error(
                 DefinedCondition::ItemNotFound,
                 "requested service changed; refresh service discovery",
-            );
+            ));
         }
         let services = matched
             .into_iter()
             .map(|(kind, port)| build_credentials_service(kind, host, port, &cred))
             .collect();
-        result_reply(iq, build_credentials_result_element(services))
+        Ok(build_credentials_result_element(services))
     }
 }
 
@@ -288,62 +281,79 @@ impl IqHandler for ExtDiscoHandler {
     }
 
     fn handle(&self, iq: &Iq, ctx: &StanzaContext<'_>) -> Vec<OutboundEvent> {
-        let Iq::Get { payload: query, .. } = iq else {
-            return error_reply(
-                iq,
-                DefinedCondition::BadRequest,
-                "extdisco requests must be IQ get",
-            );
-        };
-        if query.ns() != NS_EXT_DISCO {
-            return error_reply(
-                iq,
-                DefinedCondition::BadRequest,
-                "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
-            );
-        }
-        if matches!(query.name(), "services" | "credentials") {
-            // The SFU answers from the tenant's current policy and provider:
-            // a tenant that offers no calls (no SFU to use, or calls off) has
-            // no TURN service, before any rate limit is charged or a failed
-            // mint is counted.
-            if !self.sfu.serves_calls(&ctx.full_jid.to_bare()) {
-                return unavailable_reply(iq);
+        let result = request_query(iq).and_then(|query| {
+            // Server-domain discovery uses the tenant's current provider and
+            // the connection's calls policy before charging for any mint.
+            if matches!(query.name(), "services" | "credentials") {
+                if !self.sfu.serves_calls(&ctx.full_jid.to_bare()) {
+                    return Err(unavailable());
+                }
+                if !ctx.calls.enabled {
+                    return Err(error(
+                        DefinedCondition::Forbidden,
+                        "calls disabled for tenant",
+                    ));
+                }
             }
-            if !ctx.calls.enabled {
-                return error_reply(iq, DefinedCondition::Forbidden, "calls disabled for tenant");
+            RelaySource {
+                sfu: self.sfu.as_ref(),
+                requester: ctx.full_jid,
+                mint_limiter: Some(&self.turn_credential_rate_limit),
             }
-        }
-        match query.name() {
-            "services" => self.handle_services(iq, query, ctx),
-            "credentials" => self.handle_credentials(iq, query, ctx),
-            _ => error_reply(
-                iq,
-                DefinedCondition::BadRequest,
-                "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
-            ),
-        }
+            .answer(query)
+        });
+        vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(
+            reply(iq, result),
+        ))))]
     }
 }
 
-fn unavailable_reply(iq: &Iq) -> Vec<OutboundEvent> {
-    error_reply(
-        iq,
+fn request_query(iq: &Iq) -> Result<&Element, Refusal> {
+    let Iq::Get { payload: query, .. } = iq else {
+        return Err(error(
+            DefinedCondition::BadRequest,
+            "extdisco requests must be IQ get",
+        ));
+    };
+    if query.ns() != NS_EXT_DISCO {
+        return Err(unsupported_query());
+    }
+    Ok(query)
+}
+
+fn unsupported_query() -> Refusal {
+    error(
+        DefinedCondition::BadRequest,
+        "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
+    )
+}
+
+fn unavailable() -> Refusal {
+    error(
         DefinedCondition::ServiceUnavailable,
         "TURN service unavailable",
     )
 }
 
-fn result_reply(iq: &Iq, payload: Element) -> Vec<OutboundEvent> {
-    let reply = Iq::Result {
-        from: iq.to().cloned(),
-        to: iq.from().cloned(),
-        id: iq.id().to_string(),
-        payload: Some(payload),
-    };
-    vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(
-        reply,
-    ))))]
+fn reply(iq: &Iq, result: Result<Element, Refusal>) -> Iq {
+    let from = iq.to().cloned();
+    let to = iq.from().cloned();
+    let id = iq.id().to_owned();
+    match result {
+        Ok(payload) => Iq::Result {
+            from,
+            to,
+            id,
+            payload: Some(payload),
+        },
+        Err(error) => Iq::Error {
+            from,
+            to,
+            id,
+            error: *error,
+            payload: None,
+        },
+    }
 }
 
 fn record_turn_credential_outcome(outcome: RequestOutcome) {
@@ -356,22 +366,13 @@ fn record_turn_credential_outcome(outcome: RequestOutcome) {
     );
 }
 
-fn error_reply(original: &Iq, cond: DefinedCondition, text: &str) -> Vec<OutboundEvent> {
+fn error(cond: DefinedCondition, text: &str) -> Refusal {
     let error_type = if cond == DefinedCondition::Forbidden {
         ErrorType::Auth
     } else {
         ErrorType::Cancel
     };
-    let err = Iq::Error {
-        from: original.to().cloned(),
-        to: original.from().cloned(),
-        id: original.id().to_string(),
-        error: StanzaError::new(error_type, cond, "en", text),
-        payload: None,
-    };
-    vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(
-        err,
-    ))))]
+    Box::new(StanzaError::new(error_type, cond, "en", text))
 }
 
 #[cfg(test)]

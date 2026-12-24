@@ -541,3 +541,11 @@ fn xep0215_credentials_request_shares_the_turn_rate_limit() {
     };
     assert_eq!(error.defined_condition, DefinedCondition::PolicyViolation);
 }
+
+#[test]
+fn xep0215_call_mixer_advertises_external_service_discovery() {
+    let features = waddle_xmpp::disco::info::calls_mixer_features();
+    assert!(features
+        .iter()
+        .any(|feature| feature.0 == "urn:xmpp:extdisco:2"));
+}

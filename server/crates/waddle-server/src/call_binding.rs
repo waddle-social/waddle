@@ -2,6 +2,9 @@
 //! one media provider. All writes use the caller's transaction so a start or
 //! terminal transition can commit its audit event in the same unit of work.
 
+mod relay_credentials;
+pub(crate) use relay_credentials::RelayAdmission;
+
 use std::fmt;
 
 use jid::{DomainPart, FullJid};

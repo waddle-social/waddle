@@ -1611,6 +1611,9 @@ pub struct ProtocolServices {
     /// publication/mutating-terminate budgets.
     pub muji_pre_dispatch_action_rate_limit:
         Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit>,
+    /// Shared by the server domain and its call mixers, per bare JID.
+    pub turn_credential_rate_limit:
+        Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TurnCredentialRateLimit>,
     /// Budget for `urn:waddle:call-token:0` refreshes, per bare JID (#3721).
     pub call_token_refresh_rate_limit:
         Arc<waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit>,

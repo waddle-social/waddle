@@ -34,6 +34,11 @@ async fn send(client: &mut WsXmppClient, command: Command) -> Iq {
     .await
 }
 
+pub(in crate::call_binding_production) async fn remove_bob(host: &mut WsXmppClient) {
+    let complete = select_bob(host).await;
+    completion_note(send(host, complete).await);
+}
+
 #[tokio::test]
 async fn removal_fences_the_account_and_keeps_the_room() {
     let (fixture, mut host, admin, binding) = live_mute_fixture().await;

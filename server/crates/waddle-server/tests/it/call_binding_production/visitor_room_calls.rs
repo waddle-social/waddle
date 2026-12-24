@@ -13,6 +13,7 @@ use jid::{BareJid, FullJid};
 use minidom::Element;
 use waddle_server::audit_trail::{CallAuditEvent, CallParticipant};
 use waddle_server::call_binding::{BindingEndReason, CallBinding};
+use waddle_server::config::MultiTenantConfig;
 use waddle_server::db::{Database, DatabaseError};
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
 use waddle_server::test_support::{
@@ -66,7 +67,7 @@ fn call() -> CallId {
 }
 
 /// The owning tenant with its calls and its visitors switched as given.
-fn owner(calls: bool, visitors: bool) -> TenantManifestSpec {
+pub(super) fn owner(calls: bool, visitors: bool) -> TenantManifestSpec {
     serde_json::from_value(serde_json::json!({
         "tenantId": OWNER, "admins": [], "hostnames": [OWNER],
         "calls": {"enabled": calls, "visitorsEnabled": visitors}
@@ -102,6 +103,14 @@ pub(super) struct Visit {
 
 impl Visit {
     pub(super) async fn start(owner: &TenantManifestSpec) -> Self {
+        Self::with_home(owner, home(), MultiTenantConfig::default()).await
+    }
+
+    pub(super) async fn with_home(
+        owner: &TenantManifestSpec,
+        home: TenantManifestSpec,
+        deployment: MultiTenantConfig,
+    ) -> Self {
         let (descriptor, provider, livekit) = provider();
         let owner_database = Database::in_memory("visited-owner")
             .await
@@ -116,10 +125,10 @@ impl Visit {
             descriptor,
             provider,
             owner,
-            Default::default(),
+            deployment,
             owner_database,
             Duration::from_secs(60),
-            &[(home(), home_database.clone()), (third(), third_database)],
+            &[(home, home_database.clone()), (third(), third_database)],
         )
         .await;
         attach_co_hosted_room_hosts(&state);
@@ -241,7 +250,7 @@ pub(super) struct Token {
     nbf: i64,
     exp: i64,
     video: VideoGrant,
-    attributes: ParticipantAttributes,
+    pub(super) attributes: ParticipantAttributes,
 }
 
 /// The join token the mixer of the call's owner answered with, signed for
@@ -584,7 +593,7 @@ pub(super) async fn bob_in_call(visit: &Visit) -> Client {
     bob
 }
 
-async fn hang_up(client: &mut Client, sid: &str, room: Option<&str>) -> Iq {
+pub(super) async fn hang_up(client: &mut Client, sid: &str, room: Option<&str>) -> Iq {
     jingle(client, MIXER, sid, Action::SessionTerminate, room).await
 }
 
@@ -747,7 +756,7 @@ async fn ban(moderator: &mut WsXmppClient, account: &BareJid) {
 }
 
 /// LiveKit's report about `jid`, as the shared SFU signs it.
-async fn report(
+pub(super) async fn report(
     app: &axum::Router,
     event: &str,
     jid: &FullJid,
@@ -757,7 +766,7 @@ async fn report(
 }
 
 /// [`report`] of an event at `created_at`, in seconds since the epoch.
-async fn report_at(
+pub(super) async fn report_at(
     app: &axum::Router,
     event: &str,
     jid: &FullJid,
@@ -781,7 +790,7 @@ async fn report_at(
 }
 
 /// LiveKit's report that the call's room is closed.
-async fn room_finished(app: &axum::Router) {
+pub(super) async fn room_finished(app: &axum::Router) {
     let status = deliver_audit_webhook(
         app,
         serde_json::json!({
