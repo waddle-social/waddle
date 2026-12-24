@@ -137,6 +137,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "user_avatar_source",
     "users",
     "vcard_storage",
+    "visitor_standings",
     "webhook_deliveries",
     "xmpp_auth_codes",
     "xmpp_oauth_grants",
@@ -2272,6 +2273,99 @@ async fn a_version_eighteen_database_gains_the_waiting_room_level() {
         )
         .await
         .expect("a live call's binding takes a raise");
+    }
+    db.close().await.expect("close");
+}
+
+/// #3349: v20 adds the bindings of visitors' standings. Every room keeps its
+/// row, no standing is bound, and a room's bindings end with the room.
+#[tokio::test]
+async fn a_version_nineteen_database_gains_the_bindings_of_visitors_standings() {
+    const BIND: &str = "INSERT INTO visitor_standings \
+         (tenant_id, scope_kind, scope_id, account, standing, home_lineage) VALUES";
+    const LINEAGE: &str = "'6f9d3c3e-6f0e-4b57-9d8a-3f5f0f6f7a01'";
+    let dir = TempDir::new().expect("tmp");
+    let path = dir.path().join("v19.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let old = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(19),
+    )
+    .await
+    .expect("open v19");
+    let rooms = "INSERT INTO channels (tenant_id, id, name) VALUES \
+         ('a.example', 'general', 'G'), ('a.example', 'other', 'O'), ('b.example', 'general', 'G')";
+    old.execute(rooms, tenant_params![]).await.expect("rooms");
+    old.close().await.expect("close");
+
+    let db = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(TENANT_SCHEMA_VERSION),
+    )
+    .await
+    .expect("migrate");
+    let (fresh, _b) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&db).await, schema_shape(&fresh).await);
+    fresh.execute(rooms, tenant_params![]).await.expect("rooms");
+
+    for (db, kind) in [(&db, "migrated"), (&fresh, "new")] {
+        let count = |sql: &'static str| async move {
+            db.query(sql, tenant_params![]).await.expect("count")[0]
+                .i64(0)
+                .expect("number")
+        };
+        assert_eq!(count("SELECT count(*) FROM channels").await, 3, "{kind}");
+        assert_eq!(count("SELECT count(*) FROM visitor_standings").await, 0);
+        for refused in [
+            format!(
+                "{BIND} ('a.example', 'room', 'general', 'bob@b.example', 'member', {LINEAGE})"
+            ),
+            format!("{BIND} ('a.example', 'call', 'general', 'bob@b.example', 'owner', {LINEAGE})"),
+            format!(
+                "{BIND} ('a.example', 'room', 'general', 'bob@b.example/web', 'owner', {LINEAGE})"
+            ),
+            format!("{BIND} ('a.example', 'room', 'general', 'bob@b.example', 'owner', '')"),
+        ] {
+            assert!(
+                db.execute(refused.clone(), tenant_params![]).await.is_err(),
+                "{kind}: {refused}"
+            );
+        }
+        for bound in [
+            "'a.example', 'room', 'general'",
+            "'a.example', 'room', 'other'",
+            "'a.example', 'space', 'general'",
+            "'b.example', 'room', 'general'",
+        ] {
+            db.execute(
+                format!("{BIND} ({bound}, 'bob@b.example', 'owner', {LINEAGE})"),
+                tenant_params![],
+            )
+            .await
+            .expect("bind");
+        }
+        db.execute(
+            "DELETE FROM channels WHERE tenant_id = 'a.example' AND id = 'general'",
+            tenant_params![],
+        )
+        .await
+        .expect("destroy a room");
+        assert_eq!(
+            count(
+                "SELECT count(*) FROM visitor_standings WHERE tenant_id = 'a.example' \
+                 AND scope_kind = 'room' AND scope_id = 'general'"
+            )
+            .await,
+            0,
+            "{kind}: the destroyed room's bindings are gone"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM visitor_standings").await,
+            3,
+            "{kind}: another room's, a Space's and another tenant's stay"
+        );
     }
     db.close().await.expect("close");
 }

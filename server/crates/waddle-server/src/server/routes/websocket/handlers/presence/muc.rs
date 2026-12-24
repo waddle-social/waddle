@@ -28,7 +28,7 @@ pub use access::{
     resolve_managed_channel_entry_access, resolve_muc_room_archive_access,
     resolve_muc_room_archive_access_as, RoomArchiveAccess,
 };
-pub(crate) use access::{honoured_legacy_affiliation, managed_channel_standing, principal_witness};
+pub(crate) use access::{managed_channel_standing, principal_witness};
 
 use access::{resolve_managed_channel_admission, server_permission_allowed};
 use waddle_xmpp::muc::room_actor::GetSnapshot;
@@ -2300,7 +2300,8 @@ mod join_denial_telemetry_tests {
             deny_reason,
             error_type: ErrorType::Wait,
             resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-            message: "This room's ownership is currently held by another node; please retry.",
+            message: "This room's ownership is currently held by another node; please retry."
+                .into(),
         }
     }
 
@@ -2373,7 +2374,7 @@ mod join_denial_telemetry_tests {
                     deny_reason: MucJoinDenyReason::RoomLookup,
                     error_type: ErrorType::Wait,
                     resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                    message: "Failed to look up room before join.",
+                    message: "Failed to look up room before join.".into(),
                 },
             )
         });
@@ -2416,7 +2417,7 @@ mod join_denial_telemetry_tests {
                 deny_reason: MucJoinDenyReason::MembershipRequired,
                 error_type: ErrorType::Auth,
                 resolver_outcome: ManagedAdmissionResolverOutcome::NoAffiliation,
-                message: "Membership required to join this room.",
+                message: "Membership required to join this room.".into(),
             }),
             None
         );
@@ -2426,7 +2427,7 @@ mod join_denial_telemetry_tests {
                 deny_reason: MucJoinDenyReason::RoomLookup,
                 error_type: ErrorType::Wait,
                 resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                message: "Failed to look up room before join.",
+                message: "Failed to look up room before join.".into(),
             }),
             Some("MUC join admission failed internally")
         );

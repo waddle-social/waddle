@@ -36,8 +36,7 @@ pub(crate) use sweep::{spawn, MeetingSweep, SweepReport};
 /// tenant lets none in, or its settings cannot be read. The rule a publish
 /// of the event follows, for the room's owners, who write its affiliations
 /// by hand (`muc#admin`). A standing can always be lowered, kept, or turned
-/// into a ban. The admin console's commands take no account of another
-/// tenant at all.
+/// into a ban. The admin console's command follows the same rule.
 pub(crate) fn refuses_visitor(
     resolver: &TenantHostResolver,
     room: &BareJid,

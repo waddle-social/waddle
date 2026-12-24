@@ -158,6 +158,7 @@ pub(crate) use story_attachments::cleanup_story_attachment_state;
 mod test_helpers;
 mod vcard_private;
 pub(crate) mod visitor_calls;
+mod visitor_host_commands;
 
 use archive_inbox_upload::handle_archive_inbox_upload_iq;
 use blocking::handle_blocking_iq;

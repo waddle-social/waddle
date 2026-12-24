@@ -118,11 +118,18 @@ async fn room_moderator(
         .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
         .await
         .ok()?;
+    let Some(occupant) = snapshot.room.find_occupant_by_real_jid(requester) else {
+        return Some(false);
+    };
     Some(
-        snapshot
-            .room
-            .find_occupant_by_real_jid(requester)
-            .is_some_and(|occupant| occupant.role == waddle_xmpp_core::types::Role::Moderator),
+        crate::server::routes::websocket::room_standing::occupant_moderates(
+            state,
+            room,
+            &requester.to_bare(),
+            occupant.affiliation,
+            occupant.role,
+        )
+        .await,
     )
 }
 

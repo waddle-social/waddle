@@ -8,6 +8,7 @@ use kameo::message::Context;
 use xmpp_parsers::presence::Presence;
 
 use super::{AdminApplyError, AdminContext, RoomActor};
+use crate::identity::CanonicalDomain;
 use crate::muc::admin::{is_role_change_query, AdminAffiliationEntry, AdminItem};
 use crate::muc::durable::{AffiliationEntry as DurableAffiliationEntry, RoomDurableMutation};
 use crate::muc::{
@@ -236,9 +237,9 @@ fn removal_presence_updates(
     occupant_id_secret: &OccupantIdSecret,
     server_hats: &ServerHats,
     occupant: &Occupant,
-    status_code: &'static str,
     kind: AdminPresenceKind,
     actor: Option<&BareJid>,
+    reason: Option<&str>,
 ) -> Vec<BuiltPresenceUpdate> {
     let from_room_jid = room
         .room_jid
@@ -256,14 +257,32 @@ fn removal_presence_updates(
                 hats: server_hats,
             };
             let is_self = removed_sessions.iter().any(|jid| jid == &recipient);
-            let presence = build_membership_removal_presence(
-                &from_room_jid,
-                &recipient,
-                status_code,
-                MucPresenceStatus::new(is_self, false),
-                actor,
-                &occupant_identity,
-            );
+            let status = MucPresenceStatus::new(is_self, false);
+            let presence = if kind == AdminPresenceKind::Kicked {
+                build_kick_presence(
+                    &from_room_jid,
+                    &recipient,
+                    occupant.affiliation,
+                    status,
+                    reason,
+                    actor,
+                    &occupant_identity,
+                )
+            } else {
+                let status_code = if kind == AdminPresenceKind::MembersOnlyRemoved {
+                    STATUS_MEMBERS_ONLY_CONFIG_REMOVAL
+                } else {
+                    STATUS_AFFILIATION_CHANGE_REMOVAL
+                };
+                build_membership_removal_presence(
+                    &from_room_jid,
+                    &recipient,
+                    status_code,
+                    status,
+                    actor,
+                    &occupant_identity,
+                )
+            };
             BuiltPresenceUpdate {
                 recipient: recipient.clone(),
                 presence,
@@ -278,7 +297,7 @@ fn removal_presence_updates(
                             is_self,
                             kind,
                             actor,
-                            reason: None,
+                            reason,
                         },
                     ),
                 },
@@ -295,7 +314,7 @@ fn apply_affiliation_change_with_effects(
     new_affiliation: Affiliation,
     actor: Option<&BareJid>,
     reason: Option<&str>,
-) -> Result<AppliedAdminMutation, AdminApplyError> {
+) -> AppliedAdminMutation {
     apply_affiliation_with_effects(
         room,
         occupant_id_secret,
@@ -310,16 +329,22 @@ fn apply_affiliation_change_with_effects(
     )
 }
 
-/// Remove `occupants` from a room they may no longer stay in for want of
-/// membership, with the status-321 presence of XEP-0045 §9.4 to each of them
-/// and to everyone who stays.
+/// Remove `occupants` from a room they may no longer stay in, with a
+/// presence to each of them and to everyone who stays: status 321 for want of
+/// membership (XEP-0045 §9.4), or status 307 with `kick_reason` (§8.2).
 fn remove_seats_with_effects(
     room: &mut MucRoom,
     occupant_id_secret: &OccupantIdSecret,
     server_hats: &ServerHats,
     occupants: Vec<Occupant>,
     actor: Option<&BareJid>,
+    kick_reason: Option<&str>,
 ) -> AppliedAdminMutation {
+    let kind = if kick_reason.is_some() {
+        AdminPresenceKind::Kicked
+    } else {
+        AdminPresenceKind::AffiliationRemoved
+    };
     let mut updates = Vec::new();
     let mut durable_updates = Vec::new();
     for occupant in &occupants {
@@ -328,9 +353,9 @@ fn remove_seats_with_effects(
             occupant_id_secret,
             server_hats,
             occupant,
-            STATUS_AFFILIATION_CHANGE_REMOVAL,
-            AdminPresenceKind::AffiliationRemoved,
+            kind,
             actor,
+            kick_reason,
         ) {
             updates.push((built.recipient, built.presence));
             durable_updates.push(built.durable);
@@ -362,6 +387,53 @@ fn remove_seats_with_effects(
     }
 }
 
+/// Whether a change of a room's affiliations from `before` to `after` takes
+/// its last owner away.
+///
+/// With `home`, the account domain of the room's own tenant, only owners at
+/// that domain count: an owner from another server or tenant may lose its
+/// standing without anybody here having done anything. A room may be without
+/// an owner, and only a change that removes the last one is refused. Without
+/// `home` every owner counts.
+pub fn takes_last_owner(
+    home: Option<&CanonicalDomain>,
+    before: &BTreeMap<BareJid, Affiliation>,
+    after: &BTreeMap<BareJid, Affiliation>,
+) -> bool {
+    let has_owner = |list: &BTreeMap<BareJid, Affiliation>| {
+        list.iter().any(|(account, affiliation)| {
+            *affiliation == Affiliation::Owner
+                && home.is_none_or(|home| account.domain().as_str() == home.as_str())
+        })
+    };
+    has_owner(before) && !has_owner(after)
+}
+
+/// The room's affiliations by account.
+fn affiliations_by_account(room: &MucRoom) -> BTreeMap<BareJid, Affiliation> {
+    room.all_affiliations()
+        .into_iter()
+        .map(|entry| (entry.jid, entry.affiliation))
+        .collect()
+}
+
+/// Refuse the change of `target` to `affiliation` when it takes the room's
+/// last owner away ([`takes_last_owner`]).
+fn keeps_an_owner(
+    room: &MucRoom,
+    home: Option<&CanonicalDomain>,
+    target: &BareJid,
+    affiliation: Affiliation,
+) -> Result<(), AdminApplyError> {
+    let before = affiliations_by_account(room);
+    let mut after = before.clone();
+    after.insert(target.clone(), affiliation);
+    if takes_last_owner(home, &before, &after) {
+        return Err(AdminApplyError::CannotRemoveLastOwner);
+    }
+    Ok(())
+}
+
 /// One affiliation to apply to a room.
 struct AffiliationApplication<'a> {
     target_jid: BareJid,
@@ -381,7 +453,7 @@ fn apply_affiliation_with_effects(
     occupant_id_secret: &OccupantIdSecret,
     server_hats: &ServerHats,
     application: AffiliationApplication<'_>,
-) -> Result<AppliedAdminMutation, AdminApplyError> {
+) -> AppliedAdminMutation {
     let AffiliationApplication {
         target_jid,
         new_affiliation,
@@ -389,16 +461,6 @@ fn apply_affiliation_with_effects(
         reason,
         remove_seated,
     } = application;
-    if new_affiliation != Affiliation::Owner {
-        let target_current_affiliation = room.affiliation(&target_jid);
-        if target_current_affiliation == Affiliation::Owner {
-            let owners = room.jids_by_affiliation(Affiliation::Owner);
-            if owners.len() == 1 && owners.contains(&target_jid) {
-                return Err(AdminApplyError::CannotRemoveLastOwner);
-            }
-        }
-    }
-
     // An affiliation change re-derives the occupant's role
     // (`MucRoom::set_affiliation_with_provenance`), so it can silently
     // take voice away — e.g. `admin → none` demotes Moderator →
@@ -412,12 +474,12 @@ fn apply_affiliation_with_effects(
     let removes = new_affiliation == Affiliation::Outcast
         || (room.config.members_only && new_affiliation < Affiliation::Member);
     if change.is_none() && !(remove_seated && removes) {
-        return Ok(AppliedAdminMutation::default());
+        return AppliedAdminMutation::default();
     }
 
     let affected_occupants = occupants_for_bare(room, &target_jid);
     if affected_occupants.is_empty() {
-        return Ok(AppliedAdminMutation::default());
+        return AppliedAdminMutation::default();
     }
 
     if new_affiliation == Affiliation::Outcast {
@@ -469,7 +531,7 @@ fn apply_affiliation_with_effects(
         for occupant in affected_occupants {
             room.remove_occupant(&occupant.nick);
         }
-        return Ok(AppliedAdminMutation {
+        return AppliedAdminMutation {
             applied: AdminItemsApplied {
                 presence_updates: updates,
                 removed_by_moderation,
@@ -477,17 +539,18 @@ fn apply_affiliation_with_effects(
                 outbox_reservation: None,
             },
             durable_updates,
-        });
+        };
     }
 
     if room.config.members_only && new_affiliation < Affiliation::Member {
-        return Ok(remove_seats_with_effects(
+        return remove_seats_with_effects(
             room,
             occupant_id_secret,
             server_hats,
             affected_occupants,
             actor,
-        ));
+            None,
+        );
     }
 
     let mut updates = Vec::new();
@@ -533,7 +596,7 @@ fn apply_affiliation_with_effects(
             updates.push((recipient, presence));
         }
     }
-    Ok(AppliedAdminMutation {
+    AppliedAdminMutation {
         applied: AdminItemsApplied {
             presence_updates: updates,
             removed_by_moderation: Vec::new(),
@@ -544,7 +607,7 @@ fn apply_affiliation_with_effects(
             outbox_reservation: None,
         },
         durable_updates,
-    })
+    }
 }
 
 pub(super) fn apply_affiliation_change(
@@ -556,7 +619,8 @@ pub(super) fn apply_affiliation_change(
     actor: Option<&BareJid>,
     reason: Option<&str>,
 ) -> Result<AdminItemsApplied, AdminApplyError> {
-    apply_affiliation_change_with_effects(
+    keeps_an_owner(room, None, &target_jid, new_affiliation)?;
+    Ok(apply_affiliation_change_with_effects(
         room,
         occupant_id_secret,
         server_hats,
@@ -565,7 +629,7 @@ pub(super) fn apply_affiliation_change(
         actor,
         reason,
     )
-    .map(|applied| applied.applied)
+    .applied)
 }
 
 /// Current voice of every active session belonging to `target_jid`,
@@ -635,8 +699,8 @@ pub fn enforce_members_only_from_room(
                 occupant_id_secret,
                 server_hats,
                 occupant,
-                STATUS_MEMBERS_ONLY_CONFIG_REMOVAL,
                 AdminPresenceKind::MembersOnlyRemoved,
+                None,
                 None,
             )
             .into_iter()
@@ -871,6 +935,9 @@ pub struct ApplyAdminItems {
     pub sender_jid: FullJid,
     pub sender_affiliation: Affiliation,
     pub sender_role: Role,
+    /// The account domain of the room's own tenant, whose last owner the
+    /// batch as a whole may not remove ([`takes_last_owner`]).
+    pub home: Option<CanonicalDomain>,
     pub items: Vec<AdminItem>,
 }
 
@@ -1078,22 +1145,18 @@ impl RoomActor {
                 });
             }
 
-            let current_affiliations: BTreeMap<BareJid, Affiliation> = self
-                .room
-                .all_affiliations()
-                .into_iter()
-                .map(|entry| (entry.jid, entry.affiliation))
-                .collect();
+            let current_affiliations = affiliations_by_account(&self.room);
             let mut final_affiliations = current_affiliations.clone();
             let mut touched_jids = Vec::new();
-            let current_owner_count = self.room.jids_by_affiliation(Affiliation::Owner).len();
             // Pre-validation simulates the mutation loop step by step
             // against an evolving affiliation map. It must reject
             // every set the loop below would reject — the loop
             // mutates the room (bans remove occupants) as it goes, so
             // a mid-loop error would leave a partially-applied batch
             // whose removals and 301 presences are silently dropped
-            // (#935 review). Erroring here keeps the set atomic.
+            // (#935 review). Erroring here keeps the set atomic. The
+            // last owner is judged on the whole batch, so "demote A,
+            // promote B" holds in either order.
             for item in &msg.items {
                 let Some(target_jid) = item.jid.as_ref() else {
                     continue;
@@ -1134,28 +1197,17 @@ impl RoomActor {
                 {
                     return Err(AdminApplyError::CannotAdminModifyOwner);
                 }
-                if new_affiliation != Affiliation::Owner
-                    && target_current_affiliation == Affiliation::Owner
-                {
-                    let sole_owner = final_affiliations
-                        .iter()
-                        .filter(|(_, affiliation)| **affiliation == Affiliation::Owner)
-                        .all(|(jid, _)| jid == target_jid);
-                    if sole_owner {
-                        return Err(AdminApplyError::CannotRemoveLastOwner);
-                    }
-                }
                 if new_affiliation == Affiliation::None {
                     final_affiliations.remove(target_jid);
                 } else {
                     final_affiliations.insert(target_jid.clone(), new_affiliation);
                 }
             }
-            if current_owner_count > 0
-                && !final_affiliations
-                    .values()
-                    .any(|affiliation| *affiliation == Affiliation::Owner)
-            {
+            if takes_last_owner(
+                msg.home.as_ref(),
+                &current_affiliations,
+                &final_affiliations,
+            ) {
                 return Err(AdminApplyError::CannotRemoveLastOwner);
             }
 
@@ -1205,7 +1257,7 @@ impl RoomActor {
                     new_affiliation,
                     Some(&actor),
                     item.reason.as_deref(),
-                )?;
+                );
                 if target_current_affiliation != new_affiliation {
                     changed_affiliations.push((target_jid.clone(), new_affiliation));
                 }
@@ -1332,6 +1384,9 @@ pub struct ApplyAffiliationChange {
     pub actor: Option<BareJid>,
     pub jid: BareJid,
     pub affiliation: Affiliation,
+    /// The account domain of the room's own tenant, whose last owner the
+    /// change may not remove ([`takes_last_owner`]).
+    pub home: Option<CanonicalDomain>,
 }
 
 impl kameo::message::Message<ApplyAffiliationChange> for RoomActor {
@@ -1346,6 +1401,7 @@ impl kameo::message::Message<ApplyAffiliationChange> for RoomActor {
             if self.invite_rollback_pending(&msg.jid) {
                 return Err(AdminApplyError::InviteRollbackPending);
             }
+            keeps_an_owner(&self.room, msg.home.as_ref(), &msg.jid, msg.affiliation)?;
             let previous_affiliation = self.room.affiliation(&msg.jid);
             let mut staged_room = self.room.clone();
             let AppliedAdminMutation {
@@ -1359,7 +1415,7 @@ impl kameo::message::Message<ApplyAffiliationChange> for RoomActor {
                 msg.affiliation,
                 msg.actor.as_ref(),
                 None,
-            )?;
+            );
             let outbox_reservation = if previous_affiliation != msg.affiliation {
                 let (_, reservation) = self
                     .commit_durable(
@@ -1401,22 +1457,33 @@ impl kameo::message::Message<ApplyAffiliationChange> for RoomActor {
     }
 }
 
-/// Remove every seat of an account the room's grants no longer admit.
+/// How an account loses its seats ([`RemoveUnadmittedOccupant`]).
+pub enum SeatRemoval {
+    /// The room's list is set to this affiliation (`Outcast` or `None`)
+    /// first: a ban removes the occupants with status 301, and the loss of
+    /// membership in a members-only room with status 321.
+    Affiliation(Affiliation),
+    /// The list is left as it is and the occupants are removed with status
+    /// 321: the account keeps its entry and may not stay for now.
+    Suspended,
+    /// The list is left as it is and the occupants are removed with status
+    /// 307 and the reason: a standing they were seated with stopped to
+    /// count (ADR-0020 D8).
+    Kicked { reason: String },
+}
+
+/// Remove every seat of an account the room no longer admits.
 ///
-/// With an affiliation (`Outcast` or `None`) the room's list is set to it
-/// first: a ban removes the account's occupants with status 301, and the
-/// loss of membership in a members-only room with status 321, to every
-/// occupant. Unlike [`ApplyAffiliationChange`], an occupant is removed even
-/// when the list already holds the affiliation, which is how a list that was
-/// corrected without the occupant's seat leaves it. Without an affiliation
-/// the list is left as it is and the occupants are removed with status 321:
-/// the account keeps its entry and may not stay for now.
+/// Every occupant is told, the removed ones included. Unlike
+/// [`ApplyAffiliationChange`], an occupant is removed even when the list
+/// already holds the affiliation, which is how a list that was corrected
+/// without the occupant's seat leaves it.
 ///
 /// The account's admission revision advances either way, so a join of it
 /// that was decided before the removal is refused.
 pub struct RemoveUnadmittedOccupant {
     pub jid: BareJid,
-    pub affiliation: Option<Affiliation>,
+    pub removal: SeatRemoval,
 }
 
 impl kameo::message::Message<RemoveUnadmittedOccupant> for RoomActor {
@@ -1432,25 +1499,33 @@ impl kameo::message::Message<RemoveUnadmittedOccupant> for RoomActor {
                 return Err(AdminApplyError::InviteRollbackPending);
             }
             let previous_affiliation = self.room.affiliation(&msg.jid);
-            let affiliation = msg.affiliation.unwrap_or(previous_affiliation);
+            let affiliation = match &msg.removal {
+                SeatRemoval::Affiliation(affiliation) => *affiliation,
+                SeatRemoval::Suspended | SeatRemoval::Kicked { .. } => previous_affiliation,
+            };
+            keeps_an_owner(&self.room, None, &msg.jid, affiliation)?;
             let mut staged_room = self.room.clone();
             let AppliedAdminMutation {
                 mut applied,
                 durable_updates,
-            } = match msg.affiliation {
-                Some(affiliation) => apply_affiliation_with_effects(
+            } = match &msg.removal {
+                SeatRemoval::Affiliation(affiliation) => apply_affiliation_with_effects(
                     &mut staged_room,
                     &self.occupant_id_secret,
                     &self.server_hats,
                     AffiliationApplication {
                         target_jid: msg.jid.clone(),
-                        new_affiliation: affiliation,
+                        new_affiliation: *affiliation,
                         actor: None,
                         reason: None,
                         remove_seated: true,
                     },
-                )?,
-                None => {
+                ),
+                SeatRemoval::Suspended | SeatRemoval::Kicked { .. } => {
+                    let kick_reason = match &msg.removal {
+                        SeatRemoval::Kicked { reason } => Some(reason.as_str()),
+                        _ => None,
+                    };
                     let occupants = occupants_for_bare(&staged_room, &msg.jid);
                     remove_seats_with_effects(
                         &mut staged_room,
@@ -1458,6 +1533,7 @@ impl kameo::message::Message<RemoveUnadmittedOccupant> for RoomActor {
                         &self.server_hats,
                         occupants,
                         None,
+                        kick_reason,
                     )
                 }
             };
@@ -1632,8 +1708,8 @@ impl kameo::message::Message<EnforceMembersOnlyAffiliations> for RoomActor {
                             &self.occupant_id_secret,
                             &self.server_hats,
                             &occupant,
-                            STATUS_MEMBERS_ONLY_CONFIG_REMOVAL,
                             AdminPresenceKind::MembersOnlyRemoved,
+                            None,
                             None,
                         )
                     })

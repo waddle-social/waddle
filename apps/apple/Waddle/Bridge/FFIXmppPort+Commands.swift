@@ -11,6 +11,28 @@ extension FFIXmppPort {
         } catch WaddleError.Stanza(condition: "remote-server-timeout", text: _) {
             throw PortError.timeout
         } catch {
+            throw Self.hostRefusal(error) ?? FFIOutbound.portError(error)
+        }
+    }
+
+    /// The reason the room gave a host it refused.
+    private static func hostRefusal(_ error: Error) -> RoomHostRefusal? {
+        guard case let WaddleError.Stanza(condition: "forbidden", text: text) = error,
+              let text, !text.isEmpty else { return nil }
+        return RoomHostRefusal(reason: text)
+    }
+
+    /// Runs `body`, and for a command that hosts a call keeps the reason of a
+    /// refusal.
+    private func running<Value>(
+        _ command: ExtensionCommand, _ body: () async throws -> Value
+    ) async throws -> Value {
+        do {
+            return try await body()
+        } catch {
+            if RoomHostCommand(rawValue: command.node) != nil, let refusal = Self.hostRefusal(error) {
+                throw refusal
+            }
             throw FFIOutbound.portError(error)
         }
     }
@@ -21,7 +43,7 @@ extension FFIXmppPort {
     }
 
     func invokeExtensionCommand(_ command: ExtensionCommand, room: BareJID?) async throws -> ExtensionCommandResult {
-        let result = try await mappingPortErrors {
+        let result = try await running(command) {
             try await client.invokeExtensionCommand(
                 serviceJid: command.serviceJID,
                 node: command.node,
@@ -38,7 +60,7 @@ extension FFIXmppPort {
         action: ExtensionCommandAction,
         room: BareJID?
     ) async throws -> ExtensionCommandResult {
-        let result = try await mappingPortErrors {
+        let result = try await running(command) {
             try await client.submitExtensionCommandForm(
                 serviceJid: command.serviceJID,
                 node: command.node,

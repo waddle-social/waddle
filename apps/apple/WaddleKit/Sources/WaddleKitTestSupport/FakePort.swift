@@ -581,9 +581,11 @@ final class FakePort: XmppPort {
 
     var roomCommandNodes: [String] = []
     var roomCommandFailures: [PortError] = []
+    var roomCommandRefusal: RoomHostRefusal?
     private(set) var roomCommandQueries = 0
     func roomCallCommands(_ room: BareJID) async throws -> [String] {
         roomCommandQueries += 1
+        if let roomCommandRefusal { throw roomCommandRefusal }
         if !roomCommandFailures.isEmpty { throw roomCommandFailures.removeFirst() }
         return roomCommandNodes
     }

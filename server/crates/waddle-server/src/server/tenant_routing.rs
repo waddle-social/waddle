@@ -1694,8 +1694,9 @@ fn trusted_home_set(spec: &TenantManifestSpec) -> std::collections::BTreeSet<Can
 }
 
 /// The trusted homes `spec` lists: canonical, fully qualified DNS names
-/// that name none of the tenant's own domains. A tenant of the same server
-/// is not a trusted home; its accounts are remote principals of this one.
+/// that name none of the tenant's own domains. The domain of another tenant
+/// of the same server may be listed: its accounts stay remote principals of
+/// this one, and may then hold a standing in its rooms (ADR-0020 D8).
 fn trusted_homes_of(
     spec: &TenantManifestSpec,
     xmpp_domain: &DomainPart,

@@ -42,10 +42,11 @@ mod snapshot_handlers;
 mod tests;
 
 pub use admin_handlers::{
-    enforce_members_only_from_room, AdminItemsApplied, AdminListAuthorization, AdminListFilter,
-    AdminListOutcome, AdminListRoleItem, ApplyAdminItems, ApplyAdminItemsIfAdmitted,
-    ApplyAffiliationChange, EnforceMembersOnly, EnforceMembersOnlyAffiliations, GetAdminContext,
-    GetAdminList, IsOwner, RemoveUnadmittedOccupant,
+    enforce_members_only_from_room, takes_last_owner, AdminItemsApplied, AdminListAuthorization,
+    AdminListFilter, AdminListOutcome, AdminListRoleItem, ApplyAdminItems,
+    ApplyAdminItemsIfAdmitted, ApplyAffiliationChange, EnforceMembersOnly,
+    EnforceMembersOnlyAffiliations, GetAdminContext, GetAdminList, IsOwner,
+    RemoveUnadmittedOccupant, SeatRemoval,
 };
 use mediated_invites::MediatedInviteOperationRecord;
 pub use mediated_invites::{

@@ -23,8 +23,22 @@ public enum RoomHostCommand: String, Sendable {
     }
 }
 
+/// The room refused a host command and said why, in words for its host: an
+/// account of another community learns here that its standing no longer counts.
+public struct RoomHostRefusal: Error, Equatable, Sendable {
+    public let reason: String
+
+    public init(reason: String) {
+        self.reason = reason
+    }
+}
+
 extension SessionCoordinator {
     public func roomHostCommands(for call: GroupCall) async -> Set<RoomHostCommand> {
+        (try? await offeredHostCommands(for: call)) ?? []
+    }
+
+    private func offeredHostCommands(for call: GroupCall) async throws(RoomHostRefusal) -> Set<RoomHostCommand> {
         let epoch = connectionEpoch
         func isCurrent() -> Bool {
             !Task.isCancelled && epoch == connectionEpoch && connection == .online && calls.state == .inGroup(call)
@@ -43,6 +57,8 @@ extension SessionCoordinator {
                 return offered
             } catch PortError.timeout, PortError.notConnected {
                 continue
+            } catch let refusal as RoomHostRefusal {
+                throw refusal
             } catch {
                 return []
             }
@@ -63,7 +79,7 @@ public extension ExtensionCommandResult {
 
 extension SessionCoordinator {
     public func startRoomHostCommand(_ command: RoomHostCommand, in call: GroupCall) async throws -> ExtensionCommandResult {
-        guard await roomHostCommands(for: call).contains(command) else { throw PortError.rejected }
+        guard try await offeredHostCommands(for: call).contains(command) else { throw PortError.rejected }
         let epoch = connectionEpoch
         let stage = try await runExtensionCommand(command.command(in: call.room), room: nil)
         guard !Task.isCancelled, epoch == connectionEpoch, calls.state == .inGroup(call) else { throw PortError.notConnected }
@@ -80,13 +96,15 @@ extension SessionCoordinator {
         var submission = stage
         if let choice {
             guard stage.removalChoices.contains(choice) else { throw PortError.invalidRequest }
-            guard await roomHostCommands(for: call).contains(.remove) else {
+            do {
+                guard try await offeredHostCommands(for: call).contains(.remove) else { throw PortError.rejected }
+            } catch {
                 if !Task.isCancelled, calls.state == .inGroup(call) {
                     _ = try? await submitExtensionCommand(
                         RoomHostCommand.remove.command(in: call.room), continuing: stage, action: .cancel, room: nil
                     )
                 }
-                throw PortError.rejected
+                throw error
             }
             submission.form = stage.form?.setting([choice.value], for: "participant")
         }

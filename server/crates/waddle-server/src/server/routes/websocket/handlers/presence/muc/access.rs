@@ -3,9 +3,12 @@ use super::{
     GetSnapshot, Object, ObjectType, Permission, Subject, WebSocketState, XmppChannelRecord,
     DEPLOYMENT_SERVER_ID,
 };
-use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness, RoomAffiliation};
+use crate::permissions::host_grant::{PrincipalEvidence, PrincipalWitness};
 use crate::permissions::{
     ListRelations, ListSubjects, PermissionError, Relation, SubjectType, Tuple,
+};
+use crate::server::routes::websocket::room_standing::{
+    room_standing, trusted_visitor, RoomStanding, VoidStanding,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
 
@@ -34,50 +37,14 @@ pub(crate) fn principal_witness(
     )
 }
 
-/// The affiliation a room no enrolled scope manages gives `account`, as it
-/// is honoured for a request that reached the room with `evidence`: as
-/// stored for a session of this deployment, and for a remote principal as
-/// the effect boundary honours any stored standing (ADR-0020 D8). A ban
-/// always stands; an owner or admin standing counts only for a trusted home
-/// on a `pkix` stream and otherwise contributes nothing; nothing counts for
-/// a domain that is not admitted.
-pub(crate) fn honoured_legacy_affiliation(
-    state: &WebSocketState,
-    host: &BareJid,
-    account: &BareJid,
-    evidence: &PrincipalEvidence,
-    affiliation: Option<Affiliation>,
-) -> Option<Affiliation> {
-    if matches!(evidence, PrincipalEvidence::NoStream) {
-        return affiliation;
-    }
-    let stored = match affiliation? {
-        Affiliation::Owner => RoomAffiliation::Owner,
-        Affiliation::Admin => RoomAffiliation::Admin,
-        Affiliation::Member => RoomAffiliation::Member,
-        Affiliation::Outcast => RoomAffiliation::Outcast,
-        Affiliation::None => RoomAffiliation::None,
-    };
-    let honoured = principal_witness(state, host, account, evidence)
-        .map_or(RoomAffiliation::None, |witness| witness.honour(stored));
-    match honoured {
-        RoomAffiliation::Owner => Some(Affiliation::Owner),
-        RoomAffiliation::Admin => Some(Affiliation::Admin),
-        RoomAffiliation::Member => Some(Affiliation::Member),
-        RoomAffiliation::Outcast => Some(Affiliation::Outcast),
-        // What is not honoured contributes nothing, the unaffiliated
-        // entry an open room gives anybody included only when that is
-        // what was stored.
-        RoomAffiliation::None if stored == RoomAffiliation::None => Some(Affiliation::None),
-        RoomAffiliation::None => None,
-    }
-}
-
 /// A managed channel's entry decision for one account.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ManagedChannelAffiliation {
     /// The affiliation the account enters with; `None` when it holds none.
     pub(crate) affiliation: Option<Affiliation>,
+    /// Why the owner or admin standing the account holds does not count.
+    /// Such an account may not enter, in an open room either.
+    pub(crate) void: Option<VoidStanding>,
     /// Whether the room requires membership.
     pub(crate) members_only: bool,
 }
@@ -88,7 +55,7 @@ pub(crate) struct ManagedChannelAffiliation {
 /// no stream for a session of this deployment, the inbound S2S stream for a
 /// remote principal. A remote principal's entry never repairs the
 /// permission graph, and the room honours the affiliation its legacy stores
-/// give it as [`honoured_legacy_affiliation`] says.
+/// give it as [`room_standing`] says.
 pub(crate) async fn resolve_managed_channel_admission(
     state: &WebSocketState,
     user_jid: &BareJid,
@@ -99,17 +66,22 @@ pub(crate) async fn resolve_managed_channel_admission(
     allow_repairs: bool,
 ) -> Result<ManagedChannelAffiliation, ()> {
     room_is_decidable(state, room_jid).await?;
-    let remote = matches!(evidence, PrincipalEvidence::Stream(_));
+    let visitor = trusted_visitor(state, room_jid, user_jid).is_some();
+    let remote = visitor || matches!(evidence, PrincipalEvidence::Stream(_));
     // An event's dedicated room has its community's owners as owners. They
     // hold no tuple for it: the standing is decided here, on every entry, so
     // an account that stops being a community owner loses the room at once.
     if channel.is_meeting() && !remote && owns_room_community(state, room_jid, user_jid).await {
         return Ok(ManagedChannelAffiliation {
             affiliation: Some(Affiliation::Owner),
+            void: None,
             members_only,
         });
     }
-    let affiliation = resolve_legacy_channel_affiliation(
+    let LegacyStanding {
+        affiliation,
+        by_deployment_role,
+    } = resolve_legacy_channel_affiliation(
         state,
         user_jid,
         room_jid,
@@ -118,9 +90,20 @@ pub(crate) async fn resolve_managed_channel_admission(
         allow_repairs && !remote,
     )
     .await?;
-    let affiliation = honoured_legacy_affiliation(state, room_jid, user_jid, evidence, affiliation);
+    let standing = if visitor && by_deployment_role {
+        RoomStanding::Counts(None)
+    } else {
+        match room_standing(state, room_jid, user_jid, evidence, affiliation).await {
+            RoomStanding::Void(_) if by_deployment_role => RoomStanding::Counts(None),
+            standing => standing,
+        }
+    };
     Ok(ManagedChannelAffiliation {
-        affiliation,
+        affiliation: standing.affiliation(),
+        void: match standing {
+            RoomStanding::Counts(_) => None,
+            RoomStanding::Void(reason) => Some(reason),
+        },
         members_only,
     })
 }
@@ -177,6 +160,32 @@ async fn room_is_decidable(state: &WebSocketState, room_jid: &BareJid) -> Result
     }
 }
 
+/// What the legacy stores give an account in a managed channel.
+struct LegacyStanding {
+    affiliation: Option<Affiliation>,
+    /// The account is an owner or admin through its role in the deployment,
+    /// which nobody granted it in this room. Where that does not count, the
+    /// account holds no standing here, and enters as anybody may: it is not
+    /// the holder of a void one.
+    by_deployment_role: bool,
+}
+
+impl LegacyStanding {
+    fn in_the_room(affiliation: Option<Affiliation>) -> Self {
+        Self {
+            affiliation,
+            by_deployment_role: false,
+        }
+    }
+
+    fn of_the_deployment(affiliation: Affiliation) -> Self {
+        Self {
+            affiliation: Some(affiliation),
+            by_deployment_role: true,
+        }
+    }
+}
+
 async fn resolve_legacy_channel_affiliation(
     state: &WebSocketState,
     user_jid: &BareJid,
@@ -184,13 +193,13 @@ async fn resolve_legacy_channel_affiliation(
     channel_id: &str,
     members_only: bool,
     allow_repairs: bool,
-) -> Result<Option<Affiliation>, ()> {
+) -> Result<LegacyStanding, ()> {
     let object = Object::new(ObjectType::Channel, channel_id);
     let subject = Subject::user(user_jid.to_string());
     if let Some(affiliation) =
         direct_channel_affiliation(state, room_jid, object.clone(), subject.clone()).await?
     {
-        return Ok(Some(affiliation));
+        return Ok(LegacyStanding::in_the_room(Some(affiliation)));
     }
 
     if !members_only {
@@ -198,15 +207,15 @@ async fn resolve_legacy_channel_affiliation(
         if check_deployment_permission(state, server.clone(), subject.clone(), Permission::Owner)
             .await?
         {
-            return Ok(Some(Affiliation::Owner));
+            return Ok(LegacyStanding::of_the_deployment(Affiliation::Owner));
         }
         if check_deployment_permission(state, server.clone(), subject.clone(), Permission::Admin)
             .await?
         {
-            return Ok(Some(Affiliation::Admin));
+            return Ok(LegacyStanding::of_the_deployment(Affiliation::Admin));
         }
         if check_deployment_permission(state, server, subject.clone(), Permission::Member).await? {
-            return Ok(Some(Affiliation::None));
+            return Ok(LegacyStanding::in_the_room(Some(Affiliation::None)));
         }
     }
 
@@ -219,7 +228,9 @@ async fn resolve_legacy_channel_affiliation(
     )
     .await?
     {
-        return Ok(read_access_affiliation(members_only));
+        return Ok(LegacyStanding::in_the_room(read_access_affiliation(
+            members_only,
+        )));
     }
 
     // The parent-tuple repair below issues `WriteTuple`/`DeleteTuple`
@@ -233,10 +244,12 @@ async fn resolve_legacy_channel_affiliation(
     if allow_repairs {
         restore_space_parent_tuples_for_room(state, room_jid, channel_id).await?;
         if check_channel_permission(state, room_jid, object, subject, Permission::Read).await? {
-            return Ok(read_access_affiliation(members_only));
+            return Ok(LegacyStanding::in_the_room(read_access_affiliation(
+                members_only,
+            )));
         }
     }
-    Ok(None)
+    Ok(LegacyStanding::in_the_room(None))
 }
 
 /// XEP-0313 §5.1 archive-access decision for a MUC room MAM query.
@@ -348,8 +361,8 @@ pub async fn resolve_muc_room_archive_access_as(
     if remote {
         if let Some(snapshot) = &snapshot {
             let stored = snapshot.room.affiliation(requester);
-            if honoured_legacy_affiliation(state, room_jid, requester, evidence, Some(stored))
-                != Some(stored)
+            if room_standing(state, room_jid, requester, evidence, Some(stored)).await
+                != RoomStanding::Counts(Some(stored))
             {
                 return RoomArchiveAccess::Denied;
             }
@@ -423,7 +436,8 @@ async fn managed_channel_entry_access(
     )
     .await
     {
-        Ok(ManagedChannelAffiliation {
+        Ok(ManagedChannelAffiliation { void: Some(_), .. })
+        | Ok(ManagedChannelAffiliation {
             affiliation: Some(Affiliation::Outcast),
             ..
         }) => RoomArchiveAccess::Denied,

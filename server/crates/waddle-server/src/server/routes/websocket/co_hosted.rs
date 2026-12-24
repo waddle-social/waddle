@@ -46,9 +46,11 @@
 //! [`StreamEvidence::co_hosted`] evidence: no stream carried it, because
 //! this process authenticated the account itself. The receiving tenant
 //! admits its home as it admits a remote home in open admission mode
-//! (`PrincipalPolicy::with_co_hosted`), never as a trusted home: its bans
-//! and member-level grants are honoured, privileged standing and room
-//! moderation are not. A remote principal creates no room, and only the
+//! (`PrincipalPolicy::with_co_hosted`): its bans and member-level grants are
+//! honoured. An owner, admin or moderator standing counts in a room only as
+//! [`room_standing`](super::room_standing) decides, and never in a Space; who
+//! holds one also runs the call commands of the room
+//! (`visitor_host_commands`). A remote principal creates no room, and only the
 //! reviewed operations reach a room, each stanza rebuilt from an allowlist
 //! of payloads.
 //!
@@ -157,6 +159,11 @@ pub(crate) struct CoHostedTarget {
 }
 
 impl CoHostedTarget {
+    /// The other tenant.
+    pub(crate) fn tenant(&self) -> &TenantContext {
+        &self.tenant
+    }
+
     /// The other tenant, when the address is at its call mixer's domain.
     pub(crate) fn calls_mixer(&self) -> Option<&TenantContext> {
         (self.local == LocalTarget::Service(ServedService::CallsMixer)).then_some(&self.tenant)

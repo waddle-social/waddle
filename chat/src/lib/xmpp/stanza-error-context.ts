@@ -36,6 +36,17 @@ export function stanzaErrorContext(error: unknown): StanzaErrorContext {
   };
 }
 
+/**
+ * The human-readable `<text/>` the server sent with its stanza error (RFC 6120
+ * §8.3.2), for the user who caused it. It is not part of
+ * {@link StanzaErrorContext}: that goes to telemetry, and a text may name
+ * people and servers.
+ */
+export function stanzaErrorText(error: unknown): string | undefined {
+  const text = (stanzaErrorSource(error) as { text?: unknown } | undefined)?.text;
+  return typeof text === "string" && text.trim() ? text.trim() : undefined;
+}
+
 function isStanzaErrorType(value: unknown): value is XmppStanzaErrorType {
   return typeof value === "string" && STANZA_ERROR_TYPES.has(value);
 }

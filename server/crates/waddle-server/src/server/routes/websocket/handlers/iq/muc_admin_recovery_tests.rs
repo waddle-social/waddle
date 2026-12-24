@@ -366,6 +366,7 @@ async fn assert_admin_recovery_preserves_final_roster(
     assert!(matches!(
         actor
             .ask(ApplyAdminItems {
+                home: None,
                 attempt: mutation_attempt,
                 sender_jid: owner.clone(),
                 sender_affiliation: Affiliation::Owner,

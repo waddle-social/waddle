@@ -8,6 +8,7 @@ pub(super) mod participant_notices;
 mod shared_sfu_tenant_contracts;
 mod slow_hangup;
 mod viewer_admission;
+mod visitor_hosts;
 mod visitor_room_calls;
 
 use std::future::Future;

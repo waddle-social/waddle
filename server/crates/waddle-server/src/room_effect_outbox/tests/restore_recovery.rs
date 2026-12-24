@@ -329,6 +329,7 @@ async fn assert_foreign_removal_delivery(affiliation: Affiliation, status: &str)
     if affiliation == Affiliation::Outcast {
         let applied = foreign_actor
             .ask(ApplyAdminItems {
+                home: None,
                 attempt: AdminMutationId::generate(),
                 sender_jid: alice.clone(),
                 sender_affiliation: Affiliation::Owner,

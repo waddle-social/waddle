@@ -71,10 +71,8 @@ async fn co_hosted_tenant_owner_cannot_execute_another_tenants_room_command() {
     let Iq::Error { error, .. } = reply else {
         panic!("co-hosted request reached the room command: {reply:?}");
     };
-    assert_eq!(
-        error.defined_condition,
-        DefinedCondition::ServiceUnavailable
-    );
+    // Its standing at home counts for nothing here (#3349).
+    assert_eq!(error.defined_condition, DefinedCondition::Forbidden);
     assert_eq!(provider.inventory_reads.load(Ordering::Relaxed), 0);
     assert!(provider.muted.lock().expect("mute requests").is_empty());
     assert!(AuditTrailStore::new(fixture.database.clone())

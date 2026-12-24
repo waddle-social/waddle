@@ -80,6 +80,7 @@ mod registration;
 pub(crate) mod replay;
 mod resource_binding;
 mod resume_replay;
+pub(crate) mod room_standing;
 pub(crate) mod s2s_accounts;
 pub(crate) mod s2s_delivery;
 pub(crate) mod s2s_push;

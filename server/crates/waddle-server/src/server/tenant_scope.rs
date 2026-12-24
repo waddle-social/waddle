@@ -296,6 +296,19 @@ impl AppState {
             .map(|tenant| self.tenant_resolver.tenant_key(&tenant))
     }
 
+    /// The account domain of the tenant that runs the MUC service of `room`.
+    pub(crate) fn room_account_domain(
+        &self,
+        room: &BareJid,
+    ) -> Option<waddle_xmpp::identity::CanonicalDomain> {
+        let host = self
+            .tenant_resolver
+            .tenant_for_muc_domain(room.domain().as_str())
+            // A single-tenant server answers its tenant for any domain.
+            .filter(|host| host.muc_domain.as_str() == room.domain().as_str())?;
+        waddle_xmpp::identity::CanonicalDomain::parse_canonical(host.xmpp_domain.as_str()).ok()
+    }
+
     /// The declared room `room` is, when it is a room at an active tenant's
     /// MUC service that the tenant's configuration declares.
     pub(crate) fn declared_room(&self, room: &BareJid) -> Option<DeclaredRoom> {

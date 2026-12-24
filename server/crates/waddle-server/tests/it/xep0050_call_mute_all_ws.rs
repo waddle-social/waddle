@@ -224,27 +224,32 @@ async fn mute_all_is_offered_only_to_live_room_moderators() {
     );
 }
 
-#[tokio::test]
-async fn a_non_member_cannot_detect_a_live_call_in_a_members_only_room() {
+/// The owner's form that lets only members into a room (XEP-0045 §10.2).
+pub(crate) fn members_only_form() -> Element {
     use waddle_xmpp::muc::{MUC_ROOMCONFIG_NS, NS_MUC_OWNER};
     use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType};
 
+    let form = DataForm::new(FormType::Submit)
+        .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
+        .add_field(Field::boolean("muc#roomconfig_membersonly", true));
+    Element::builder("query", NS_MUC_OWNER)
+        .append(form.to_element())
+        .build()
+}
+
+#[tokio::test]
+async fn a_non_member_cannot_detect_a_live_call_in_a_members_only_room() {
     let fixture = Fixture::with_tenant(&manifest(true)).await;
     let mut alice = fixture.creator().await;
     let mut outsider = fixture.client("outsider").await;
     let target = Jid::from(room());
-    let form = DataForm::new(FormType::Submit)
-        .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
-        .add_field(Field::boolean("muc#roomconfig_membersonly", true));
     let configured = round_trip(
         &mut alice,
         Iq::Set {
             from: None,
             to: Some(target.clone()),
             id: "make-members-only".to_owned(),
-            payload: Element::builder("query", NS_MUC_OWNER)
-                .append(form.to_element())
-                .build(),
+            payload: members_only_form(),
         },
     )
     .await;
