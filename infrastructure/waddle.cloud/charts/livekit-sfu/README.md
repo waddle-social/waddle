@@ -1,12 +1,11 @@
 # livekit-sfu chart
 
-This chart installs one LiveKit SFU: the `livekit` container in
-`templates/deployment.yaml`, together with its Services, ConfigMap and Cilium
-policy. It can also install [the SFU's store](#store), which is off by
-default. The chart does not include coturn, the recorder or the captioning
-worker yet (see the `waddle.social/component-versions` annotation in
-`Chart.yaml`). The chart also fixes `replicaCount` at 1, so a new pod ends
-every call on the release.
+This chart installs one LiveKit SFU with its Services, ConfigMap and Cilium
+policy. Each release can also install [coturn](#coturn) and an
+[SFU store](#store). Both are off by default. See the
+`waddle.social/component-versions` annotation in `Chart.yaml` for the shipped
+versions. The chart fixes `replicaCount` at 1, so a new SFU pod ends every
+call on the release.
 
 The [tenant install guide](../../../../docs/operations/tenant-calls.md#stand-up-a-dedicated-sfu-from-the-chart)
 covers the values that each release must set. This file covers the image,
@@ -17,11 +16,11 @@ the probes, the rules that future components must follow, and rollback.
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `image.repository` | `livekit/livekit-server` | Image name. |
-| `image.tag` | `v1.13.11@sha256:25cd902d…3d20` | Version tag followed by the digest of its multi-arch index. |
+| `image.tag` | `v1.14.1@sha256:d5156d09…b3c` | Version tag followed by the digest of its multi-arch index. |
 | `image.pullPolicy` | `IfNotPresent` | Kubelet pull policy. |
 
 The container image is `<repository>:<tag>`, for example
-`livekit/livekit-server:v1.13.11@sha256:…`. When a reference has a digest,
+`livekit/livekit-server:v1.14.1@sha256:…`. When a reference has a digest,
 the runtime pulls by the digest and ignores the tag. The tag stays in the
 reference so that a person can read the version. The chart rejects an
 `image.tag` that is not a version tag followed by `@sha256:` and 64 hex
@@ -143,11 +142,11 @@ on the probe that reaches the threshold.
 
 ### Readiness: leave the Services quickly
 
-Readiness controls the endpoints of every Service of the release, including
-the RTC and TURN NodePorts, not only signalling. Two misses 5 s apart remove
-the pod 5 to 13 s after it goes silent. `/` fails only once the 2 s stats
-loop has not run for more than 4 s, and two misses are needed, so a
-garbage-collection pause or a short CPU burst does not trip it.
+Readiness controls the endpoints of the Services that select the SFU,
+including the RTC NodePorts and, with embedded TURN, the TURN Services. Two
+misses 5 s apart remove the pod 5 to 13 s after it goes silent. `/` fails only
+once the 2 s stats loop has not run for more than 4 s, and two misses are
+needed, so a garbage-collection pause or a short CPU burst does not trip it.
 
 ### Liveness: restart only a dead process
 
@@ -161,6 +160,83 @@ The pod allows that for `terminationGracePeriodSeconds: 18000`. A process
 that stopped answering cannot drain, so the liveness and startup probes set
 their own short grace period. Without one, a liveness kill could wait five
 hours.
+
+## Coturn
+
+Set `coturn.enabled: true` to run one coturn pod for the release. The SFU
+turns off embedded TURN and advertises coturn over UDP and TLS. The existing
+`<release>-turn-udp` and `<release>-turn` Services select coturn. Route the
+TCP listener on `coturn.tlsPort` through Gateway TLS passthrough and point
+`coturn.host` at the TLS listener and the UDP NodePort. Give each release
+its own hostname, NodePort and Secrets. The UDP Service reuses the
+annotations and traffic policy from `nodePorts.turnUdp`.
+
+| Value | Default | Meaning |
+| --- | --- | --- |
+| `coturn.host`, `coturn.tlsPort` | required | Public TURN hostname and TLS port. The certificate must cover the hostname. |
+| `coturn.udpPort`, `coturn.nodePort` | required | UDP listener and public NodePort. Set both to the same port. |
+| `coturn.peerIP` | required | Exact IPv4 address of this SFU's advertised UDP media candidate. |
+| `coturn.ttlSeconds` | required | Lifetime of LiveKit's TURN credentials. Match the tenant's `turnTtlSeconds`. |
+| `coturn.auth.existingSecret`, `coturn.auth.secretKey` | required Secret name, `shared-secret` | Secret and key holding the TURN REST shared secret. |
+| `turn.secretName`, `turn.certKey`, `turn.keyKey` | required Secret name, `tls.crt`, `tls.key` | TLS certificate chain and key. |
+| `coturn.relayPortMin`, `coturn.relayPortMax` | `49152`, `49251` | In-pod UDP allocation port range. |
+| `coturn.terminationGracePeriodSeconds` | `14400` | Maximum time for shutdown. |
+| `coturn.image.repository`, `coturn.image.tag` | `coturn/coturn`, `4.19.2@sha256:…` | Image pinned by its multi-arch index digest. |
+
+Both pods read the same Kubernetes Secret. LiveKit uses `secret_file` on
+each entry in `rtc.turn_servers`. Coturn writes its `static-auth-secret` to
+a private runtime file on a memory-backed volume. Use a nonempty secret
+with letters, digits or `._~+/=-` and omit the trailing newline. Each
+tenant's Waddle server must use the same secret, host, ports and lifetime.
+See [Stand up a dedicated SFU from the chart](../../../../docs/operations/tenant-calls.md#stand-up-a-dedicated-sfu-from-the-chart).
+
+For example, create the auth Secret from the same file used by Waddle.
+
+```sh
+kubectl -n livekit create secret generic tenant-a-turn-auth \
+  --from-file=shared-secret=/secure/path/tenant-a-turn-secret
+```
+
+Coturn requires an IPv4 pod address, Cilium policy, `podHostNetwork: false`
+and a single `livekit.rtc.udp_port`. Leave `networkPolicy.enabled` on.
+For a public RTC NodePort, verify the SFU's advertised UDP candidate
+matches `coturn.peerIP`. If you set `livekit.rtc.use_external_ip: false`,
+set `livekit.rtc.node_ip` to the same address as `coturn.peerIP`.
+
+Coturn advertises its pod IP for UDP allocations and accepts the configured
+SFU IPv4 address as its relay peer. Cilium allows egress to the release's SFU
+on its UDP media port. With the RTC NodePort enabled, Cilium also allows node
+identities on that port for the NodePort path. The SFU policy allows the
+release's coturn pods and relay port range. Clients send and receive relayed
+data over their TURN connection to the listener. Relay peers are limited to
+IPv4 unicast and UDP.
+
+The pod runs as a non-root user with a read-only root filesystem. Its only
+added capability is `NET_BIND_SERVICE`. Readiness verifies the TLS
+certificate served by coturn against the image's CA store and `coturn.host`.
+Coturn checks the mounted TLS certificate every 60 seconds
+(`COTURN_CERT_POLL_SECONDS`) and reloads a renewed certificate and its key
+with SIGUSR2 while active allocations continue.
+
+### Drain and qualification
+
+On pod termination, `preStop` sends SIGUSR1 and waits for coturn to exit.
+Coturn stops admitting new allocations while active allocations can continue
+on the process. `coturn.terminationGracePeriodSeconds` bounds how long
+Kubernetes waits. Continued traffic to an allocation during Kubernetes
+Service endpoint replacement is unproven. Schedule changes to the SFU
+config, TURN routes or Secrets in a maintenance window. For a shared secret
+rotation, update the Secret, restart both the SFU and coturn so they read it,
+and update the tenant's copy to match. Verify both Services after a rollout.
+
+From `infrastructure/waddle.cloud`, run
+`bash scripts/coturn-trial/qualify-coturn.sh` to check the rendered setup in
+Docker. The trial checks authenticated two-way UDP relay over TURN/UDP
+and TURN/TLS, rejected credentials and peers, and active allocations during
+certificate renewal and drain.
+
+For a tenant rollout, verify SFU-to-relay connectivity and TURN from a
+restricted network on web and Android.
 
 ## Store
 
@@ -298,7 +374,8 @@ turn it on with the new size. The new store starts empty.
 
 ## Rules for future components
 
-Coturn (#1447), the recorder (#1564) and the captioning worker (#1524) must follow the same rules when they are added:
+The recorder (#1564) and the captioning worker (#1524) must follow these
+rules when they are added.
 
 - Each one is turned on with its own `<component>.enabled` value.
 - Its image is in `<component>.image` with adjacent `repository` and `tag`
@@ -460,6 +537,16 @@ kubectl -n flux-system patch ocirepository livekit-sfu \
 
 The root bundle applies the same digest when its wait is over. This path is
 derived from the Flux settings and has not been tried on the cluster.
+
+### Roll back coturn
+
+Use a maintenance window. Let existing TURN allocations finish before
+switching the Services. Then restore the previous release values, including
+the embedded TURN settings if the previous release used them, or roll back
+to the earlier Helm revision. Turning coturn off replaces the SFU pod and
+returns the TURN Services to embedded TURN when it is enabled. Keep the
+Secrets until the terminating pods have finished. Update the tenant's TURN
+settings to match its active coturn endpoint before enabling calls.
 
 ### The store
 

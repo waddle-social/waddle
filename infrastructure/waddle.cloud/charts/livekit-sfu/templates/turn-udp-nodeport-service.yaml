@@ -1,4 +1,4 @@
-{{- if and .Values.nodePorts.turnUdp.enabled .Values.livekit.turn.enabled .Values.livekit.turn.udp_port }}
+{{- if or .Values.coturn.enabled (and .Values.nodePorts.turnUdp.enabled .Values.livekit.turn.enabled .Values.livekit.turn.udp_port) }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -14,10 +14,14 @@ spec:
   externalTrafficPolicy: {{ .Values.nodePorts.turnUdp.externalTrafficPolicy }}
   ports:
     - name: turn-udp
-      port: {{ .Values.livekit.turn.udp_port }}
+      port: {{ ternary .Values.coturn.udpPort .Values.livekit.turn.udp_port .Values.coturn.enabled }}
       targetPort: turn-udp
-      nodePort: {{ .Values.nodePorts.turnUdp.udp }}
+      nodePort: {{ ternary .Values.coturn.nodePort .Values.nodePorts.turnUdp.udp .Values.coturn.enabled }}
       protocol: UDP
   selector:
+    {{- if .Values.coturn.enabled }}
+    {{- include "livekit-sfu.coturn.selectorLabels" . | nindent 4 }}
+    {{- else }}
     {{- include "livekit-sfu.selectorLabels" . | nindent 4 }}
+    {{- end }}
 {{- end }}

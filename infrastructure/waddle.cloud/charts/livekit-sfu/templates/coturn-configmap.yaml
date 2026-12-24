@@ -1,0 +1,39 @@
+{{- if .Values.coturn.enabled }}
+{{- $coturn := .Values.coturn }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "livekit-sfu.turnName" . | quote }}
+  labels:
+    {{- include "livekit-sfu.coturn.labels" . | nindent 4 }}
+data:
+  turnserver.conf: |
+    listening-port={{ $coturn.udpPort }}
+    tls-listening-port={{ $coturn.tlsPort }}
+    realm={{ $coturn.host }}
+    server-name={{ $coturn.host }}
+    use-auth-secret
+    fingerprint
+    cert=/etc/coturn/tls/tls.crt
+    pkey=/etc/coturn/tls/tls.key
+    min-port={{ $coturn.relayPortMin }}
+    max-port={{ $coturn.relayPortMax }}
+    no-tcp
+    no-tcp-relay
+    no-multicast-peers
+    denied-peer-ip=0.0.0.0-255.255.255.255
+    denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
+    allowed-peer-ip={{ $coturn.peerIP }}
+    stale-nonce=600
+    total-quota=200
+    user-quota=8
+    max-allocate-lifetime={{ $coturn.ttlSeconds }}
+    drain-min-allocations=0
+    simple-log
+    pidfile=/tmp/turnserver.pid
+    userdb=/tmp/turndb
+  {{- range list "start.sh" "ready.sh" "drain.sh" }}
+  {{ . }}: |
+    {{- $.Files.Get (printf "files/coturn/%s" .) | nindent 4 }}
+  {{- end }}
+{{- end }}

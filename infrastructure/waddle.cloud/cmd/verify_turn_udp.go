@@ -1,8 +1,14 @@
 package cmd
 
 import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
+	"os"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -16,20 +22,21 @@ const defaultTurnUDPAddr = "turn.waddle.social:30478"
 
 var verifyTurnUDPCmd = &cobra.Command{
 	Use:   "verify-turn-udp",
-	Short: "Probe the LiveKit TURN/UDP relay for external reachability",
-	Long: "Send a STUN Binding request to the LiveKit embedded-TURN UDP " +
-		"listener and report whether a response returns. A success proves a " +
-		"UDP datagram traversed the NodePort and node firewall to the TURN " +
-		"server, so LiveKit can hand clients a usable udp relay candidate " +
-		"instead of silently forcing calls onto the TCP/443 relay. " +
-		"This relies on the embedded TURN server answering an unauthenticated " +
-		"STUN Binding request (the base STUN method, which pion/turn serves on " +
-		"the TURN port); a NOT-reachable result against a known-good data plane " +
-		"may indicate that assumption changed (e.g. after a LiveKit upgrade).",
+	Short: "Check TURN/UDP reachability or qualify an authenticated relay",
+	Long: "Without --peer, send an unauthenticated STUN Binding request to check UDP listener reachability. " +
+		"With --peer, specify --addr and the IP:port of a controlled UDP echo peer allowed by the qualification server. " +
+		"Set TURN_USERNAME and TURN_PASSWORD for an authenticated two-way relay check over UDP or verified TLS.",
 	RunE: runVerifyTurnUDP,
 }
 
-func runVerifyTurnUDP(cmd *cobra.Command, _ []string) error {
+func runVerifyTurnUDP(cmd *cobra.Command, args []string) error {
+	if cmd.Flags().Changed("peer") {
+		if err := cobra.NoArgs(cmd, args); err != nil {
+			return err
+		}
+		return runVerifyTURNRelay(cmd)
+	}
+
 	addr, _ := cmd.Flags().GetString("addr")
 	timeout, _ := cmd.Flags().GetDuration("timeout")
 
@@ -79,8 +86,63 @@ func udpRoundTripper(addr string, timeout time.Duration) turnprobe.RoundTripper 
 	}
 }
 
+func runVerifyTURNRelay(cmd *cobra.Command) error {
+	timeout, _ := cmd.Flags().GetDuration("timeout")
+	if timeout <= 0 || timeout > 10*time.Second {
+		return errors.New("timeout must be greater than zero and at most 10s")
+	}
+	username, password := os.Getenv("TURN_USERNAME"), os.Getenv("TURN_PASSWORD")
+	if username == "" || password == "" {
+		return errors.New("TURN_USERNAME and TURN_PASSWORD environment variables are required")
+	}
+	peerText, _ := cmd.Flags().GetString("peer")
+	peer, err := netip.ParseAddrPort(peerText)
+	if err != nil {
+		return errors.New("peer must name an explicit controlled UDP echo peer IP:port")
+	}
+	transportText, _ := cmd.Flags().GetString("transport")
+	transport := turnprobe.Transport(transportText)
+	if transport != turnprobe.UDP && transport != turnprobe.TLS {
+		return errors.New("transport must be udp or tls")
+	}
+	address, _ := cmd.Flags().GetString("addr")
+	if !cmd.Flags().Changed("addr") || address == "" {
+		return errors.New("addr must name the TURN host and port")
+	}
+	config := turnprobe.RelayConfig{ServerAddr: address, Transport: transport, Username: username, Password: password, Peer: peer}
+	caFile, _ := cmd.Flags().GetString("ca")
+	if caFile != "" {
+		if transport != turnprobe.TLS {
+			return errors.New("ca is only valid for TLS transport")
+		}
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return fmt.Errorf("read TURN qualification CA: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil {
+			return fmt.Errorf("read system TLS roots: %w", err)
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return errors.New("TURN qualification CA has no valid PEM certificates")
+		}
+		config.TLSConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	result, err := turnprobe.VerifyRelay(ctx, config)
+	if err != nil {
+		return fmt.Errorf("verify TURN/%s authenticated bidirectional relay at %s: %w", transport, address, err)
+	}
+	_, err = fmt.Fprintf(cmd.OutOrStdout(), "TURN/%s authenticated bidirectional relay at %s verified through %s to controlled peer %s\n", transport, address, result.RelayedAddr, peer)
+	return err
+}
+
 func init() {
 	verifyTurnUDPCmd.Flags().String("addr", defaultTurnUDPAddr, "host:port of the TURN/UDP listener to probe")
-	verifyTurnUDPCmd.Flags().Duration("timeout", 3*time.Second, "round-trip timeout")
+	verifyTurnUDPCmd.Flags().Duration("timeout", 3*time.Second, "Binding round-trip timeout or total authenticated relay deadline (up to 10s)")
+	verifyTurnUDPCmd.Flags().String("transport", "udp", "client-to-TURN transport with --peer: udp or tls")
+	verifyTurnUDPCmd.Flags().String("peer", "", "controlled UDP echo peer IP:port for an isolated authenticated relay check")
+	verifyTurnUDPCmd.Flags().String("ca", "", "additional PEM CA certificate for an isolated TLS qualification server")
 	rootCmd.AddCommand(verifyTurnUDPCmd)
 }

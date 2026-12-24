@@ -260,3 +260,25 @@ store:
     runAsUser: 999
   nodeSelector: {}
   tolerations: []
+
+coturn:
+  enabled: false
+  image:
+    repository: coturn/coturn
+    tag: 4.19.2@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    pullPolicy: IfNotPresent
+  # Supply host, udpPort, tlsPort, nodePort, ttlSeconds and the exact IPv4
+  # address (peerIP) of the release's advertised SFU UDP candidate.
+  auth:
+    existingSecret: ""
+    secretKey: shared-secret
+  relayPortMin: 49152
+  relayPortMax: 49251
+  terminationGracePeriodSeconds: 14400
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi

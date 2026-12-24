@@ -1,5 +1,6 @@
 {{- $apiKeysEnabled := or .Values.apiKeys.existingSecret (gt (len .Values.apiKeys.values) 0) -}}
-{{- $turnTLS := and .Values.livekit.turn.enabled (gt (int (.Values.livekit.turn.tls_port | default 0)) 0) -}}
+{{- $embedded := and (not .Values.coturn.enabled) .Values.livekit.turn.enabled -}}
+{{- $turnTLS := and $embedded (gt (int (.Values.livekit.turn.tls_port | default 0)) 0) -}}
 {{- $turnTLSSecret := and $turnTLS (not .Values.livekit.turn.external_tls) -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -99,7 +100,7 @@ spec:
               containerPort: {{ .Values.livekit.turn.tls_port }}
               protocol: TCP
             {{- end }}
-            {{- if and .Values.livekit.turn.enabled .Values.livekit.turn.udp_port }}
+            {{- if and $embedded .Values.livekit.turn.udp_port }}
             - name: turn-udp
               containerPort: {{ .Values.livekit.turn.udp_port }}
               protocol: UDP
@@ -121,7 +122,7 @@ spec:
             {{- toYaml .Values.probes.liveness | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled }}
+          {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled .Values.coturn.enabled }}
           volumeMounts:
             {{- if $apiKeysEnabled }}
             - name: api-keys
@@ -133,12 +134,17 @@ spec:
               mountPath: {{ .Values.turn.mountPath }}
               readOnly: true
             {{- end }}
+            {{- if .Values.coturn.enabled }}
+            - name: coturn-auth
+              mountPath: /etc/livekit/coturn
+              readOnly: true
+            {{- end }}
             {{- if .Values.tmpDir.enabled }}
             - name: tmp
               mountPath: {{ .Values.tmpDir.mountPath }}
             {{- end }}
           {{- end }}
-      {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled }}
+      {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled .Values.coturn.enabled }}
       volumes:
         {{- if $apiKeysEnabled }}
         - name: api-keys
@@ -159,6 +165,15 @@ spec:
                 path: {{ .Values.turn.certKey }}
               - key: {{ .Values.turn.keyKey }}
                 path: {{ .Values.turn.keyKey }}
+        {{- end }}
+        {{- if .Values.coturn.enabled }}
+        - name: coturn-auth
+          secret:
+            secretName: {{ .Values.coturn.auth.existingSecret | quote }}
+            defaultMode: 0440
+            items:
+              - key: {{ .Values.coturn.auth.secretKey | quote }}
+                path: shared-secret
         {{- end }}
         {{- if .Values.tmpDir.enabled }}
         - name: tmp
