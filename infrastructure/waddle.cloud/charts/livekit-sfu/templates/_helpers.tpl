@@ -151,3 +151,15 @@ helm.sh/chart: {{ include "livekit-sfu.chart" . }}
 app.kubernetes.io/version: {{ splitList "@" .Values.coturn.image.tag | first | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
+
+{{- define "livekit-sfu.embeddedTurnEnabled" -}}
+{{- if and (not .Values.coturn.enabled) .Values.livekit.turn.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "livekit-sfu.turnSelectorLabels" -}}
+{{- if .Values.coturn.enabled -}}
+{{- include "livekit-sfu.coturn.selectorLabels" . -}}
+{{- else -}}
+{{- include "livekit-sfu.selectorLabels" . -}}
+{{- end -}}
+{{- end -}}

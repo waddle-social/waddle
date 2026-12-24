@@ -26,10 +26,20 @@ spec:
     spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: {{ $coturn.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
-        fsGroup: 65534
-        seccompProfile:
-          type: RuntimeDefault
+        {{- toYaml $coturn.podSecurityContext | nindent 8 }}
+      {{- with $coturn.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $coturn.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: coturn
           image: "{{ $coturn.image.repository }}:{{ $coturn.image.tag }}"
@@ -37,12 +47,14 @@ spec:
           command: ["/bin/sh", "/etc/coturn/base/start.sh"]
           securityContext:
             runAsNonRoot: true
-            runAsUser: 65534
-            runAsGroup: 65534
+            runAsUser: {{ $coturn.securityContext.runAsUser }}
+            runAsGroup: {{ $coturn.securityContext.runAsGroup }}
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+              # The pinned turnserver binary has cap_net_bind_service+ep.
+              # Linux refuses to execute it without this in the bounding set.
               add: [NET_BIND_SERVICE]
           env:
             - name: POD_IP
@@ -54,19 +66,20 @@ spec:
               containerPort: {{ $coturn.udpPort }}
               protocol: UDP
             - name: turn-tls
-              containerPort: {{ $coturn.tlsPort }}
+              containerPort: {{ $coturn.tlsContainerPort }}
               protocol: TCP
           startupProbe:
             exec:
-              command: ["/bin/sh", "/etc/coturn/base/ready.sh", {{ $coturn.tlsPort | quote }}, {{ $coturn.host | quote }}]
-            periodSeconds: 5
-            timeoutSeconds: 4
-            failureThreshold: 24
+              command: ["/bin/sh", "/etc/coturn/base/probe.sh", startup, {{ $coturn.udpPort | quote }}, {{ $coturn.tlsContainerPort | quote }}]
+            {{- toYaml $coturn.probes.startup | nindent 12 }}
           readinessProbe:
             exec:
-              command: ["/bin/sh", "/etc/coturn/base/ready.sh", {{ $coturn.tlsPort | quote }}, {{ $coturn.host | quote }}]
-            periodSeconds: 10
-            timeoutSeconds: 4
+              command: ["/bin/sh", "/etc/coturn/base/probe.sh", readiness, {{ $coturn.tlsContainerPort | quote }}]
+            {{- toYaml $coturn.probes.readiness | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "/etc/coturn/base/probe.sh", liveness, {{ $coturn.udpPort | quote }}]
+            {{- toYaml $coturn.probes.liveness | nindent 12 }}
           lifecycle:
             preStop:
               exec:
@@ -74,7 +87,7 @@ spec:
           resources:
             {{- toYaml $coturn.resources | nindent 12 }}
           volumeMounts:
-            {{- range list "turnserver.conf" "start.sh" "ready.sh" "drain.sh" }}
+            {{- range list "turnserver.conf" "start.sh" "probe.sh" "drain.sh" }}
             - name: config
               mountPath: {{ printf "/etc/coturn/base/%s" . | quote }}
               subPath: {{ . | quote }}

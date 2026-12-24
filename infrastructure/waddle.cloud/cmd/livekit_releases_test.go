@@ -430,18 +430,15 @@ func TestLivekitReleasesDoNotClash(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Run("coturn", func(t *testing.T) {
-		a := renderLivekitFixture(t, "tenant-a", "tenant-a",
-			"coturn.enabled=true", "coturn.host=turn.a.example", "coturn.udpPort=30478",
-			"coturn.nodePort=30478", "coturn.tlsPort=443", "coturn.ttlSeconds=3600",
-			"coturn.peerIP=192.0.2.10", "coturn.auth.existingSecret=turn-a-auth")
+		a := renderLivekitFixture(t, "tenant-a", "tenant-a", coturnTestValues...)
 		for _, test := range []struct{ release, namespace string }{
 			{"tenant-b", livekitTestNamespace},
 			{"tenant-a", "other-namespace"},
 		} {
-			b := renderLivekitFixtureInNamespace(t, test.release, test.namespace, "tenant-b",
-				"coturn.enabled=true", "coturn.host=turn.b.example", "coturn.udpPort=30479",
-				"coturn.nodePort=30479", "coturn.tlsPort=443", "coturn.ttlSeconds=3600",
+			overrides := append(append([]string{}, coturnTestValues...),
+				"coturn.host=turn.b.example", "coturn.udpPort=30479", "coturn.nodePort=30479",
 				"coturn.peerIP=192.0.2.20", "coturn.auth.existingSecret=turn-b-auth")
+			b := renderLivekitFixtureInNamespace(t, test.release, test.namespace, "tenant-b", overrides...)
 			if a.coturnPod == nil || b.coturnPod == nil {
 				t.Fatal("expected both coturn deployments")
 			}

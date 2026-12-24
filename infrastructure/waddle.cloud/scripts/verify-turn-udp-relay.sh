@@ -3,13 +3,15 @@
 # Pass a bare host:port or --addr. The default is turn.waddle.social:30478.
 #   ./scripts/verify-turn-udp-relay.sh [host:port]
 #
-# To verify authenticated relay in an isolated qualification environment,
+# To verify authenticated relay in an isolated trial environment,
 # set TURN_USERNAME and TURN_PASSWORD and pass an allowed UDP echo peer.
 #   ./scripts/verify-turn-udp-relay.sh --addr turn.test:3478 --peer 192.0.2.10:30882
 #   ./scripts/verify-turn-udp-relay.sh --transport tls --addr turn.test:443 \
 #     --peer 192.0.2.10:30882 --ca trial-ca.pem
 #
-# For the isolated trial, run scripts/coturn-trial/qualify-coturn.sh.
+# For a deployed release, use --allocate-only with the SFU IP:port as --peer.
+#
+# For the isolated trial, run scripts/coturn-trial/trial.sh.
 set -euo pipefail
 
 module_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +25,7 @@ fi
 
 for arg in "$@"; do
   case "$arg" in
-    --peer|--peer=*|--help|-h) exec go run . verify-turn-udp "$@" ;;
+    --peer|--peer=*|--allocate-only|--allocate-only=*|--help|-h) exec go run . verify-turn-udp "$@" ;;
   esac
 done
 

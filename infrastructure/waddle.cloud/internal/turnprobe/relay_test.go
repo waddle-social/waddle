@@ -18,9 +18,9 @@ import (
 )
 
 func TestRESTCredentialVector(t *testing.T) {
-	username, password := mintRESTCredential("turn-qualification-vector", "alice@example.test/desktop", time.Unix(1700000000, 0))
+	username, password := mintRESTCredential("turn-trial-vector", "alice@example.test/desktop", time.Unix(1700000000, 0))
 	// Fixed coturn REST vector generated independently with OpenSSL.
-	if username != "1700000000:alice@example.test/desktop" || password != "hlEOfKWD4Z0ZWUY5Xxqt/cFfe90=" {
+	if username != "1700000000:alice@example.test/desktop" || password != "0/IxjTjpmeRMh6GkgxNM46lpPrc=" {
 		t.Fatal("credential does not match the coturn REST vector")
 	}
 }
@@ -35,7 +35,7 @@ func mintRESTCredential(secret, identity string, expiry time.Time) (username, pa
 
 func TestVerifyRelayAgainstCoturn(t *testing.T) {
 	if os.Getenv("TURNPROBE_TEST_PEER") == "" {
-		t.Skip("run scripts/coturn-trial/qualify-coturn.sh for the rendered coturn fixture")
+		t.Skip("run scripts/coturn-trial/trial.sh for the rendered coturn fixture")
 	}
 	peer := fixturePeer(t, "TURNPROBE_TEST_PEER")
 	denied := fixturePeer(t, "TURNPROBE_TEST_DENIED_PEER")
@@ -56,6 +56,25 @@ func TestVerifyRelayAgainstCoturn(t *testing.T) {
 			if _, err := VerifyRelay(t.Context(), config); err != nil {
 				t.Fatalf("authenticated bidirectional relay: %v", err)
 			}
+			t.Run("allocate-only", func(t *testing.T) {
+				allocation := config
+				allocation.AllocateOnly = true
+				// The allowed peer has no listener on this port.
+				allocation.Peer = netip.AddrPortFrom(peer.Addr(), peer.Port()+1)
+				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				defer cancel()
+				if _, err := VerifyRelay(ctx, allocation); err != nil {
+					t.Fatalf("allocation and permission without echo: %v", err)
+				}
+
+				wrong := allocation
+				wrong.Password = "incorrect-password"
+				assertCoturnRejection(t, wrong, allocate, 401)
+
+				blocked := allocation
+				blocked.Peer = denied
+				assertCoturnRejection(t, blocked, createPermission, 403)
+			})
 			t.Run("wrong-credentials", func(t *testing.T) {
 				wrong := config
 				wrong.Password = "incorrect-password"
@@ -125,7 +144,7 @@ func fixtureTLSConfig(t *testing.T, env string) *tls.Config {
 	}
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(pem) {
-		t.Fatalf("invalid qualification CA (%s)", env)
+		t.Fatalf("invalid trial CA (%s)", env)
 	}
 	return &tls.Config{RootCAs: roots, ServerName: "localhost", MinVersion: tls.VersionTLS12}
 }

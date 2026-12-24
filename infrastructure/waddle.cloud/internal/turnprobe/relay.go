@@ -26,9 +26,8 @@ const (
 	TLS Transport = "tls"
 )
 
-// RelayConfig qualifies a TURN server against an explicitly controlled UDP
-// echo peer. Credentials are never included in errors. TLS always verifies
-// the server certificate; TLSConfig may supply a private qualification CA.
+// RelayConfig checks a TURN server against an explicit UDP peer.
+// TLS always verifies the server certificate. TLSConfig may supply a private CA.
 type RelayConfig struct {
 	ServerAddr string
 	Transport  Transport
@@ -36,9 +35,11 @@ type RelayConfig struct {
 	Password   string
 	Peer       netip.AddrPort
 	TLSConfig  *tls.Config
+	// AllocateOnly checks allocation and permission without sending media.
+	AllocateOnly bool
 }
 
-// RelayResult describes the allocation that carried the bidirectional echo.
+// RelayResult describes the allocation used for the check.
 type RelayResult struct {
 	RelayedAddr netip.AddrPort
 }
@@ -59,6 +60,18 @@ const (
 	attrRelay        uint16 = 0x0016
 	attrTransport    uint16 = 0x0019
 	probeChannel     uint16 = 0x4000
+	attrFingerprint  uint16 = 0x8028
+	stunSuccessClass uint16 = 0x0100
+	stunErrorClass   uint16 = 0x0110
+
+	stunUnauthorized      = 401
+	turnForbidden         = 403
+	stunStaleNonce        = 438
+	ipProtocolUDP         = 17
+	frameTypeMask         = 0xc0
+	channelDataFrame      = 0x40
+	fingerprintXOR        = 0x5354554e
+	integrityAttributeLen = 4 + sha1.Size
 )
 
 type attribute struct {
@@ -109,8 +122,8 @@ func (r *turnRejection) Error() string {
 	return fmt.Sprintf("TURN request rejected (code %d)", r.code)
 }
 
-// VerifyRelay performs RFC 8656 Allocate, CreatePermission and ChannelBind,
-// followed by a bidirectional ChannelData exchange within ten seconds.
+// VerifyRelay performs authenticated Allocate and CreatePermission. Unless
+// AllocateOnly is set, it also binds a channel and checks a bidirectional echo.
 func VerifyRelay(ctx context.Context, config RelayConfig) (RelayResult, error) {
 	return verifyRelay(ctx, config, nil)
 }
@@ -120,7 +133,7 @@ func verifyRelay(ctx context.Context, config RelayConfig, afterEcho func(context
 		return RelayResult{}, errors.New("TURN_USERNAME and TURN_PASSWORD are required")
 	}
 	if !config.Peer.IsValid() || config.Peer.Port() == 0 || config.Peer.Addr().IsUnspecified() || config.Peer.Addr().IsMulticast() {
-		return RelayResult{}, errors.New("an explicit unicast controlled echo peer is required")
+		return RelayResult{}, errors.New("an explicit unicast UDP peer is required")
 	}
 	if config.Transport != UDP && config.Transport != TLS {
 		return RelayResult{}, errors.New("TURN transport must be udp or tls")
@@ -139,12 +152,12 @@ func verifyRelay(ctx context.Context, config RelayConfig, afterEcho func(context
 		return RelayResult{}, err
 	}
 	session := relaySession{conn: conn, stream: config.Transport == TLS, deadline: deadline, username: config.Username}
-	requestAttrs := []attribute{{attrTransport, []byte{17, 0, 0, 0}}}
+	requestAttrs := []attribute{{attrTransport, []byte{ipProtocolUDP, 0, 0, 0}}}
 	challenge, err := session.exchange(allocate, requestAttrs, nil)
 	if err != nil {
 		return RelayResult{}, fmt.Errorf("TURN Allocate challenge: %w", err)
 	}
-	if challenge.kind != allocate|0x0110 || challenge.errorCode() != 401 || len(challenge.value(attrRealm)) == 0 || len(challenge.value(attrNonce)) == 0 {
+	if challenge.kind != allocate|stunErrorClass || challenge.errorCode() != stunUnauthorized || len(challenge.value(attrRealm)) == 0 || len(challenge.value(attrNonce)) == 0 {
 		return RelayResult{}, errors.New("TURN server did not require long-term credential authentication")
 	}
 	session.realm = challenge.value(attrRealm)
@@ -169,7 +182,12 @@ func verifyRelay(ctx context.Context, config RelayConfig, afterEcho func(context
 	if _, err := session.authenticated(createPermission, []attribute{{attrPeer, encodeXorAddress(config.Peer)}}); err != nil {
 		return RelayResult{}, fmt.Errorf("TURN CreatePermission: %w", err)
 	}
-	if _, err := session.authenticated(channelBind, []attribute{{attrChannel, []byte{0x40, 0, 0, 0}}, {attrPeer, encodeXorAddress(config.Peer)}}); err != nil {
+	if config.AllocateOnly {
+		return RelayResult{RelayedAddr: relayed}, nil
+	}
+	channel := make([]byte, 4)
+	binary.BigEndian.PutUint16(channel, probeChannel)
+	if _, err := session.authenticated(channelBind, []attribute{{attrChannel, channel}, {attrPeer, encodeXorAddress(config.Peer)}}); err != nil {
 		return RelayResult{}, fmt.Errorf("TURN ChannelBind: %w", err)
 	}
 	if err := session.verifyChannelEcho(); err != nil {
@@ -239,24 +257,24 @@ func (s *relaySession) authenticated(method uint16, attrs []attribute) (stunMess
 		if err != nil {
 			return stunMessage{}, err
 		}
-		if response.kind == method|0x0110 && response.errorCode() == 438 {
+		if response.kind == method|stunErrorClass && response.errorCode() == stunStaleNonce {
 			if err := s.acceptStaleNonce(response, attempt); err != nil {
 				return stunMessage{}, err
 			}
 			continue
 		}
-		if response.kind == method|0x0110 {
+		if response.kind == method|stunErrorClass {
 			code := response.errorCode()
 			// A policy rejection follows successful authentication. Coturn
 			// signs it with the allocation's long-term key.
-			if code == 403 {
+			if code == turnForbidden {
 				if err := verifyIntegrity(response.raw, s.key); err != nil {
 					return stunMessage{}, err
 				}
 			}
 			return stunMessage{}, &turnRejection{method: method, code: code}
 		}
-		if response.kind != method|0x0100 {
+		if response.kind != method|stunSuccessClass {
 			return stunMessage{}, errors.New("unexpected TURN response type")
 		}
 		if err := verifyIntegrity(response.raw, s.key); err != nil {
@@ -374,9 +392,9 @@ func (s *relaySession) readFrame() ([]byte, error) {
 		return nil, err
 	}
 	length := int(binary.BigEndian.Uint16(header[2:]))
-	if header[0]&0xc0 == 0 {
-		length += 16 // Remaining STUN header.
-	} else if header[0]&0xc0 == 0x40 {
+	if header[0]&frameTypeMask == 0 {
+		length += headerLen - len(header)
+	} else if header[0]&frameTypeMask == channelDataFrame {
 		length = (length + 3) &^ 3 // Stream ChannelData padding, RFC 8656 §11.5.
 	} else {
 		return nil, errors.New("invalid TURN stream frame")
@@ -400,10 +418,10 @@ func buildMessage(kind uint16, id TxID, attrs []attribute, key []byte) []byte {
 		copy(packet[start+4:], attr.value)
 	}
 	if len(key) > 0 {
-		binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)-headerLen+24))
+		binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)-headerLen+integrityAttributeLen))
 		mac := hmac.New(sha1.New, key)
 		_, _ = mac.Write(packet)
-		packet = append(packet, 0, byte(attrIntegrity), 0, 20)
+		packet = append(packet, 0, byte(attrIntegrity), 0, sha1.Size)
 		packet = append(packet, mac.Sum(nil)...)
 	}
 	binary.BigEndian.PutUint16(packet[2:], uint16(len(packet)-headerLen))
@@ -411,7 +429,7 @@ func buildMessage(kind uint16, id TxID, attrs []attribute, key []byte) []byte {
 }
 
 func parseMessage(packet []byte) (stunMessage, error) {
-	if len(packet) < headerLen || packet[0]&0xc0 != 0 || binary.BigEndian.Uint32(packet[4:]) != magicCookie {
+	if len(packet) < headerLen || packet[0]&frameTypeMask != 0 || binary.BigEndian.Uint32(packet[4:]) != magicCookie {
 		return stunMessage{}, errors.New("invalid STUN header")
 	}
 	length := int(binary.BigEndian.Uint16(packet[2:]))
@@ -446,13 +464,13 @@ func verifyIntegrity(packet, key []byte) error {
 				return errors.New("invalid TURN MESSAGE-INTEGRITY length")
 			}
 			input := bytes.Clone(packet[:offset])
-			binary.BigEndian.PutUint16(input[2:], uint16(offset+24-headerLen))
+			binary.BigEndian.PutUint16(input[2:], uint16(offset+integrityAttributeLen-headerLen))
 			mac := hmac.New(sha1.New, key)
 			_, _ = mac.Write(input)
 			if !hmac.Equal(mac.Sum(nil), attr.value) {
 				return errors.New("TURN response MESSAGE-INTEGRITY mismatch")
 			}
-			return verifyIntegritySuffix(packet, offset+24, message.attrs[index+1:])
+			return verifyIntegritySuffix(packet, offset+integrityAttributeLen, message.attrs[index+1:])
 		}
 		offset += 4 + ((len(attr.value) + 3) &^ 3)
 	}
@@ -463,10 +481,10 @@ func verifyIntegritySuffix(packet []byte, signedEnd int, trailing []attribute) e
 	if len(trailing) == 0 {
 		return nil
 	}
-	if len(trailing) != 1 || trailing[0].kind != 0x8028 || len(trailing[0].value) != 4 {
+	if len(trailing) != 1 || trailing[0].kind != attrFingerprint || len(trailing[0].value) != 4 {
 		return errors.New("unauthenticated attributes after TURN MESSAGE-INTEGRITY")
 	}
-	fingerprint := crc32.ChecksumIEEE(packet[:signedEnd]) ^ 0x5354554e
+	fingerprint := crc32.ChecksumIEEE(packet[:signedEnd]) ^ fingerprintXOR
 	if binary.BigEndian.Uint32(trailing[0].value) != fingerprint {
 		return errors.New("TURN response FINGERPRINT mismatch")
 	}

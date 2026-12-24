@@ -1,5 +1,5 @@
 {{- $apiKeysEnabled := or .Values.apiKeys.existingSecret (gt (len .Values.apiKeys.values) 0) -}}
-{{- $embedded := and (not .Values.coturn.enabled) .Values.livekit.turn.enabled -}}
+{{- $embedded := include "livekit-sfu.embeddedTurnEnabled" . -}}
 {{- $turnTLS := and $embedded (gt (int (.Values.livekit.turn.tls_port | default 0)) 0) -}}
 {{- $turnTLSSecret := and $turnTLS (not .Values.livekit.turn.external_tls) -}}
 apiVersion: apps/v1

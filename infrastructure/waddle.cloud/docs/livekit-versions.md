@@ -47,8 +47,16 @@ bump of it, or of the SFU or recorder it serves, repeat the
 [store trial](../scripts/store-trial/README.md) on the branch of the bump. It
 takes the store and the SFU from the chart. The recorder is not in the chart
 yet, so pass the new one with `--recorder-image` and change the default in
-`trial.py`. As each other companion lands,
-put its image in `coturn.image`, `recorder.image` or `captioning-worker.image`.
+`trial.py`.
+
+Coturn's image is `coturn.image` in the chart's values. Before merging a
+coturn image bump, run the [coturn trial](../charts/livekit-sfu/README.md#coturn)
+on the branch of the bump with `bash scripts/coturn-trial/trial.sh` from
+`infrastructure/waddle.cloud`. The trial takes the image and configuration
+from the chart.
+
+When the recorder and captioning worker land, put their images in
+`recorder.image` and `captioning-worker.image`.
 Use adjacent `repository` and `tag` keys as for the SFU: a versioned tag
 followed by `@sha256:` and the digest of the image index. The chart rejects
 a tag without a digest. Keep overrides in the same shape. The

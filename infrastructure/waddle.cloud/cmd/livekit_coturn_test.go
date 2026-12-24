@@ -3,6 +3,8 @@ package cmd
 import (
 	"io"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -235,6 +237,146 @@ func TestCoturnEgressSelectsOnlyReleaseMedia(t *testing.T) {
 			readLivekitTemplate(t, "templates/coturn-networkpolicy.yaml", &policy, args...)
 			if got := policy.Spec.Egress; !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("coturn egress = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestLivekitCoturnProbesAreDistinct(t *testing.T) {
+	var deployment appsv1.Deployment
+	args := append(append([]string{}, coturnTestValues...),
+		"coturn.probes.startup.periodSeconds=6",
+		"coturn.probes.readiness.periodSeconds=11",
+		"coturn.probes.liveness.periodSeconds=12")
+	readLivekitTemplate(t, "templates/coturn-deployment.yaml", &deployment, args...)
+	container := deployment.Spec.Template.Spec.Containers[0]
+	for _, check := range []struct {
+		name   string
+		probe  *corev1.Probe
+		period int32
+		ports  []string
+	}{
+		{"startup", container.StartupProbe, 6, []string{"31078", "5349"}},
+		{"readiness", container.ReadinessProbe, 11, []string{"5349"}},
+		{"liveness", container.LivenessProbe, 12, []string{"31078"}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			probe := check.probe
+			want := append([]string{"/bin/sh", "/etc/coturn/base/probe.sh", check.name}, check.ports...)
+			if probe == nil || probe.Exec == nil || !reflect.DeepEqual(probe.Exec.Command, want) {
+				t.Fatalf("expected %v, got %+v", want, probe)
+			}
+			if probe.PeriodSeconds != check.period || probe.TimeoutSeconds <= 0 ||
+				probe.TimeoutSeconds >= probe.PeriodSeconds || probe.FailureThreshold <= 0 {
+				t.Errorf("unexpected probe timings: %+v", probe)
+			}
+			grace := probe.TerminationGracePeriodSeconds
+			if check.name == "readiness" {
+				if grace != nil {
+					t.Error("readiness must not set a termination grace period")
+				}
+			} else if grace == nil || *grace < 1 || *grace > 30 {
+				t.Error("startup and liveness must have a short termination grace period")
+			}
+		})
+	}
+}
+
+func TestLivekitCoturnTLSListenerUsesContainerPort(t *testing.T) {
+	args := append(append([]string{}, coturnTestValues...), "coturn.tlsPort=443", "coturn.tlsContainerPort=5350")
+	var deployment appsv1.Deployment
+	var config corev1.ConfigMap
+	var service corev1.Service
+	var policy ciliumNetworkPolicy
+	readLivekitTemplate(t, "templates/coturn-deployment.yaml", &deployment, args...)
+	readLivekitTemplate(t, "templates/coturn-configmap.yaml", &config, args...)
+	readLivekitTemplate(t, "templates/turn-service.yaml", &service, args...)
+	readLivekitTemplate(t, "templates/coturn-networkpolicy.yaml", &policy, args...)
+	if ports := deployment.Spec.Template.Spec.Containers[0].Ports; !slices.ContainsFunc(ports, func(port corev1.ContainerPort) bool {
+		return port.Name == "turn-tls" && port.ContainerPort == 5350 && port.Protocol == corev1.ProtocolTCP
+	}) {
+		t.Errorf("expected a named TLS container port on TCP 5350, got %+v", ports)
+	}
+	if !strings.Contains(config.Data["turnserver.conf"], "\ntls-listening-port=5350\n") {
+		t.Error("coturn must listen for TLS on 5350")
+	}
+	if p := service.Spec.Ports[0]; p.Port != 443 || p.TargetPort.String() != "turn-tls" {
+		t.Errorf("TLS service must map 443 to turn-tls: %+v", p)
+	}
+	if p := policy.Spec.Ingress[0].ToPorts[0].Ports[0]; p.Port != "5350" || p.Protocol != "TCP" {
+		t.Errorf("coturn TLS ingress must allow TCP 5350: %+v", p)
+	}
+	rtc := renderLivekitConfigYAML(t, args...)["rtc"].(map[string]any)
+	servers := rtc["turn_servers"].([]any)
+	if !slices.ContainsFunc(servers, func(server any) bool {
+		entry := server.(map[string]any)
+		return entry["protocol"] == "tls" && entry["port"] == 443
+	}) {
+		t.Errorf("expected the SFU to advertise TURN/TLS on port 443, got %v", servers)
+	}
+}
+
+func TestLivekitCoturnRelayCapacity(t *testing.T) {
+	for _, test := range []struct {
+		name                  string
+		overrides             []string
+		min, max, total, user string
+	}{
+		{"default", nil, "49152", "57343", "8192", "16"},
+		{"custom", []string{"coturn.relayPortMin=40000", "coturn.relayPortMax=40127", "coturn.userQuota=4"}, "40000", "40127", "128", "4"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := append(append([]string{}, coturnTestValues...), test.overrides...)
+			var config corev1.ConfigMap
+			readLivekitTemplate(t, "templates/coturn-configmap.yaml", &config, args...)
+			conf := "\n" + config.Data["turnserver.conf"]
+			for key, value := range map[string]string{
+				"min-port": test.min, "max-port": test.max, "total-quota": test.total, "user-quota": test.user,
+			} {
+				if !strings.Contains(conf, "\n"+key+"="+value+"\n") {
+					t.Errorf("expected %s=%s", key, value)
+				}
+			}
+			for template, direction := range map[string]string{
+				"templates/coturn-networkpolicy.yaml": "ingress",
+				"templates/networkpolicy.yaml":        "egress",
+			} {
+				var policy ciliumNetworkPolicy
+				readLivekitTemplate(t, template, &policy, args...)
+				rules := policy.Spec.Ingress
+				if direction == "egress" {
+					rules = policy.Spec.Egress
+				}
+				found := false
+				for _, rule := range rules {
+					for _, group := range rule.ToPorts {
+						for _, port := range group.Ports {
+							found = found || (port.Port == test.min && strconv.Itoa(port.EndPort) == test.max && port.Protocol == "UDP")
+						}
+					}
+				}
+				if !found {
+					t.Errorf("%s %s must allow UDP %s-%s", template, direction, test.min, test.max)
+				}
+			}
+		})
+	}
+}
+
+func TestLivekitCoturnRejectsPortsInsideRelayRange(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		overrides []string
+	}{
+		{"udpPort", []string{"coturn.relayPortMin=31078"}},
+		{"nodePort", []string{"coturn.relayPortMin=31079", "coturn.nodePort=31079"}},
+		{"tlsContainerPort", []string{"coturn.tlsContainerPort=49152"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			args := append(append([]string{}, coturnTestValues...), test.overrides...)
+			out, err := renderLivekitChart(t, args...)
+			if err == nil || !strings.Contains(out, "coturn."+test.name+" must be outside the relay range") {
+				t.Fatalf("expected a relay range error for %s, got %v", test.name, err)
 			}
 		})
 	}

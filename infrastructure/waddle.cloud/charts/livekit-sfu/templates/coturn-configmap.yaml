@@ -9,7 +9,7 @@ metadata:
 data:
   turnserver.conf: |
     listening-port={{ $coturn.udpPort }}
-    tls-listening-port={{ $coturn.tlsPort }}
+    tls-listening-port={{ $coturn.tlsContainerPort }}
     realm={{ $coturn.host }}
     server-name={{ $coturn.host }}
     use-auth-secret
@@ -25,14 +25,14 @@ data:
     denied-peer-ip=::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff
     allowed-peer-ip={{ $coturn.peerIP }}
     stale-nonce=600
-    total-quota=200
-    user-quota=8
+    total-quota={{ add1 (sub (int $coturn.relayPortMax) (int $coturn.relayPortMin)) }}
+    user-quota={{ $coturn.userQuota }}
     max-allocate-lifetime={{ $coturn.ttlSeconds }}
     drain-min-allocations=0
     simple-log
     pidfile=/tmp/turnserver.pid
     userdb=/tmp/turndb
-  {{- range list "start.sh" "ready.sh" "drain.sh" }}
+  {{- range list "start.sh" "probe.sh" "drain.sh" }}
   {{ . }}: |
     {{- $.Files.Get (printf "files/coturn/%s" .) | nindent 4 }}
   {{- end }}

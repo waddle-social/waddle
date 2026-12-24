@@ -13,7 +13,7 @@ spec:
     - fromEntities: [ingress, host, remote-node]
       toPorts:
         - ports:
-            - port: {{ .Values.coturn.tlsPort | quote }}
+            - port: {{ .Values.coturn.tlsContainerPort | quote }}
               protocol: TCP
     - fromEntities: [host, remote-node, world]
       toPorts:

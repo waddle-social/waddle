@@ -81,7 +81,7 @@ admits kubelet on this port.
 | `probes.startup.terminationGracePeriodSeconds` | 30 | A startup kill waits at most 30 s. |
 | `probes.readiness.periodSeconds` | 5 | |
 | `probes.readiness.timeoutSeconds` | 3 | |
-| `probes.readiness.failureThreshold` | 2 | At most 13 s after the pod stops answering, it leaves the endpoints of every Service. |
+| `probes.readiness.failureThreshold` | 2 | At most 13 s after the pod stops answering, it leaves the endpoints of every Service that selects the SFU. |
 | `probes.readiness.successThreshold` | 1 | One answer returns it. |
 | `probes.liveness.periodSeconds` | 10 | |
 | `probes.liveness.timeoutSeconds` | 5 | |
@@ -142,11 +142,14 @@ on the probe that reaches the threshold.
 
 ### Readiness: leave the Services quickly
 
-Readiness controls the endpoints of the Services that select the SFU,
-including the RTC NodePorts and, with embedded TURN, the TURN Services. Two
-misses 5 s apart remove the pod 5 to 13 s after it goes silent. `/` fails only
-once the 2 s stats loop has not run for more than 4 s, and two misses are
-needed, so a garbage-collection pause or a short CPU burst does not trip it.
+With embedded TURN, readiness controls the endpoints of every Service of the
+release, including the RTC and TURN NodePorts, not only signalling. With
+coturn enabled, the TURN Services follow coturn's readiness probe.
+
+Two misses 5 s apart remove the pod 5 to 13 s after it goes silent. `/` fails
+only once the 2 s stats loop has not run for more than 4 s, and two misses
+are needed, so a garbage-collection pause or a short CPU burst does not
+trip it.
 
 ### Liveness: restart only a dead process
 
@@ -166,20 +169,26 @@ hours.
 Set `coturn.enabled: true` to run one coturn pod for the release. The SFU
 turns off embedded TURN and advertises coturn over UDP and TLS. The existing
 `<release>-turn-udp` and `<release>-turn` Services select coturn. Route the
-TCP listener on `coturn.tlsPort` through Gateway TLS passthrough and point
-`coturn.host` at the TLS listener and the UDP NodePort. Give each release
+TCP Service port `coturn.tlsPort` through Gateway TLS passthrough and point
+`coturn.host` at the TLS listener and the UDP NodePort. The Service targets
+the named `turn-tls` port, which maps to the unprivileged `coturn.tlsContainerPort`.
+Give each release
 its own hostname, NodePort and Secrets. The UDP Service reuses the
 annotations and traffic policy from `nodePorts.turnUdp`.
 
 | Value | Default | Meaning |
 | --- | --- | --- |
 | `coturn.host`, `coturn.tlsPort` | required | Public TURN hostname and TLS port. The certificate must cover the hostname. |
+| `coturn.tlsContainerPort` | `5349` | In-pod TLS listener. |
 | `coturn.udpPort`, `coturn.nodePort` | required | UDP listener and public NodePort. Set both to the same port. |
 | `coturn.peerIP` | required | Exact IPv4 address of this SFU's advertised UDP media candidate. |
 | `coturn.ttlSeconds` | required | Lifetime of LiveKit's TURN credentials. Match the tenant's `turnTtlSeconds`. |
 | `coturn.auth.existingSecret`, `coturn.auth.secretKey` | required Secret name, `shared-secret` | Secret and key holding the TURN REST shared secret. |
 | `turn.secretName`, `turn.certKey`, `turn.keyKey` | required Secret name, `tls.crt`, `tls.key` | TLS certificate chain and key. |
-| `coturn.relayPortMin`, `coturn.relayPortMax` | `49152`, `49251` | In-pod UDP allocation port range. |
+| `coturn.relayPortMin`, `coturn.relayPortMax` | `49152`, `57343` | Inclusive in-pod UDP allocation port range. |
+| `coturn.userQuota` | `16` | Maximum allocations per TURN user. |
+| `coturn.nodeSelector`, `coturn.tolerations` | `{}`, `[]` | Placement of the coturn pod. |
+| `coturn.securityContext.runAsUser`, `coturn.securityContext.runAsGroup`, `coturn.podSecurityContext.fsGroup` | `65534` | Coturn's process and volume identity. |
 | `coturn.terminationGracePeriodSeconds` | `14400` | Maximum time for shutdown. |
 | `coturn.image.repository`, `coturn.image.tag` | `coturn/coturn`, `4.19.2@sha256:…` | Image pinned by its multi-arch index digest. |
 
@@ -199,9 +208,12 @@ kubectl -n livekit create secret generic tenant-a-turn-auth \
 
 Coturn requires an IPv4 pod address, Cilium policy, `podHostNetwork: false`
 and a single `livekit.rtc.udp_port`. Leave `networkPolicy.enabled` on.
-For a public RTC NodePort, verify the SFU's advertised UDP candidate
-matches `coturn.peerIP`. If you set `livekit.rtc.use_external_ip: false`,
-set `livekit.rtc.node_ip` to the same address as `coturn.peerIP`.
+The SFU advertises the address of the node it runs on. On a multi-node cluster,
+set the SFU's top-level `nodeSelector` to keep it on the node whose advertised
+address matches the fixed `coturn.peerIP`. If the SFU advertises a different
+address, relayed calls fail while both pods are ready. If you set
+`livekit.rtc.use_external_ip: false`, set `livekit.rtc.node_ip` to the same
+address as `coturn.peerIP`.
 
 Coturn advertises its pod IP for UDP allocations and accepts the configured
 SFU IPv4 address as its relay peer. Cilium allows egress to the release's SFU
@@ -211,14 +223,41 @@ release's coturn pods and relay port range. Clients send and receive relayed
 data over their TURN connection to the listener. Relay peers are limited to
 IPv4 unicast and UDP.
 
-The pod runs as a non-root user with a read-only root filesystem. Its only
-added capability is `NET_BIND_SERVICE`. Readiness verifies the TLS
-certificate served by coturn against the image's CA store and `coturn.host`.
+The chart sets the total allocation quota to the number of ports in the range.
+Four allocations per participant during ICE gathering put 100 ports at about
+25 participants. The default gives 8192 ports. A user quota of 16 leaves room
+for two peer connections, two client transports, and overlapping allocations
+during a restart. At 8192 idle TURN/TLS allocations with permissions and
+channels, coturn peaked at about 671 MiB in the Docker capacity check. The
+1 GiB memory limit leaves room for queued media and traffic bursts.
+
+Coturn uses the release's `imagePullSecrets` and runs as a non-root user with
+a read-only root filesystem. The pinned `turnserver` binary has a file
+capability for `NET_BIND_SERVICE`. The container retains it so Linux can
+execute the binary. Both listeners use unprivileged ports.
+
+### Coturn probes
+
+Timings are set in `coturn.probes`.
+
+| Probe | Check | Default timing |
+| --- | --- | --- |
+| Startup | UDP Binding response and a TLS handshake | 24 misses, 5 s apart, with a 4 s timeout |
+| Readiness | TLS handshake | 2 misses, 5 s apart, with a 4 s timeout |
+| Liveness | UDP Binding response from coturn | 7 misses, 10 s apart, with a 3 s timeout |
+
+Startup allows time for both listeners to come up. Readiness checks that the
+TLS listener completes a handshake. Certificate trust and expiry do not affect
+pod readiness or remove the UDP endpoint. TURN/TLS clients still verify the
+certificate. Liveness checks that coturn can answer a local UDP Binding
+request and tolerates brief stalls. Startup and liveness each give a probe
+kill 10 s, independent of the four-hour drain.
+
 Coturn checks the mounted TLS certificate every 60 seconds
 (`COTURN_CERT_POLL_SECONDS`) and reloads a renewed certificate and its key
 with SIGUSR2 while active allocations continue.
 
-### Drain and qualification
+### Drain and trial
 
 On pod termination, `preStop` sends SIGUSR1 and waits for coturn to exit.
 Coturn stops admitting new allocations while active allocations can continue
@@ -229,11 +268,37 @@ config, TURN routes or Secrets in a maintenance window. For a shared secret
 rotation, update the Secret, restart both the SFU and coturn so they read it,
 and update the tenant's copy to match. Verify both Services after a rollout.
 
-From `infrastructure/waddle.cloud`, run
-`bash scripts/coturn-trial/qualify-coturn.sh` to check the rendered setup in
-Docker. The trial checks authenticated two-way UDP relay over TURN/UDP
-and TURN/TLS, rejected credentials and peers, and active allocations during
+From `infrastructure/waddle.cloud`, run `bash scripts/coturn-trial/trial.sh`.
+The isolated Docker trial checks authenticated two-way relay and allocation
+with peer permission over UDP and TLS. It also checks rejected credentials
+and peers, TLS certificate verification, and active allocations during
 certificate renewal and drain.
+
+### Check a deployed release
+
+Use `--allocate-only` to check authentication, Allocate and CreatePermission
+over UDP or TLS. Set `--peer` to the SFU's advertised UDP IP and port. The
+command reports that relayed media was not checked.
+
+Run this from `infrastructure/waddle.cloud` with OpenSSL 4.0 or newer and
+the release's shared secret file. OpenSSL reads the key from the file.
+
+```bash
+(
+  set -euo pipefail
+  secret_file=/secure/path/tenant-a-turn-secret
+  TURN_USERNAME="$(( $(date +%s) + 60 )):turn-check"
+  TURN_PASSWORD="$(printf '%s' "$TURN_USERNAME" |
+    openssl mac -digest SHA1 -macopt "keyfile:$secret_file" -binary HMAC |
+    openssl base64 -A)"
+  export TURN_USERNAME TURN_PASSWORD
+  bash scripts/verify-turn-udp-relay.sh --allocate-only --transport tls \
+    --addr turn.a.example:443 --peer 192.0.2.17:30884
+)
+```
+
+For UDP, use `--transport udp` and the release's advertised UDP port. For
+TLS with a private CA, pass `--ca /path/to/ca.pem`.
 
 For a tenant rollout, verify SFU-to-relay connectivity and TURN from a
 restricted network on web and Android.

@@ -1,7 +1,8 @@
 # LiveKit v1.13.11 maintenance upgrade (#1532)
 
 This is a single-pod, in-place upgrade. Embedded TURN remains configured as
-before; shared coturn (#1447) and client SDK updates are separate work.
+before. The per-release coturn component (#1447) and client SDK updates are
+separate work.
 
 ## Before the maintenance window
 

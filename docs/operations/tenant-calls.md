@@ -764,8 +764,8 @@ contains these components (also listed in its `Chart.yaml` annotations):
 
 Each companion has its own `enabled` value once it is added. Leave
 `store.enabled` off until the SFU can use the store (#1535). Each SFU has its
-own store. The store's failover covers a store restart on a running node.
-[How the store works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)
+own store, never shared, and it protects against a store restart, not the loss
+of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
 
 Provide the cluster, DNS, certificates, Gateway/routes and R2 bucket
 separately. The chart installs a
@@ -929,16 +929,17 @@ spec:
 
 ```sh
 kubectl -n waddle-next create secret generic a-example-secrets \
-  --from-file=livekit-api-secret=/secure/path/tenant-a-api-secret \
-  --from-file=livekit-webhook-secret=/secure/path/tenant-a-webhook-secret \
-  --from-file=livekit-turn-secret=/secure/path/tenant-a-turn-secret
+  --from-literal=livekit-api-secret="$(openssl rand -hex 32)" \
+  --from-literal=livekit-webhook-secret="$(openssl rand -hex 32)" \
+  --from-literal=livekit-turn-secret="$(openssl rand -hex 32)"
 ```
 
-Use the API and webhook values configured for the tenant's LiveKit and the
-TURN secret file provisioned for its coturn. The `*File` names in
-`spec.calls.sfu` must be keys of the Secret. If a key is missing, the operator
-reports `SecretsReady=False` (`SecretKeysMissing`). For rotation, follow
-[Rollout](#rollout).
+(Use the values your tenant's `livekit-server` and coturn are configured with;
+the commands above only show the key names.) The `*File` names in `spec.calls.sfu`
+must be keys of the Secret: the operator reports `SecretsReady=False`
+(`SecretKeysMissing`) on the tenant when one is not. To rotate, update the
+Secret and wait for the mounted files to refresh and the full tenant resync,
+as described in the Rollout section below.
 
 ### What runs on the dedicated SFU
 

@@ -1,5 +1,5 @@
 {{- $coturn := .Values.coturn -}}
-{{- $embedded := and (not $coturn.enabled) .Values.livekit.turn.enabled -}}
+{{- $embedded := include "livekit-sfu.embeddedTurnEnabled" . -}}
 {{- if .Values.fullnameOverride -}}
 {{- fail "fullnameOverride is not supported: resource names are scoped to the release" -}}
 {{- end -}}
@@ -17,6 +17,9 @@
 {{- $probeSets := dict "probes" .Values.probes -}}
 {{- if .Values.store.enabled -}}
 {{- $_ := set $probeSets "store.probes" .Values.store.probes -}}
+{{- end -}}
+{{- if $coturn.enabled -}}
+{{- $_ := set $probeSets "coturn.probes" $coturn.probes -}}
 {{- end -}}
 {{- range $path, $probes := $probeSets -}}
 {{- range $name := list "startup" "readiness" "liveness" -}}
@@ -108,12 +111,6 @@
 {{- if and .Values.livekit.rtc.udp_port (lt (int .Values.livekit.rtc.udp_port) 1024) (not $canBindPrivileged) -}}
 {{- fail "livekit.rtc.udp_port below 1024 requires securityContext.capabilities.add to include NET_BIND_SERVICE" -}}
 {{- end -}}
-{{- if and (not $coturn.enabled) .Values.livekit.turn.tls_port (lt (int .Values.livekit.turn.tls_port) 1024) (not $canBindPrivileged) -}}
-{{- fail "livekit.turn.tls_port below 1024 requires securityContext.capabilities.add to include NET_BIND_SERVICE" -}}
-{{- end -}}
-{{- if and (not $coturn.enabled) .Values.livekit.turn.udp_port (lt (int .Values.livekit.turn.udp_port) 1024) (not $canBindPrivileged) -}}
-{{- fail "livekit.turn.udp_port below 1024 requires securityContext.capabilities.add to include NET_BIND_SERVICE" -}}
-{{- end -}}
 {{- /* An explicit zero disables that RTC listener; omission must not choose it. */ -}}
 {{- if and .Values.nodePorts.rtc.enabled (not .Values.livekit.rtc.tcp_port) (ne (toString .Values.livekit.rtc.tcp_port) "0") -}}
 {{- fail "livekit.rtc.tcp_port is required when nodePorts.rtc.enabled=true" -}}
@@ -139,26 +136,33 @@
 {{- if and .Values.nodePorts.rtc.enabled .Values.nodePorts.rtc.udp (or (lt (int .Values.nodePorts.rtc.udp) $nodePortMin) (gt (int .Values.nodePorts.rtc.udp) $nodePortMax)) -}}
 {{- fail "nodePorts.rtc.udp must be inside the Kubernetes NodePort range 30000-32767" -}}
 {{- end -}}
-{{- if and (not $coturn.enabled) .Values.nodePorts.turnUdp.enabled (not (and $embedded .Values.livekit.turn.udp_port)) -}}
+{{- if and (not .Values.livekit.rtc.udp_port) (not (and .Values.livekit.rtc.port_range_start .Values.livekit.rtc.port_range_end)) -}}
+{{- fail "livekit-sfu requires either livekit.rtc.udp_port or livekit.rtc.port_range_start/livekit.rtc.port_range_end" -}}
+{{- end -}}
+{{- if not $coturn.enabled -}}
+{{- if and .Values.livekit.turn.tls_port (lt (int .Values.livekit.turn.tls_port) 1024) (not $canBindPrivileged) -}}
+{{- fail "livekit.turn.tls_port below 1024 requires securityContext.capabilities.add to include NET_BIND_SERVICE" -}}
+{{- end -}}
+{{- if and .Values.livekit.turn.udp_port (lt (int .Values.livekit.turn.udp_port) 1024) (not $canBindPrivileged) -}}
+{{- fail "livekit.turn.udp_port below 1024 requires securityContext.capabilities.add to include NET_BIND_SERVICE" -}}
+{{- end -}}
+{{- if and .Values.nodePorts.turnUdp.enabled (not (and $embedded .Values.livekit.turn.udp_port)) -}}
 {{- fail "nodePorts.turnUdp.enabled=true requires livekit.turn.enabled=true and livekit.turn.udp_port to be set" -}}
 {{- end -}}
-{{- if and (not $coturn.enabled) .Values.nodePorts.turnUdp.enabled (not .Values.nodePorts.turnUdp.udp) -}}
+{{- if and .Values.nodePorts.turnUdp.enabled (not .Values.nodePorts.turnUdp.udp) -}}
 {{- fail "nodePorts.turnUdp.udp is required when nodePorts.turnUdp.enabled=true" -}}
 {{- end -}}
-{{- if and (not $coturn.enabled) .Values.nodePorts.turnUdp.enabled .Values.livekit.turn.udp_port .Values.nodePorts.turnUdp.udp (ne (int .Values.nodePorts.turnUdp.udp) (int .Values.livekit.turn.udp_port)) -}}
+{{- if and .Values.nodePorts.turnUdp.enabled .Values.livekit.turn.udp_port .Values.nodePorts.turnUdp.udp (ne (int .Values.nodePorts.turnUdp.udp) (int .Values.livekit.turn.udp_port)) -}}
 {{- fail "nodePorts.turnUdp.udp must match livekit.turn.udp_port so LiveKit advertises a reachable TURN/UDP port" -}}
 {{- end -}}
-{{- if and (not $coturn.enabled) .Values.nodePorts.turnUdp.enabled .Values.nodePorts.turnUdp.udp (or (lt (int .Values.nodePorts.turnUdp.udp) $nodePortMin) (gt (int .Values.nodePorts.turnUdp.udp) $nodePortMax)) -}}
+{{- if and .Values.nodePorts.turnUdp.enabled .Values.nodePorts.turnUdp.udp (or (lt (int .Values.nodePorts.turnUdp.udp) $nodePortMin) (gt (int .Values.nodePorts.turnUdp.udp) $nodePortMax)) -}}
 {{- fail "nodePorts.turnUdp.udp must be inside the Kubernetes NodePort range 30000-32767" -}}
 {{- end -}}
 {{- if and $embedded .Values.livekit.turn.udp_port (not .Values.podHostNetwork) (not .Values.nodePorts.turnUdp.enabled) -}}
 {{- fail "livekit.turn.udp_port is set but nodePorts.turnUdp.enabled=false (and podHostNetwork=false): the embedded TURN/UDP listener would have no NodePort, so LiveKit advertises a udp relay candidate clients cannot reach and calls silently fall back to the TCP/443 relay. Set nodePorts.turnUdp.enabled=true, enable podHostNetwork, or unset livekit.turn.udp_port." -}}
 {{- end -}}
-{{- if and (or .Values.nodePorts.rtc.enabled .Values.nodePorts.turnUdp.enabled) (not .Values.podHostNetwork) (not .Values.livekit.rtc.use_external_ip) (not $coturn.enabled) -}}
+{{- if and (or .Values.nodePorts.rtc.enabled .Values.nodePorts.turnUdp.enabled) (not .Values.podHostNetwork) (not .Values.livekit.rtc.use_external_ip) -}}
 {{- fail "media NodePorts are exposed (nodePorts.rtc/turnUdp) without hostNetwork but livekit.rtc.use_external_ip=false: LiveKit would advertise its in-cluster pod IP in ICE candidates, so external clients cannot reach the SFU or the TURN relay. Set livekit.rtc.use_external_ip=true." -}}
-{{- end -}}
-{{- if and (not .Values.livekit.rtc.udp_port) (not (and .Values.livekit.rtc.port_range_start .Values.livekit.rtc.port_range_end)) -}}
-{{- fail "livekit-sfu requires either livekit.rtc.udp_port or livekit.rtc.port_range_start/livekit.rtc.port_range_end" -}}
 {{- end -}}
 {{- if and $embedded (not .Values.livekit.turn.domain) -}}
 {{- fail "livekit.turn.domain is required when turn.enabled=true" -}}
@@ -183,6 +187,7 @@
 {{- end -}}
 {{- if and $embedded .Values.livekit.turn.tls_port (not .Values.livekit.turn.external_tls) (not .Values.turn.secretName) -}}
 {{- fail "turn.secretName is required when livekit.turn.tls_port is set and livekit.turn.external_tls=false" -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.webhook.enabled (eq (len .Values.webhook.urls) 0) -}}
 {{- fail "webhook.urls is required when webhook.enabled=true" -}}
@@ -221,10 +226,19 @@
 {{- if or (hasPrefix "127." (toString $coturn.peerIP)) (not (regexMatch (printf "^([1-9][0-9]?|1[0-9]{2}|2[01][0-9]|22[0-3])([.]%s){3}$" $octet) (toString $coturn.peerIP))) -}}
 {{- fail "coturn.peerIP must be a single non-loopback unicast IPv4 address" -}}
 {{- end -}}
-{{- range $field, $limits := dict "udpPort" (list 1 65535) "tlsPort" (list 1 65535) "nodePort" (list $nodePortMin $nodePortMax) "ttlSeconds" (list 1 86400) "relayPortMin" (list 1024 65535) "relayPortMax" (list 1024 65535) "terminationGracePeriodSeconds" (list 1 2147483647) -}}
+{{- range $field, $limits := dict "udpPort" (list 1 65535) "tlsPort" (list 1 65535) "tlsContainerPort" (list 1024 65535) "userQuota" (list 1 65535) "nodePort" (list $nodePortMin $nodePortMax) "ttlSeconds" (list 1 86400) "relayPortMin" (list 1024 65535) "relayPortMax" (list 1024 65535) "terminationGracePeriodSeconds" (list 1 2147483647) -}}
 {{- $value := toString (index $coturn $field) -}}
 {{- if or (not (regexMatch "^[1-9][0-9]*$" $value)) (lt (int $value) (first $limits)) (gt (int $value) (last $limits)) -}}
 {{- fail (printf "coturn.%s must be an integer in %d-%d" $field (first $limits) (last $limits)) -}}
+{{- end -}}
+{{- end -}}
+{{- if lt (int $coturn.relayPortMax) (int $coturn.relayPortMin) -}}
+{{- fail "coturn.relayPortMin and coturn.relayPortMax must form an ordered range" -}}
+{{- end -}}
+{{- range $field := list "udpPort" "nodePort" "tlsContainerPort" -}}
+{{- $port := int (index $coturn $field) -}}
+{{- if and (ge $port (int $coturn.relayPortMin)) (le $port (int $coturn.relayPortMax)) -}}
+{{- fail (printf "coturn.%s must be outside the relay range" $field) -}}
 {{- end -}}
 {{- end -}}
 {{- if ne (int $coturn.udpPort) (int $coturn.nodePort) -}}
@@ -232,12 +246,6 @@
 {{- end -}}
 {{- if and .Values.nodePorts.rtc.enabled (or (eq (int $coturn.nodePort) (int .Values.nodePorts.rtc.udp)) (eq (int $coturn.nodePort) (int .Values.nodePorts.rtc.tcp))) -}}
 {{- fail "coturn.nodePort must differ from this release's RTC NodePorts" -}}
-{{- end -}}
-{{- if lt (int $coturn.relayPortMax) (int $coturn.relayPortMin) -}}
-{{- fail "coturn.relayPortMin and coturn.relayPortMax must form an ordered range" -}}
-{{- end -}}
-{{- if and (ge (int $coturn.udpPort) (int $coturn.relayPortMin)) (le (int $coturn.udpPort) (int $coturn.relayPortMax)) -}}
-{{- fail "coturn.udpPort must be outside the relay range" -}}
 {{- end -}}
 {{- if or (lt (int .Values.livekit.rtc.udp_port) 1) (gt (int .Values.livekit.rtc.udp_port) 65535) -}}
 {{- fail "livekit.rtc.udp_port must be a single port in 1-65535 when coturn.enabled=true" -}}

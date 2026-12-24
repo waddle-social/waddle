@@ -54,12 +54,12 @@ ln -s ..data/tls.key "$fixture/tls/tls.key"
 
 media_port=30882
 udp_port=30478
-tls_port=443
+tls_service_port=443
 render() {
   helm template trial charts/livekit-sfu -f cmd/testdata/livekit-sfu/baseline.yaml \
     --set apiKeys.existingSecret=trial-api-keys \
     --set coturn.enabled=true,coturn.host=localhost,coturn.udpPort="$udp_port",coturn.nodePort="$udp_port" \
-    --set coturn.tlsPort="$tls_port",coturn.ttlSeconds=3600,coturn.auth.existingSecret=trial-auth \
+    --set coturn.tlsPort="$tls_service_port",coturn.ttlSeconds=3600,coturn.auth.existingSecret=trial-auth \
     --set livekit.rtc.udp_port="$media_port",coturn.peerIP="$1"
 }
 
@@ -82,7 +82,7 @@ for _ in allowed denied; do
   peer_ips+=("$(container_ip "$created")")
 done
 render "${peer_ips[0]}" >"$fixture/rendered.yaml"
-for file in turnserver.conf start.sh ready.sh drain.sh; do
+for file in turnserver.conf start.sh probe.sh drain.sh; do
   yq -er "select(.kind == \"ConfigMap\") | .data.\"$file\" | select(. != null)" \
     "$fixture/rendered.yaml" >"$fixture/base/$file"
 done
@@ -99,32 +99,39 @@ load_command() {
 load_command .command
 # shellcheck disable=SC2016
 create_container --user 65534:65534 --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
-  --security-opt no-new-privileges --tmpfs /tmp:rw,mode=1777,size=16m \
+  --sysctl net.ipv4.ip_unprivileged_port_start=1024 --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,mode=1777,size=16m \
   --volume "$fixture/base:/etc/coturn/base:ro" \
   --volume "$fixture/tls:/etc/coturn/tls:ro" \
   --volume "$fixture/shared:/etc/coturn/shared:ro" \
-  --env SSL_CERT_FILE=/etc/coturn/tls/tls.crt --env COTURN_CERT_POLL_SECONDS=1 \
+  --env COTURN_CERT_POLL_SECONDS=1 \
   --entrypoint /bin/sh "$image" \
   -ec 'export POD_IP="$(hostname -i)"; exec "$@"' sh "${rendered_command[@]}"
 turn="$created"
 docker start "$turn" >/dev/null
 turn_ip="$(container_ip "$turn")"
 deadline=$((SECONDS + 10))
-load_command .readinessProbe.exec.command
+load_command .startupProbe.exec.command
 until docker exec --env POD_IP="$turn_ip" "$turn" "${rendered_command[@]}"; do
   if (( SECONDS >= deadline )) || [[ "$(docker inspect -f '{{.State.Running}}' "$turn")" != true ]]; then
-    echo "coturn failed its rendered readiness check" >&2
+    echo "coturn failed its rendered startup check" >&2
     exit 1
   fi
   sleep 0.2
 done
+
+for check in readiness liveness; do
+  load_command ".${check}Probe.exec.command"
+  docker exec --env POD_IP="$turn_ip" "$turn" "${rendered_command[@]}"
+done
+tls_container_port="$(yq -er "$container_query | .ports[] | select(.name == \"turn-tls\") | .containerPort" "$fixture/rendered.yaml")"
 
 create_container --volume "$fixture/bin:/fixture/bin:ro" \
   --volume "$fixture/tls:/fixture/tls" \
   --volume "$fixture/shared:/fixture/shared:ro" \
   --volume "$fixture/drain:/fixture/drain" \
   --env TURNPROBE_TEST_UDP_ADDR="$turn_ip:$udp_port" \
-  --env TURNPROBE_TEST_TLS_ADDR="$turn_ip:$tls_port" \
+  --env TURNPROBE_TEST_TLS_ADDR="$turn_ip:$tls_container_port" \
   --env TURNPROBE_TEST_PEER="${peer_ips[0]}:$media_port" \
   --env TURNPROBE_TEST_DENIED_PEER="${peer_ips[1]}:$media_port" \
   --env TURNPROBE_TEST_CA=/fixture/tls/initial/tls.crt \
@@ -168,7 +175,11 @@ while [[ "$(docker inspect -f '{{.State.Running}}' "$turn")" == true ]]; do
   fi
   sleep 0.2
 done
-[[ "$(docker inspect -f '{{.State.ExitCode}}' "$turn")" == 0 ]]
+exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$turn")"
+if [[ "$exit_code" != 0 ]]; then
+  echo "coturn exited with code $exit_code after the drain" >&2
+  exit 1
+fi
 docker logs "$turn" >"$fixture/turn.log" 2>&1
 if grep -Fq -f "$fixture/shared/shared-secret" "$fixture/turn.log"; then
   echo "coturn logged the trial shared secret" >&2

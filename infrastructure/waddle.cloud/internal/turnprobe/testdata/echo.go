@@ -1,6 +1,6 @@
 //go:build ignore
 
-// The isolated qualification peer echoes UDP only inside its Docker network.
+// The isolated trial peer echoes UDP only inside its Docker network.
 package main
 
 import (

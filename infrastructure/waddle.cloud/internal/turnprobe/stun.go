@@ -1,7 +1,6 @@
-// Package turnprobe qualifies authenticated TURN relay traffic (RFC 8656).
-// Its lower-level STUN Binding helpers check listener reachability only;
-// VerifyRelay additionally proves authentication, allocation, permission,
-// channel setup and bidirectional payload delivery to a controlled peer.
+// Package turnprobe checks TURN listener reachability and authenticated relay traffic.
+// VerifyRelay checks allocation and peer permission, with an optional
+// bidirectional payload exchange through a controlled echo peer.
 package turnprobe
 
 import (

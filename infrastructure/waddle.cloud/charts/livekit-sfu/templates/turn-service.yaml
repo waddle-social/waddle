@@ -1,4 +1,4 @@
-{{- if or .Values.coturn.enabled (and .Values.livekit.turn.enabled .Values.livekit.turn.tls_port) }}
+{{- if or .Values.coturn.enabled (and (include "livekit-sfu.embeddedTurnEnabled" .) .Values.livekit.turn.tls_port) }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -13,9 +13,5 @@ spec:
       targetPort: turn-tls
       protocol: TCP
   selector:
-    {{- if .Values.coturn.enabled }}
-    {{- include "livekit-sfu.coturn.selectorLabels" . | nindent 4 }}
-    {{- else }}
-    {{- include "livekit-sfu.selectorLabels" . | nindent 4 }}
-    {{- end }}
+    {{- include "livekit-sfu.turnSelectorLabels" . | nindent 4 }}
 {{- end }}

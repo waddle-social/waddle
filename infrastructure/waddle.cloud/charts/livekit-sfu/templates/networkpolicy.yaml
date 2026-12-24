@@ -1,7 +1,7 @@
 {{- if .Values.networkPolicy.enabled -}}
 {{- $rtc := .Values.livekit.rtc -}}
 {{- $turn := .Values.livekit.turn -}}
-{{- $embedded := and (not .Values.coturn.enabled) $turn.enabled -}}
+{{- $embedded := include "livekit-sfu.embeddedTurnEnabled" . -}}
 {{- $webhooks := list -}}
 {{- $external := false -}}
 {{- if .Values.webhook.enabled -}}
