@@ -27,8 +27,9 @@ impl XmppRuntime {
     /// results, mediated invitations, PEP events, calls, then general messaging. Unrecognised stanzas fall through to
     /// [`ClientEvent::UnhandledStanza`].
     ///
-    /// Every routed message, presence and MAM result also feeds the
-    /// runtime's [`crate::display_names::DisplayNameDirectory`].
+    /// Every routed message and presence also feeds the runtime's
+    /// [`crate::display_names::DisplayNameDirectory`]. MAM results do not:
+    /// only those a query accepted do (see `run_mam_query`).
     pub fn handle_app_stanza(&mut self, element: &minidom::Element) -> Vec<ClientEvent> {
         let events = self.route_app_stanza(element);
         for event in &events {

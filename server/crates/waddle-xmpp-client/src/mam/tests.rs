@@ -896,6 +896,70 @@ mod query {
         assert_lag_invalidates_page(true).await;
     }
 
+    fn archived_by(query_id: &str, mam_id: &str, author: &str, nick: &str) -> ArchivedMessage {
+        let element: Element = format!(
+            "<message xmlns='jabber:client' from='room@muc.example.com' to='alice@example.com/res'>\
+             <result xmlns='urn:xmpp:mam:2' queryid='{query_id}' id='{mam_id}'>\
+               <forwarded xmlns='urn:xmpp:forward:0'>\
+                 <delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00:00Z'/>\
+                 <message xmlns='jabber:client' type='groupchat' from='room@muc.example.com/{author}'>\
+                   <body>hi</body>\
+                   <x xmlns='http://jabber.org/protocol/muc#user'><item jid='{author}@example.com/phone'/></x>\
+                   <nick xmlns='http://jabber.org/protocol/nick'>{nick}</nick>\
+                 </message>\
+               </forwarded>\
+             </result></message>"
+        )
+        .parse()
+        .expect("mam result");
+        super::super::parse_mam_result(&element).expect("archived message")
+    }
+
+    /// XEP-0313 §Security Considerations: only the results a query accepted
+    /// teach display names; an unsolicited one is disregarded.
+    #[tokio::test]
+    async fn a_history_query_teaches_display_names_only_from_accepted_results() {
+        let (handle, mut cmd_rx, evt_tx) = make_handle();
+        tokio::spawn(async move {
+            let cmd = cmd_rx.recv().await.expect("driver received cmd");
+            let XmppCommand::SendIq { stanza, responder } = cmd else {
+                panic!("unexpected command");
+            };
+            let query_id = stanza
+                .get_child("query", MAM_NS)
+                .and_then(|q| q.attr("queryid"))
+                .expect("queryid")
+                .to_string();
+            let iq_id = stanza.attr("id").expect("iq id").to_string();
+            let events = [
+                archived_by(&query_id, "mam-0", "alice", "Alice Liddell"),
+                archived_by("some-other-query", "mam-1", "mallory", "Mallory"),
+            ];
+            for archived in events {
+                evt_tx
+                    .send(ClientEvent::MamResult(Box::new(archived)))
+                    .expect("broadcast");
+            }
+            responder
+                .send(Ok(build_fin_iq(&iq_id, "mam-0", "mam-0", 1)))
+                .expect("responder");
+        });
+        timeout(
+            Duration::from_secs(2),
+            handle.fetch_room_history("room@muc.example.com", 50, None),
+        )
+        .await
+        .expect("query resolves")
+        .expect("page");
+        let alice: jid::BareJid = "alice@example.com".parse().expect("jid");
+        let mallory: jid::BareJid = "mallory@example.com".parse().expect("jid");
+        assert_eq!(
+            handle.display_name(&alice).as_deref(),
+            Some("Alice Liddell")
+        );
+        assert_eq!(handle.display_name(&mallory), None);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn fetch_room_history_collects_results_then_resolves_on_fin() {
         let (handle, mut cmd_rx, evt_tx) = make_handle();

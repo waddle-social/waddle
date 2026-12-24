@@ -820,6 +820,12 @@ async fn run_mam_query(
         .await
         .map_err(|_| ClientError::Disconnected)??;
 
+    // Only results the collector accepted (this query's id, from the queried
+    // archive) may teach display names; an unsolicited result is disregarded.
+    for archived in &messages {
+        handle.display_names().observe_archived(archived);
+    }
+
     let (rsm, is_complete) = parse_fin_from_iq_result(&fin_el);
 
     Ok(MamPage {
