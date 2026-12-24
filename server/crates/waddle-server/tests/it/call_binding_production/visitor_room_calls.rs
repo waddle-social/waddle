@@ -163,6 +163,10 @@ impl Visit {
         self.livekit.set_live(call, participants);
     }
 
+    pub(super) fn clear_reported_rooms(&self) {
+        self.livekit.list(Vec::new());
+    }
+
     pub(super) fn removed_from_sfu(&self) -> Vec<Identity> {
         self.livekit.removed.lock().expect("removals").clone()
     }
@@ -823,7 +827,7 @@ async fn report_at(
 }
 
 /// LiveKit's report that the call's room is closed.
-async fn room_finished(app: &axum::Router) {
+pub(super) async fn room_finished(app: &axum::Router) {
     let status = deliver_audit_webhook(
         app,
         serde_json::json!({

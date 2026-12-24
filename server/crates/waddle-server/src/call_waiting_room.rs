@@ -1,17 +1,31 @@
 //! The waiting-room gate and the accounts admitted for one call.
 
+pub(crate) mod delivery;
 pub(crate) mod expiry;
 pub(crate) mod knock;
 pub(crate) mod moderation;
 
 use jid::{BareJid, DomainPart};
+use opentelemetry::trace::TraceId;
+use tokio::sync::Notify;
 use waddle_sfu::{CallRoomOwner, Identity};
 use waddle_xmpp::muc::WaitingRoomLevel;
 
+use crate::audit_trail::{
+    AuditActor, AuditRecord, AuditTrailStore, AuthorizedParticipant, CallAuditEvent,
+};
 use crate::call_binding::{
     BindingId, CallBinding, CallBindingError, CallBindingStore, CallWaitingRoom,
 };
 use crate::db::WriteTransaction;
+
+/// Wakes notice delivery. A transition signals just before it commits, so a
+/// pass can miss it; the next tick finds it.
+pub(crate) static NOTICE_WAKE: Notify = Notify::const_new();
+
+pub(crate) fn signal() {
+    NOTICE_WAKE.notify_waiters();
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountStanding {
@@ -91,20 +105,51 @@ impl AdmissionGate {
     pub(crate) fn remember(
         self,
         tx: &mut WriteTransaction<'_, '_>,
-        binding: BindingId,
-        identity: &Identity,
+        binding: &CallBinding,
+        participant: &AuthorizedParticipant,
         now_ms: i64,
+        trace: Option<TraceId>,
     ) -> Result<(), CallBindingError> {
         if matches!(self, Self::Room(_)) {
-            let account = identity.as_jid().to_bare();
-            tx.execute(
-                "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms) \
-                 VALUES (?, ?, 'admitted', ?) ON CONFLICT (binding_id, account) DO UPDATE SET \
-                 state='admitted', waiting_device=NULL, expires_at_ms=NULL, \
-                 changed_at_ms=MAX(call_waiting_room.changed_at_ms, excluded.changed_at_ms) \
-                 WHERE call_waiting_room.state<>'admitted'",
-                crate::db_params![binding.to_string(), account.as_str(), now_ms],
+            let device = participant.identity.as_jid();
+            let account = device.to_bare();
+            let key = binding.id.to_string();
+            let closed = tx.execute(
+                "UPDATE call_waiting_room SET state='admitted',
+                 waiter_notice=CASE WHEN waiting_device<>?1 THEN 'granted' END,
+                 waiter_device=CASE WHEN waiting_device<>?1 THEN waiting_device END,
+                 moderator_notice='withdrawn', waiting_device=NULL, expires_at_ms=NULL,
+                 changed_at_ms=MAX(changed_at_ms, ?2)
+                 WHERE binding_id=?3 AND account=?4 AND state='waiting'",
+                crate::db_params![device.as_str(), now_ms, &key, account.as_str()],
             )?;
+            if closed == 1 {
+                AuditTrailStore::append(
+                    tx,
+                    &AuditRecord::for_binding(
+                        now_ms,
+                        binding,
+                        trace,
+                        CallAuditEvent::KnockWithdrawn {
+                            actor: AuditActor::Participant(participant.subject.clone()),
+                            subject: None,
+                        },
+                    )?,
+                )?;
+                signal();
+                return Ok(());
+            }
+            let changed = tx.execute(
+                "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms)
+                 VALUES (?, ?, 'admitted', ?) ON CONFLICT (binding_id, account) DO UPDATE SET
+                 state='admitted', waiter_device=NULL, waiter_notice=NULL, moderator_notice=NULL,
+                 changed_at_ms=MAX(call_waiting_room.changed_at_ms, excluded.changed_at_ms)
+                 WHERE call_waiting_room.state<>'admitted'",
+                crate::db_params![key, account.as_str(), now_ms],
+            )?;
+            if changed != 0 {
+                signal();
+            }
         }
         Ok(())
     }

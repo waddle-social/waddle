@@ -12,7 +12,6 @@ use waddle_xmpp::{StanzaErrorCondition, XmppError};
 use super::room_call_mute_all::{command_missing, recheck_moderator, require_moderator};
 use super::room_call_selection::{prompt, selection};
 use crate::call_waiting_room::moderation::{Decision, Outcome, Selection, SelectionScope};
-use crate::server::routes::websocket::waiting_room_gate::LOCKED_JOIN_TEXT;
 use crate::server::routes::websocket::WebSocketState;
 
 const PERSON: &str = "person";
@@ -100,7 +99,7 @@ async fn execute(
         }
         return Ok(prompt(ctx.command, field));
     };
-    let selected: Selection = selected.parse().map_err(|_| command_missing())?;
+    let selected: Selection = selected.parse().map_err(|_| stale())?;
     let host = recheck_moderator(&state, &room, &requester, host.binding.id)
         .await
         .map_err(hide_moderator_refusal)?;
@@ -113,8 +112,10 @@ async fn execute(
         })?;
 
     match decision {
-        Decision::Missing => Err(command_missing()),
-        Decision::Locked => Err(XmppError::forbidden(Some(LOCKED_JOIN_TEXT.to_owned()))),
+        Decision::Missing => Err(stale()),
+        Decision::Locked => Err(XmppError::forbidden(Some(
+            "The call is locked. Unlock it to admit people.".into(),
+        ))),
         Decision::Answered {
             device: _device,
             outcome,
@@ -127,6 +128,12 @@ async fn execute(
             })],
         }),
     }
+}
+
+fn stale() -> XmppError {
+    XmppError::item_not_found(Some(
+        "This person is no longer waiting or cannot be admitted.".into(),
+    ))
 }
 
 fn hide_moderator_refusal(error: XmppError) -> XmppError {

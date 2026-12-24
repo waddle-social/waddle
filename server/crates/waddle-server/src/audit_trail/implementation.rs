@@ -264,6 +264,8 @@ pub enum CallAuditEvent {
     },
     KnockWithdrawn {
         actor: AuditActor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<CallParticipant>,
     },
     /// The durable removal decision and its provider ejections commit together.
     HostRemove {
@@ -314,7 +316,7 @@ impl CallAuditEvent {
             | Self::KnockAdmitted { actor, .. }
             | Self::KnockDenied { actor, .. }
             | Self::KnockExpired { actor, .. }
-            | Self::KnockWithdrawn { actor }
+            | Self::KnockWithdrawn { actor, .. }
             | Self::HostRemove { actor, .. }
             | Self::HostMuteAll { actor, .. } => actor,
         }
@@ -355,8 +357,8 @@ impl CallAuditEvent {
             | Self::HostLock { .. }
             | Self::HostUnlock { .. }
             | Self::HostRaiseWaitingRoom { .. }
-            | Self::Knock { .. }
-            | Self::KnockWithdrawn { .. } => (None, &[][..]),
+            | Self::Knock { .. } => (None, &[][..]),
+            Self::KnockWithdrawn { subject, .. } => (subject.as_ref(), &[][..]),
         };
         subject
             .into_iter()

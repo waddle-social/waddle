@@ -469,6 +469,15 @@ pub fn spawn_durable_call_maintenance(
     stop
 }
 
+/// Run the same bounded admission notice pass as the production loop.
+#[cfg(feature = "test-support")]
+pub async fn run_admission_notice_pass(
+    state: &Arc<WebSocketState>,
+    manager: &Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
+    manager.admission_notice_pass_for_test(state).await;
+}
+
 /// Mount the real LiveKit webhook route in a manager-enabled fixture.
 #[cfg(feature = "test-support")]
 pub fn livekit_webhook_router(state: Arc<WebSocketState>) -> axum::Router {

@@ -177,7 +177,10 @@ pub(crate) fn decide(
     request: Request,
     now: i64,
     trace: Option<TraceId>,
-    audit_people: impl FnOnce(&CallId, &FullJid) -> Option<(AuditActor, CallParticipant)>,
+    audit_people: impl FnOnce(
+        &CallId,
+        &FullJid,
+    ) -> Result<(AuditActor, CallParticipant), CallBindingError>,
 ) -> Result<Decision, CallBindingError> {
     let Some(binding) = CallBindingStore::live_binding_in(tx, &expected.call_id)?
         .filter(|binding| binding.id == expected.id)
@@ -201,9 +204,7 @@ pub(crate) fn decide(
     let Some(wait) = wait else {
         return Ok(Decision::Missing);
     };
-    let Some((actor, subject)) = audit_people(&binding.call_id, &wait.device) else {
-        return Ok(Decision::Missing);
-    };
+    let (actor, subject) = audit_people(&binding.call_id, &wait.device)?;
     if request.outcome == Outcome::Admit {
         if CallBindingStore::removed(tx, binding.id, &Identity::from_jid(wait.device.clone()))? {
             return Ok(Decision::Missing);
@@ -215,12 +216,15 @@ pub(crate) fn decide(
     let (sql, event) = match request.outcome {
         Outcome::Admit => (
             "UPDATE call_waiting_room SET state='admitted', waiting_device=NULL, expires_at_ms=NULL,
+             waiter_notice='granted', waiter_device=waiting_device, moderator_notice='admitted',
              changed_at_ms=MAX(changed_at_ms, ?) WHERE binding_id=? AND account=?",
             CallAuditEvent::KnockAdmitted { actor, subject },
         ),
         Outcome::Deny => (
             "UPDATE call_waiting_room SET state='denied', denial_count=denial_count+1,
-             waiting_device=NULL, expires_at_ms=NULL, changed_at_ms=MAX(changed_at_ms, ?)
+             waiting_device=NULL, expires_at_ms=NULL,
+             waiter_notice='denied', waiter_device=waiting_device, moderator_notice='denied',
+             changed_at_ms=MAX(changed_at_ms, ?)
              WHERE binding_id=? AND account=?",
             CallAuditEvent::KnockDenied { actor, subject },
         ),
@@ -230,6 +234,7 @@ pub(crate) fn decide(
         crate::db_params![now, binding.id.to_string(), wait.device.to_bare().as_str()],
     )?;
     AuditTrailStore::append(tx, &AuditRecord::for_binding(now, &binding, trace, event)?)?;
+    super::signal();
     Ok(Decision::Answered {
         device: wait.device,
         outcome: request.outcome,

@@ -2012,6 +2012,16 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         );
         responses.push(stanza_to_xml(&Stanza::Message(subject_msg)));
 
+        if !join_outcome.is_existing_session_rejoin
+            && join_outcome.new_occupant_role == waddle_xmpp::Role::Moderator
+        {
+            if let Some(manager) = state.deps.app_state.call_binding_manager() {
+                manager
+                    .moderator_joined_room(room_jid, sender_jid, occupancy_session)
+                    .await;
+            }
+        }
+
         // W1.6c seam: queue a live room stanza behind the unwritten burst.
         #[cfg(feature = "test-support")]
         crate::server::routes::websocket::characterization_seams::hold_until_live_stanza_queued(

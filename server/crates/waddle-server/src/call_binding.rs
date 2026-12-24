@@ -322,6 +322,8 @@ pub enum CallBindingError {
     ParticipantRemoved,
     #[error("a moderator locked this call")]
     CallLocked,
+    #[error("the audit trail cannot name a participant")]
+    UnresolvedParticipant,
     #[error("the tenant already has {limit} calls in progress")]
     RoomLimit { limit: u32 },
 }
@@ -1095,10 +1097,14 @@ impl CallBindingStore {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='completed' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid=? AND last_admitted_at_ms=?",
             crate::db_params![now_ms, binding_id.to_string(), room_sid.as_str(), expected_admission_ms],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// End exactly the addressed incarnation after ordinary provider
@@ -1113,10 +1119,14 @@ impl CallBindingStore {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, reason.as_str(), binding_id.to_string()],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// The caller must have confirmed forced termination on the exact
@@ -1129,10 +1139,14 @@ impl CallBindingStore {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason=termination_cause, owner_end_recipients_json=NULL WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, binding_id.to_string()],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// End an unobserved binding only after its initial JWT window expired,
@@ -1148,10 +1162,14 @@ impl CallBindingStore {
         if now_ms < 0 || cutoff_ms > now_ms {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=? AND last_admitted_at_ms<=?",
             crate::db_params![now_ms, binding_id.to_string(), expected_admission_ms, cutoff_ms],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// Retire a drained provider only after all its bindings have ended.

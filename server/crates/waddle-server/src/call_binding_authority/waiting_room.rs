@@ -7,7 +7,7 @@ use waddle_sfu::Identity;
 
 use super::{CallBindingAuthority, CallBindingAuthorityError};
 use crate::audit_trail::{current_trace_id, AuditActor};
-use crate::call_binding::CallBinding;
+use crate::call_binding::{CallBinding, CallBindingError};
 use crate::call_waiting_room::moderation::{self, Decision, Request, Selection, SelectionScope};
 use crate::server::AppState;
 
@@ -53,8 +53,10 @@ impl CallBindingAuthority {
                     crate::time::now_ms(),
                     trace,
                     |call, device| {
-                        let mut subjects = state
-                            .call_binding_manager()?
+                        let manager = state
+                            .call_binding_manager()
+                            .ok_or(CallBindingError::UnresolvedParticipant)?;
+                        let mut subjects = manager
                             .audit_subjects(
                                 call,
                                 &[
@@ -64,10 +66,17 @@ impl CallBindingAuthority {
                                 None,
                                 &secret,
                             )
-                            .ok()?
+                            .map_err(|error| {
+                                tracing::debug!(%error, "Could not resolve a call participant");
+                                CallBindingError::UnresolvedParticipant
+                            })?
                             .into_iter();
-                        let actor = AuditActor::Participant(subjects.next()?.subject);
-                        Some((actor, subjects.next()?.subject))
+                        match (subjects.next(), subjects.next()) {
+                            (Some(actor), Some(subject)) => {
+                                Ok((AuditActor::Participant(actor.subject), subject.subject))
+                            }
+                            _ => Err(CallBindingError::UnresolvedParticipant),
+                        }
                     },
                 )?)
             })

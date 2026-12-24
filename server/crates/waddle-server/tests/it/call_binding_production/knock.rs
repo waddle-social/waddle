@@ -513,7 +513,7 @@ async fn three_denials_stop_new_waits_for_the_call() {
     let mut bob = visit.visitor("bob").await;
     status(&ask(&mut bob, "set", "knock").await, "waiting");
     visit.fixture.database.guard().await.expect("database").execute(
-        "UPDATE call_waiting_room SET state='denied', denial_count=3, waiting_device=NULL, expires_at_ms=NULL WHERE account=?",
+        "UPDATE call_waiting_room SET state='denied', denial_count=3, waiting_device=NULL, expires_at_ms=NULL, waiter_notice=NULL, waiter_device=NULL, moderator_notice=NULL WHERE account=?",
         waddle_server::db_params![BOB],
     ).await.expect("store three denials");
     status(&ask(&mut bob, "get", "knock").await, "denied");
@@ -634,12 +634,17 @@ async fn ending_the_call_removes_waits() {
         .end_confirmed(&binding, BindingEndReason::Completed)
         .await
         .expect("confirm the call ended");
-    assert_eq!(count_rows(&visit, BOB).await, 0);
     error(
         &ask(&mut bob, "get", "knock").await,
         "item-not-found",
         "cancel",
     );
+    waddle_server::test_support::run_admission_notice_pass(
+        &visit.fixture.state,
+        &visit.fixture.manager,
+    )
+    .await;
+    assert_eq!(count_rows(&visit, BOB).await, 0);
 }
 
 #[tokio::test]

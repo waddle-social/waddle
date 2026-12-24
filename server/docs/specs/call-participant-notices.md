@@ -14,9 +14,9 @@ The owning tenant governs the call, including visitors.
   or the participant's other resources. Examples are being muted, removed
   or refused, waiting, and nobody being available. They use a normal message
   from the room's bare JID, as in XEP-0045's room-authored informational
-  messages. They are not private chat from another occupant. Only the
-  device in the call gets the notice: it is about that device's place in
-  the call, so the person's other devices stay quiet (decided 2026-12-11).
+  messages. They are not private chat from another occupant. The feature selects
+  the device the notice concerns, including one that is waiting to join a call.
+  The person's other devices stay quiet (decided 2026-12-11).
 - Every message has a short, plain, readable body. A client that does not
   know the feature can still show it. The structured form carries the same
   meaning as a stable code and named plain-text values, for example:
@@ -79,6 +79,27 @@ moderator's room nickname. The English body is “{actor} muted your audio.”
 Send it once to each call device whose audio publication the SFU accepted
 for mute. This includes devices of co-hosted visitors. A device receives
 the notice only after at least one of its publications is muted.
+
+## Waiting for admission
+
+`knock-waiting` has the `account` value, the bare JID of the person waiting.
+The English body is “{account} is waiting to join the call.”
+`knock-closed` has the same `account` value and an `outcome` of `admitted`,
+`denied`, `expired`, or `withdrawn`. Its English body is “{account} is no
+longer waiting to join the call.” Send these notices to moderators in the call,
+or to moderators in the room if none are in the call. A moderator entering the
+room also receives `knock-waiting` for each current wait, oldest first.
+
+The waiter receives a personal notice on the device recorded for the wait.
+These notices carry no named values.
+
+| Code | English body |
+| --- | --- |
+| `admission-waiting` | You are waiting for a moderator to let you in. |
+| `admission-granted` | You can join the call now. |
+| `admission-denied` | A moderator did not let you into the call. |
+| `admission-unanswered` | Nobody was available to let you in. You can ask again. |
+| `admission-call-ended` | The call has ended. |
 
 ## Language
 

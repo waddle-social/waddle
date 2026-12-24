@@ -7,6 +7,7 @@ use tracing::warn;
 use waddle_xmpp::muc::room_actor::{
     GetSnapshot, JoinAffiliationGrant, JoinDenialReason, JoinPassword,
 };
+use waddle_xmpp::muc::RoomRegistry;
 use waddle_xmpp::telemetry::attributes::{MucJoinDenyReason, StanzaErrorCondition};
 use waddle_xmpp::Affiliation;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
@@ -19,7 +20,6 @@ use super::implementation::{JoinAdmissionDenial, ManagedAdmissionResolverOutcome
 use crate::call_waiting_room::AccountStanding;
 use crate::permissions::host_grant::{PrincipalEvidence, RoomGate, StreamEvidence};
 use crate::server::routes::interpret::account_owns_room_tenant;
-use crate::server::routes::websocket::cleanup::get_room_actor_result;
 use crate::server::routes::websocket::room_standing::{
     room_standing, RoomStanding, VoidStanding, ROOM_ASK_TIMEOUT,
 };
@@ -361,7 +361,8 @@ pub(crate) async fn call_knock_standing(
                 "Failed to resolve managed channel for room.",
             )
         })?;
-    let snapshot = match get_room_actor_result(state, room).await {
+    let registry = RoomRegistry::wrap(state.room_registry_of(room));
+    let snapshot = match registry.get_room(room.clone()).await {
         Ok(Some(actor)) => Some(
             actor
                 .ask(GetSnapshot)

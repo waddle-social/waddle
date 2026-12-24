@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use waddle_server::call_binding::BindingEndReason;
 use waddle_server::test_support::{
-    attach_co_hosted_room_hosts, drain_terminal_muji_at_admission,
+    attach_co_hosted_room_hosts, drain_terminal_muji_at_admission, remove_tenant,
     websocket_state_with_durable_calls_across_tenants,
 };
 use waddle_server::time::now_ms;
@@ -29,12 +29,12 @@ use super::knock::{ask, live, phone, set_affiliation, status};
 use super::participant_notices::{join_call, join_call_response, room, set_room_level, Fixture};
 use super::provider;
 use super::visitor_hosts::{grant, hosted};
-use super::visitor_room_calls::{hang_up, home, owner, token, Visit, HOME, OWNER, ROOM};
+use super::visitor_room_calls::{hang_up, home, owner, third, token, Visit, HOME, OWNER, ROOM};
 use super::waiting_room_gate::assert_held;
 
 const BOB: &str = "bob@other.example";
 
-async fn offer(host: &mut WsXmppClient, node: &str) -> Command {
+pub(super) async fn offer(host: &mut WsXmppClient, node: &str) -> Command {
     let reply = send(host, Command::new(node)).await;
     let Iq::Result {
         payload: Some(payload),
@@ -48,7 +48,7 @@ async fn offer(host: &mut WsXmppClient, node: &str) -> Command {
     command
 }
 
-fn select(prompt: Command, account: &str) -> Command {
+pub(super) fn select(prompt: Command, account: &str) -> Command {
     let person = prompt
         .form
         .expect("form")
@@ -72,7 +72,7 @@ fn select(prompt: Command, account: &str) -> Command {
         )
 }
 
-async fn answer(host: &mut WsXmppClient, node: &str, account: &str) {
+pub(super) async fn answer(host: &mut WsXmppClient, node: &str, account: &str) {
     let prompt = offer(host, node).await;
     let reply = send(host, select(prompt, account)).await;
     let Iq::Result {
@@ -142,7 +142,7 @@ async fn nodes(client: &mut WsXmppClient) -> Vec<String> {
     }
 }
 
-async fn expire(visit: &Visit, account: &str) {
+pub(super) async fn expire(visit: &Visit, account: &str) {
     let now = now_ms();
     visit
         .fixture
@@ -248,7 +248,7 @@ async fn simultaneous_moderators_commit_only_one_answer_and_audit_record() {
     assert_eq!(json["subject"]["visitor"]["account"], BOB);
 }
 
-async fn audit_answers(visit: &Visit) -> Vec<(String, serde_json::Value)> {
+pub(super) async fn audit_answers(visit: &Visit) -> Vec<(String, serde_json::Value)> {
     let mut rows = visit.fixture.database.guard().await.expect("database").query(
         "SELECT event_type, payload_json FROM audit_records WHERE kind='call' AND room_jid=?
          AND event_type IN ('knock_admitted', 'knock_denied', 'knock_expired') ORDER BY occurred_at_ms",
@@ -283,9 +283,13 @@ async fn withdrawing_or_replacing_a_wait_invalidates_its_option() {
         ask(&mut bob, "set", "withdraw").await.attr("type"),
         Some("result")
     );
-    assert_error(
-        send(&mut host.0, withdrawn).await,
-        DefinedCondition::ItemNotFound,
+    let Iq::Error { error, .. } = send(&mut host.0, withdrawn).await else {
+        panic!("a withdrawn wait was answered");
+    };
+    assert_eq!(error.defined_condition, DefinedCondition::ItemNotFound);
+    assert_eq!(
+        error.texts.get("en").map(String::as_str),
+        Some("This person is no longer waiting or cannot be admitted.")
     );
     assert_eq!(
         status(&ask(&mut bob, "set", "knock").await, "waiting"),
@@ -349,7 +353,7 @@ async fn lock_refuses_admit_without_closing_the_wait_but_allows_deny() {
     assert_eq!(error.defined_condition, DefinedCondition::Forbidden);
     assert_eq!(
         error.texts.get("en").map(String::as_str),
-        Some("A moderator locked this call. You can join when it is unlocked.")
+        Some("The call is locked. Unlock it to admit people.")
     );
     status(&ask(&mut bob, "get", "knock").await, "waiting");
     completion_note(send(&mut host.0, deny).await);
@@ -383,6 +387,8 @@ async fn removed_person_stays_held() {
     );
     status(&ask(&mut bob, "get", "knock").await, "waiting");
     assert!(audit_answers(&visit).await.is_empty());
+    answer(&mut host.0, NS_CALL_DENY, BOB).await;
+    status(&ask(&mut bob, "get", "knock").await, "denied");
 }
 
 #[tokio::test]
@@ -627,4 +633,128 @@ async fn the_audit_subject_filter_finds_a_moderators_answer() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn a_lock_after_the_admission_holds_until_the_call_is_unlocked() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let mut carol = visit.visitor("carol").await;
+    status(&ask(&mut carol, "set", "knock").await, "waiting");
+    answer(&mut host.0, NS_CALL_ADMIT, "carol@other.example").await;
+    completion_note(set_lock(&mut host.0, NS_CALL_LOCK).await);
+    carol.join(ROOM, "carol").await;
+    let refused = join_call_response(&mut carol.0, "locked").await;
+    assert!(token(&refused).is_none(), "{refused:?}");
+    completion_note(set_lock(&mut host.0, NS_CALL_UNLOCK).await);
+    assert!(token(&join_call_response(&mut carol.0, "unlocked").await).is_some());
+}
+
+#[tokio::test]
+async fn a_form_must_choose_exactly_one_person() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    let valid = select(offer(&mut host.0, NS_CALL_ADMIT).await, BOB);
+    let submitted = valid.form.clone().expect("form");
+    let mut missing = valid.clone();
+    missing.form = None;
+    let mut two_values = valid.clone();
+    let fields = &mut two_values.form.as_mut().expect("form").fields;
+    let value = fields[1].values[0].clone();
+    fields[1].values.push(value);
+    let mut two_fields = valid.clone();
+    let fields = &mut two_fields.form.as_mut().expect("form").fields;
+    fields.push(fields[1].clone());
+    let mut other_form = valid.clone();
+    other_form.form.as_mut().expect("form").fields[0] = Field::form_type(NS_CALL_DENY);
+    for command in [missing, two_values, two_fields, other_form] {
+        assert_error(
+            send(&mut host.0, command).await,
+            DefinedCondition::BadRequest,
+        );
+    }
+    let mut unreadable = valid;
+    unreadable.form = Some(submitted);
+    unreadable.form.as_mut().expect("form").fields[1].values[0] = "bob".to_owned();
+    assert_error(
+        send(&mut host.0, unreadable).await,
+        DefinedCondition::ItemNotFound,
+    );
+    status(&ask(&mut bob, "get", "knock").await, "waiting");
+    assert!(audit_answers(&visit).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_form_leaves_out_a_wait_that_ran_out() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    let mut carol = visit.visitor("carol").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    status(&ask(&mut carol, "set", "knock").await, "waiting");
+    expire(&visit, BOB).await;
+    let form = offer(&mut host.0, NS_CALL_ADMIT).await.form.expect("form");
+    let people: Vec<_> = form.fields[1]
+        .options
+        .iter()
+        .map(|option| option.label.as_deref())
+        .collect();
+    assert_eq!(people, [Some("carol@other.example")]);
+}
+
+#[tokio::test]
+async fn an_option_answers_the_same_wait_after_it_moves_to_another_device() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    let admit = select(offer(&mut host.0, NS_CALL_ADMIT).await, BOB);
+    let mut other = phone(&visit).await;
+    status(&ask(&mut other, "set", "knock").await, "waiting");
+    completion_note(send(&mut host.0, admit).await);
+    status(&ask(&mut other, "get", "knock").await, "admitted");
+}
+
+#[tokio::test]
+async fn a_refused_knock_still_records_that_the_last_wait_ran_out() {
+    let (visit, _host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    let last = now_ms() - 301_000;
+    visit
+        .fixture
+        .database
+        .guard()
+        .await
+        .expect("database")
+        .execute(
+            "UPDATE call_waiting_room SET last_wait_at_ms=?, expires_at_ms=?,
+             previous_wait_at_ms=?, oldest_wait_at_ms=? WHERE account=?",
+            waddle_server::db_params![last, last + 300_000, last - 1_000, last - 2_000, BOB],
+        )
+        .await
+        .expect("store three starts");
+    for _ in 0..2 {
+        assert_eq!(
+            ask(&mut bob, "set", "knock").await.attr("type"),
+            Some("error")
+        );
+    }
+    let records = audit_answers(&visit).await;
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].0, "knock_expired");
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_name_the_person_is_an_error_and_keeps_the_wait() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    let admit = select(offer(&mut host.0, NS_CALL_ADMIT).await, BOB);
+    remove_tenant(&visit.fixture.state, HOME, &[owner(true, true), third()]).await;
+    assert_error(
+        send(&mut host.0, admit).await,
+        DefinedCondition::InternalServerError,
+    );
+    assert!(audit_answers(&visit).await.is_empty());
 }

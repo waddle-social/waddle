@@ -6,7 +6,7 @@ use opentelemetry::trace::TraceId;
 use waddle_sfu::{CallId, Identity};
 use waddle_xmpp::xep::xep_waddle_call_admission::KnockStatus;
 
-use super::{refusal, AccountStanding};
+use super::{refusal, signal, AccountStanding};
 use crate::audit_trail::{AuditActor, AuditRecord, AuditTrailStore, CallAuditEvent};
 use crate::call_binding::{
     BindingId, CallBinding, CallBindingError, CallBindingStore, CallWaitingRoom,
@@ -138,15 +138,8 @@ pub(crate) fn decide(
         }
     }
     if request.action == Action::Withdraw {
-        withdraw(tx, &binding, &account, now_ms, trace, request.actor)?;
+        withdraw(tx, &binding, &account, now_ms, trace, request.actor, false)?;
         return Ok(Answer::Withdrawn);
-    }
-
-    if request.action == Action::Knock {
-        let AuditActor::Participant(subject) = &request.actor else {
-            return Err(CallBindingError::InvalidRecord);
-        };
-        super::expiry::expire(tx, &binding, subject, now_ms, trace)?;
     }
 
     let held = refusal(
@@ -160,10 +153,17 @@ pub(crate) fn decide(
     .is_some();
     if !held {
         if request.action == Action::Knock {
-            withdraw(tx, &binding, &account, now_ms, trace, request.actor)?;
+            withdraw(tx, &binding, &account, now_ms, trace, request.actor, true)?;
         }
         return Ok(Answer::Status(KnockStatus::Admitted));
     }
+    if request.action == Action::Knock {
+        let AuditActor::Participant(subject) = &request.actor else {
+            return Err(CallBindingError::InvalidRecord);
+        };
+        super::expiry::expire(tx, &binding, subject, now_ms, trace, true)?;
+    }
+
     let mut started_at_ms = now_ms;
     let wait = Wait::read(tx, binding.id, &account, now_ms)?;
     if request.action == Action::Read {
@@ -176,13 +176,16 @@ pub(crate) fn decide(
     if let Some(wait) = wait {
         if matches!(wait.state, State::Waiting(_)) {
             tx.execute(
-                "UPDATE call_waiting_room SET waiting_device=? WHERE binding_id=? AND account=?",
+                "UPDATE call_waiting_room SET waiting_device=?1,
+                 waiter_device=CASE WHEN waiter_notice='waiting' THEN ?1 END
+                 WHERE binding_id=?2 AND account=?3 AND waiting_device<>?1",
                 crate::db_params![
                     request.device.as_str(),
                     binding.id.to_string(),
                     account.as_str()
                 ],
             )?;
+            signal();
             return Ok(Answer::Status(wait.state.status()?));
         }
         if wait.denials >= MAX_DENIALS {
@@ -212,11 +215,14 @@ pub(crate) fn decide(
         .ok_or(CallBindingError::InvalidTime)?;
     tx.execute(
         "INSERT INTO call_waiting_room
-         (binding_id, account, state, changed_at_ms, waiting_device, expires_at_ms, last_wait_at_ms)
-         VALUES (?, ?, 'waiting', ?, ?, ?, ?)
+         (binding_id, account, state, changed_at_ms, waiting_device, expires_at_ms, last_wait_at_ms,
+          waiter_notice, waiter_device, moderator_notice)
+         VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, 'waiting', ?4, 'waiting')
          ON CONFLICT (binding_id, account) DO UPDATE SET state='waiting',
          changed_at_ms=excluded.changed_at_ms, waiting_device=excluded.waiting_device,
          expires_at_ms=excluded.expires_at_ms, last_wait_at_ms=excluded.last_wait_at_ms,
+         waiter_notice=excluded.waiter_notice, waiter_device=excluded.waiter_device,
+         moderator_notice=excluded.moderator_notice,
          previous_wait_at_ms=call_waiting_room.last_wait_at_ms,
          oldest_wait_at_ms=call_waiting_room.previous_wait_at_ms",
         crate::db_params![
@@ -239,6 +245,7 @@ pub(crate) fn decide(
             },
         )?,
     )?;
+    signal();
     Ok(Answer::Status(State::Waiting(expires).status()?))
 }
 
@@ -249,11 +256,20 @@ fn withdraw(
     now_ms: i64,
     trace: Option<TraceId>,
     actor: AuditActor,
+    include_elapsed: bool,
 ) -> Result<(), CallBindingError> {
     let changed = tx.execute(
-        "UPDATE call_waiting_room SET state='withdrawn', waiting_device=NULL, expires_at_ms=NULL, changed_at_ms=MAX(changed_at_ms, ?)
-         WHERE binding_id=? AND account=? AND state='waiting' AND expires_at_ms>?",
-        crate::db_params![now_ms, binding.id.to_string(), account.as_str(), now_ms],
+        "UPDATE call_waiting_room SET state='withdrawn', waiting_device=NULL, expires_at_ms=NULL,
+         waiter_notice=NULL, waiter_device=NULL, moderator_notice='withdrawn',
+         changed_at_ms=MAX(changed_at_ms, ?)
+         WHERE binding_id=? AND account=? AND state='waiting' AND (expires_at_ms>? OR ?)",
+        crate::db_params![
+            now_ms,
+            binding.id.to_string(),
+            account.as_str(),
+            now_ms,
+            i64::from(include_elapsed)
+        ],
     )?;
     if changed == 1 {
         AuditTrailStore::append(
@@ -262,9 +278,13 @@ fn withdraw(
                 now_ms,
                 binding,
                 trace,
-                CallAuditEvent::KnockWithdrawn { actor },
+                CallAuditEvent::KnockWithdrawn {
+                    actor,
+                    subject: None,
+                },
             )?,
         )?;
+        signal();
     }
     Ok(())
 }

@@ -4,11 +4,11 @@ How a person held by a room's waiting-room level (#3336) asks to be let into
 the room's call, and how a moderator answers (#1561). The levels and where they
 are stored are in [waiting-room-level.md](waiting-room-level.md).
 
-Status: Slices 1–3 are implemented. The gate applies to room-call starts,
+Status: Server slices 1–4 are implemented. The gate applies to room-call starts,
 joins, rejoins, token publication, Muji markers, and SFU join reports. Bound
 accounts can knock, withdraw, and read their wait with durable limits and expiry.
-Moderators can admit or deny a wait. Ended calls clear their rows. Notices,
-timers, and web controls are pending.
+Moderators can admit or deny a wait. The server sends personal notices, times
+out waits, and resumes delivery after a restart. Web controls are pending.
 
 ## Who is held
 
@@ -177,10 +177,15 @@ the gate without knocking gets an `admitted` row in the transaction that commits
 its admission. It is a table of its own because `call_admission` holds one
 decision per account, and an unlock deletes its `admitted` rows.
 
-It survives a restart. The expiry is read with the
-row, so a late timer admits nobody. A pass of the call maintenance expires waits
-and sends owed notices. When the call ends, everybody who still waits is owed
-`admission-call-ended`; the rows go once that is sent or given up.
+The row survives a restart. Reads and answers check the wait deadline.
+A loop beside call maintenance expires waits and sends owed notices. A room
+that is unavailable at timeout supplies no standing, so the wait expires as
+unanswered.
+
+When the call ends, everybody who still waits is owed `admission-call-ended`.
+Earlier personal answers stay owed to their original devices. Those rows go
+when the notice is accepted or five minutes have passed since the transition.
+A new call has its own rows.
 
 The gate is part of the admission transaction that lock and removal are read in.
 A caller says what the account is (moderator, own tenant, lasting role or none)

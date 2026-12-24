@@ -6,6 +6,7 @@
 //! persisted nonsecret descriptors and credential files; failure to reconstruct
 //! one reserves an unavailable route instead of choosing today's provider.
 
+mod admission_notices;
 mod waiting_room;
 
 use std::collections::HashSet;
@@ -48,6 +49,7 @@ use crate::call_notices::ActiveNotice;
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
 };
+use crate::call_waiting_room::delivery::NoticeDelivery;
 use crate::call_waiting_room::knock::{Answer, KnockRequest};
 use crate::call_waiting_room::{
     AccountStanding, AdmissionGate, AdmissionRequest, WaitingRoomRefusal,
@@ -361,6 +363,8 @@ struct TenantBindingEntry {
     authority: Arc<CallBindingAuthority>,
     selection: Mutex<TenantSelection>,
     maintenance: TenantMaintenance,
+    notice_maintenance: TenantMaintenance,
+    notice_delivery: NoticeDelivery,
 }
 
 impl Drop for TenantBindingEntry {
@@ -580,6 +584,8 @@ impl CallBindingManager {
                 ),
                 selection: Mutex::new(TenantSelection::default()),
                 maintenance: TenantMaintenance::default(),
+                notice_maintenance: TenantMaintenance::default(),
+                notice_delivery: NoticeDelivery::default(),
             })
         });
         if entry.persistence_stop.is_cancelled()
@@ -1723,6 +1729,7 @@ impl CallBindingManager {
         // A cancelled provider future may leave an uncertain operation
         // reservation; durable recovery will settle it. Do not allow the
         // retiring pass to hold database clones across storage removal.
+        entry.notice_maintenance.join_cancelled().await;
         entry.maintenance.join_cancelled().await;
         let _selection = entry.selection.lock().await;
         entry.authority.detach().await;
@@ -1738,6 +1745,7 @@ impl CallBindingManager {
         stop: tokio_util::sync::CancellationToken,
         confirmed_destroyed: Arc<HashSet<BindingId>>,
     ) {
+        Self::spawn_admission_notices(manager, stop.clone());
         let weak = Arc::downgrade(manager);
         let Ok(state) = manager.state() else {
             return;

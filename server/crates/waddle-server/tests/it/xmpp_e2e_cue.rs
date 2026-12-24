@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use waddle_xmpp::admin::{NS_CALL_ADMIT, NS_CALL_DENY};
 use waddle_xmpp::xep::xep0334::{self, Hint};
 use waddle_xmpp::xep::xep0444;
 use waddle_xmpp::Stanza;
@@ -302,14 +301,6 @@ const ADVERTISED_FEATURE_EXEMPTIONS: &[FeatureCoverageExemption] = &[
     FeatureCoverageExemption {
         feature: "urn:waddle:call-admission:0",
         reason: "Room call admission is covered by call_binding_production.",
-    },
-    FeatureCoverageExemption {
-        feature: NS_CALL_ADMIT,
-        reason: "Private room command node, covered by call_binding_production::admit_deny.",
-    },
-    FeatureCoverageExemption {
-        feature: NS_CALL_DENY,
-        reason: "Private room command node, covered by call_binding_production::admit_deny.",
     },
     FeatureCoverageExemption {
         feature: "urn:waddle:call-lifecycle:0",

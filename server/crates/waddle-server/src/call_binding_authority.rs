@@ -796,6 +796,7 @@ impl CallBindingAuthority {
         let router = Arc::clone(&self.router);
         let (call, identities, subjects) =
             (call_id.clone(), identities.to_vec(), subjects.to_vec());
+        let trace = current_trace_id();
         write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
             let Some(binding) = CallBindingStore::admit_existing_for_participants(
                 tx,
@@ -849,7 +850,7 @@ impl CallBindingAuthority {
                     let occupant = subject.generation?;
                     let registration =
                         provider.session_registration(&call, &subject.identity, occupant);
-                    Some((&subject.identity, occupant, registration))
+                    Some((subject, occupant, registration))
                 })
                 .collect();
             let Some(output) = apply(Ok(()), notices) else {
@@ -858,11 +859,12 @@ impl CallBindingAuthority {
             // An error stanza is also an output. Only a new registration
             // supersedes a voluntary hangup. A removal that already acquired
             // provider custody would have blocked this admission above.
-            for (identity, occupant, previous) in prior {
+            for (participant, occupant, previous) in prior {
+                let identity = &participant.identity;
                 let current = provider.session_registration(&call, identity, occupant);
                 if let Some(refreshed) = current.filter(|next| previous.as_ref() != Some(next)) {
                     if let Some(gate) = gate {
-                        gate.remember(tx, binding.id, identity, now_ms)?;
+                        gate.remember(tx, &binding, participant, now_ms, trace)?;
                     }
                     CallTeardownOutboxStore::retire_refreshed_hangups(
                         tx,
