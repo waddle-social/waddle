@@ -3,6 +3,7 @@
 mod locking;
 pub(super) mod races;
 mod removal;
+mod waiting_room;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

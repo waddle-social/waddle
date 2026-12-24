@@ -135,6 +135,7 @@ mod pubsub_dispatch;
 mod room_call_lock;
 mod room_call_mute_all;
 mod room_call_remove;
+mod room_call_waiting_room;
 pub(crate) use room_call_mute_all::register_room_host_controls;
 mod push;
 mod room_commands;
@@ -151,6 +152,7 @@ mod spaces_publish;
 mod spaces_remote;
 mod spaces_retract;
 mod story_attachments;
+mod waiting_room_level;
 pub(crate) use story_attachments::cleanup_story_attachment_state;
 #[cfg(test)]
 mod test_helpers;
@@ -238,7 +240,7 @@ use super::presence::{
     send_unavailable_presence_from_user_to_jid, RoomArchiveAccess,
 };
 use crate::auth::{local_account_exists, local_account_jid_exists, Session};
-use crate::db::actor::{DbExecute, DbQuery, DbQueryOne};
+use crate::db::actor::{DbQuery, DbQueryOne};
 use crate::db::blocking::DatabaseBlockingStorage;
 use crate::db::roster::{
     DatabaseRosterStorage, RosterItemRow, RosterRowChange, RosterRowMutationKind,

@@ -3,7 +3,7 @@
 //! field Waddle adds to it must be namespaced with Clark notation
 //! (XEP-0068 §2) and must not borrow the `muc#roomconfig_` prefix.
 
-use waddle_xmpp::muc::{build_config_form, MucRoom, RoomConfig, DATA_FORMS_NS};
+use waddle_xmpp::muc::{build_config_form, MucRoom, RoomConfig, WaitingRoomLevel, DATA_FORMS_NS};
 
 /// `muc#roomconfig_*` fields registered by XEP-0045 (and the XSF registry) that
 /// Waddle's form may legitimately use.
@@ -38,7 +38,7 @@ fn form_vars() -> Vec<String> {
         "channel-456".to_string(),
         RoomConfig::default(),
     );
-    build_config_form(&room)
+    build_config_form(&room, Some(WaitingRoomLevel::Outsiders))
         .children()
         .filter(|c| c.is("field", DATA_FORMS_NS))
         .filter_map(|c| c.attr("var").map(str::to_owned))
@@ -51,6 +51,7 @@ fn waddle_roomconfig_fields_use_clark_notation() {
     for var in [
         "{urn:waddle:roomconfig}forum",
         "{urn:waddle:roomconfig}pinpermission",
+        "{urn:waddle:roomconfig}waitingroom",
     ] {
         assert!(vars.iter().any(|v| v == var), "missing {var} in {vars:?}");
     }

@@ -13,6 +13,7 @@ mod meetings;
 mod participants;
 mod reader;
 mod settings;
+mod waiting_room;
 
 pub(crate) use call_commands::{CallAdmin, OwnerCallCommand, OwnerCallNode};
 pub use implementation::{
@@ -26,6 +27,7 @@ pub(crate) use participants::ResolvedParticipant;
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
 pub(crate) use reader::{AuditCursor, AuditFilters, CallAuditRow};
 pub use settings::CallSettingChangeRecord;
+pub(crate) use waiting_room::RoomWaitingLevelChange;
 
 #[cfg(test)]
 mod tests;

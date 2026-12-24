@@ -1166,6 +1166,7 @@ async fn managed_members_only_join_requires_explicit_channel_member_affiliation(
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -1211,6 +1212,7 @@ async fn managed_members_only_join_requires_explicit_channel_member_affiliation(
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await
@@ -1326,6 +1328,7 @@ async fn managed_registration_required_denial_increments_admission_counter() {
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -1417,6 +1420,7 @@ async fn managed_not_authorized_denial_emits_admission_telemetry() {
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -1511,6 +1515,7 @@ async fn managed_internal_server_error_denial_emits_admission_telemetry() {
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -1590,6 +1595,7 @@ async fn managed_internal_admission_failure_records_condition_on_dispatch_span()
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -1727,6 +1733,7 @@ async fn managed_forbidden_ban_denial_increments_admission_counter() {
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await
@@ -1793,6 +1800,7 @@ async fn managed_public_channel_allows_deployment_member_without_channel_tuple()
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await
@@ -1870,6 +1878,7 @@ async fn managed_join_uses_live_actor_members_only_config_over_stale_channel_row
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await
@@ -1954,6 +1963,7 @@ async fn rejected_members_only_join_clears_stale_resolver_affiliation_in_live_ac
             pin_permission: waddle_xmpp::muc::PinPermission::Anyone,
             members_only: true,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -8125,6 +8135,7 @@ async fn xep0045_destroy_notifies_every_occupant_session_and_wipes_durable_state
             pin_permission: Default::default(),
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await
@@ -8569,6 +8580,7 @@ async fn xep0045_destroy_group_dm_revokes_member_permission_tuples() {
             pin_permission: Default::default(),
             members_only: false,
             public_room: false,
+            waiting_room: None,
         },
     )
     .await
@@ -9473,6 +9485,7 @@ async fn xep0045_destroy_wipe_failure_sends_no_destroy_presence() {
             pin_permission: Default::default(),
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await

@@ -6,6 +6,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use uuid::Uuid;
 use waddle_broker_core::identity::TenantId;
 use waddle_sfu::{CallCorrelationId, CallId, CallRoomOwner, MediaAccess, TrackSid};
+use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep0421::OccupantId;
 
 use crate::call_binding::{BindingId, CallBinding};
@@ -237,6 +238,14 @@ pub enum CallAuditEvent {
         actor: AuditActor,
         sfu: SfuId,
     },
+    /// A moderator raised the waiting-room level of this call above the one
+    /// in force, `from`. It commits with the raise.
+    HostRaiseWaitingRoom {
+        actor: AuditActor,
+        sfu: SfuId,
+        from: WaitingRoomLevel,
+        to: WaitingRoomLevel,
+    },
     /// The durable removal decision and its provider ejections commit together.
     HostRemove {
         actor: AuditActor,
@@ -261,6 +270,7 @@ impl CallAuditEvent {
             Self::ParticipantLeft { .. } => "participant_left",
             Self::HostLock { .. } => "host_lock",
             Self::HostUnlock { .. } => "host_unlock",
+            Self::HostRaiseWaitingRoom { .. } => "host_raise_waiting_room",
             Self::HostRemove { .. } => "host_remove",
             Self::HostMuteAll { .. } => "host_mute_all",
         }
@@ -275,6 +285,7 @@ impl CallAuditEvent {
             | Self::ParticipantLeft { actor, .. }
             | Self::HostLock { actor, .. }
             | Self::HostUnlock { actor, .. }
+            | Self::HostRaiseWaitingRoom { actor, .. }
             | Self::HostRemove { actor, .. }
             | Self::HostMuteAll { actor, .. } => actor,
         }
@@ -287,6 +298,7 @@ impl CallAuditEvent {
             | Self::ParticipantLeft { sfu, .. }
             | Self::HostLock { sfu, .. }
             | Self::HostUnlock { sfu, .. }
+            | Self::HostRaiseWaitingRoom { sfu, .. }
             | Self::HostRemove { sfu, .. }
             | Self::HostMuteAll { sfu, .. } => Some(*sfu),
             Self::ParticipantJoined { .. } | Self::ParticipantMediaAccessChanged { .. } => None,
@@ -303,7 +315,8 @@ impl CallAuditEvent {
             Self::Started { .. }
             | Self::Ended { .. }
             | Self::HostLock { .. }
-            | Self::HostUnlock { .. } => (None, &[][..]),
+            | Self::HostUnlock { .. }
+            | Self::HostRaiseWaitingRoom { .. } => (None, &[][..]),
         };
         subject
             .into_iter()

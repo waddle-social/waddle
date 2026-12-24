@@ -1269,6 +1269,63 @@ async fn a_room_merge_interrupted_before_its_delete_comes_to_the_same() {
     assert_eq!(fixture.run().await, RowMoveReport::default());
 }
 
+/// The waiting-room level of each room on `db`.
+async fn waiting_rooms_of(db: &Database) -> Vec<String> {
+    strings(
+        db,
+        "SELECT id || ' ' || waiting_room_level FROM channels ORDER BY id",
+        vec![],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_stranded_room_brings_its_waiting_room_and_never_lowers_the_tenants() {
+    let fixture = Fixture::new().await;
+    for (id, stranded, tenants) in [
+        ("a", "off", None),
+        ("b", "everyone", None),
+        ("c", "everyone", Some("off")),
+        ("d", "off", Some("everyone")),
+        ("e", "outsiders", Some("off")),
+        ("f", "off", Some("outsiders")),
+        ("g", "everyone", Some("outsiders")),
+        ("h", "outsiders", Some("everyone")),
+        ("i", "off", Some("off")),
+    ] {
+        for (db, level) in [
+            (&fixture.deployment, Some(stranded)),
+            (&fixture.owned, tenants),
+        ] {
+            let Some(level) = level else { continue };
+            catalog(db, Room { id, ..OPEN_ROOM }).await;
+            exec(
+                db,
+                "UPDATE channels SET waiting_room_level = ? WHERE id = ?",
+                vec![text(level), text(id)],
+            )
+            .await;
+        }
+    }
+
+    assert!(fixture.run().await.unmoved.is_empty());
+
+    assert_eq!(
+        waiting_rooms_of(&fixture.owned).await,
+        [
+            "a off",
+            "b everyone",
+            "c everyone",
+            "d everyone",
+            "e outsiders",
+            "f outsiders",
+            "g everyone",
+            "h everyone",
+            "i off",
+        ]
+    );
+}
+
 /// The type of these rooms decides who may enter them, and a password on one
 /// would shut its members out.
 #[tokio::test]

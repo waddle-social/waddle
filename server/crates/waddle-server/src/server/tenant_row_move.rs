@@ -90,9 +90,10 @@
 //! administrator's command or from seeding its declared rooms. The tenant's
 //! row stays, with the stricter of the two settings of who may enter, find
 //! and pin: members only if either is, public only if both are, pinning for
-//! administrators only if either says so, and the stranded password, which is
-//! the one the owner set, if there is one. Neither row's `updated_at` decides,
-//! as seeding writes it at every start. Taking the stricter twice is taking
+//! administrators only if either says so, the waiting-room level that holds
+//! more people, and the stranded password, which is the one the owner set, if
+//! there is one. Neither row's `updated_at` decides, as seeding writes it at
+//! every start. Taking the stricter twice is taking
 //! it once, so this merge needs no record. Each room merged is logged by its
 //! id, never with its password, and with both types when its type changes.
 //!
@@ -300,7 +301,11 @@ const MERGE_ROOM: &str = "ON CONFLICT (tenant_id, id) DO UPDATE SET \
     members_only = MAX(excluded.members_only, channels.members_only, excluded.channel_type IN ('group-dm', 'meeting')), \
     public_room = MIN(excluded.public_room, channels.public_room, excluded.channel_type NOT IN ('group-dm', 'meeting')), \
     room_secret_hash = COALESCE(excluded.room_secret_hash, channels.room_secret_hash), \
-    pin_permission = CASE WHEN excluded.pin_permission = 'admins-only' THEN excluded.pin_permission ELSE channels.pin_permission END \
+    pin_permission = CASE WHEN excluded.pin_permission = 'admins-only' THEN excluded.pin_permission ELSE channels.pin_permission END, \
+    waiting_room_level = CASE \
+        WHEN 'everyone' IN (excluded.waiting_room_level, channels.waiting_room_level) THEN 'everyone' \
+        WHEN 'outsiders' IN (excluded.waiting_room_level, channels.waiting_room_level) THEN 'outsiders' \
+        ELSE 'off' END \
     WHERE channels.channel_type NOT IN ('group-dm', 'meeting')";
 
 /// The key of a PubSub node and of the rows naming one.
