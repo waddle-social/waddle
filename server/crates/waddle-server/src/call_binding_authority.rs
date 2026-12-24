@@ -36,6 +36,7 @@ use crate::call_notices::{active_notices, update_active, ActiveNotice, NoticeSta
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxError, CallTeardownOutboxStore,
 };
+use crate::call_waiting_room::knock::{self, Answer, KnockRequest};
 use crate::call_waiting_room::{AccountStanding, AdmissionRequest};
 use crate::db::{write_settled, Database, DatabaseError, Settle, WriteTransaction};
 
@@ -939,6 +940,30 @@ impl CallBindingAuthority {
                     &AuditRecord::for_binding(now, &current, trace, event)?,
                 )?;
                 Ok(true)
+            })
+            .await
+    }
+
+    pub(crate) async fn answer_knock(
+        &self,
+        call: CallId,
+        request: KnockRequest,
+    ) -> Result<Answer, CallBindingAuthorityError> {
+        self.check_owner(&call)?;
+        let projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let tenant = self.account_domain.clone();
+        let trace = current_trace_id();
+        self.db
+            .write(move |tx| {
+                Ok(knock::decide(
+                    tx,
+                    &call,
+                    &tenant,
+                    request,
+                    crate::time::now_ms(),
+                    trace,
+                )?)
             })
             .await
     }

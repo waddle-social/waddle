@@ -566,6 +566,26 @@ impl CallBindingStore {
         Ok(rows.next_row().is_some())
     }
 
+    pub(crate) fn locked_in(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+    ) -> Result<bool, CallBindingError> {
+        Ok(tx
+            .query(LOCKED_SQL, crate::db_params![binding.to_string()])?
+            .next_row()
+            .is_some())
+    }
+
+    pub(crate) fn live_binding_in(
+        tx: &mut WriteTransaction<'_, '_>,
+        call: &CallId,
+    ) -> Result<Option<CallBinding>, CallBindingError> {
+        Ok(
+            first_binding(tx.query(&active_binding_sql(), crate::db_params![call.as_str()])?)?
+                .filter(|binding| binding.termination_requested_at_ms.is_none()),
+        )
+    }
+
     /// The waiting-room level in force for `binding`, a call of the tenant
     /// at `tenant`, as the admission transaction `tx` sees it. A level
     /// that cannot be read is an error, never a lower one.
@@ -590,10 +610,7 @@ impl CallBindingStore {
     ) -> Result<Option<WaitingRoomRefusal>, CallBindingError> {
         self.db
             .write(move |tx| {
-                let binding = first_binding(
-                    tx.query(&active_binding_sql(), crate::db_params![call.as_str()])?,
-                )?
-                .filter(|binding| binding.termination_requested_at_ms.is_none());
+                let binding = Self::live_binding_in(tx, &call)?;
                 let level = match &binding {
                     Some(binding) => Self::waiting_room(tx, binding, &tenant)?,
                     None => {

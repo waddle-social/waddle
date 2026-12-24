@@ -192,6 +192,23 @@ fn group_dm_shared_name(name: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+fn advertise_call_admission(
+    state: &WebSocketState,
+    req: &DiscoInfoRequest<'_>,
+    features: &mut Vec<Feature>,
+) {
+    if state.serves_calls(req.domain)
+        && req
+            .request_iq
+            .to()
+            .is_some_and(|to| to.resource().is_none())
+    {
+        features.push(Feature::new(
+            waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION,
+        ));
+    }
+}
+
 async fn advertise_room_commands(
     state: &WebSocketState,
     req: &DiscoInfoRequest<'_>,
@@ -520,6 +537,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         {
             features.push(Feature::new(waddle_xmpp_core::meeting::NS_MEETING));
         }
+        advertise_call_admission(state, req, &mut features);
         advertise_room_commands(
             state,
             req,
@@ -614,6 +632,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         if channel.is_meeting() {
             features.push(Feature::new(waddle_xmpp_core::meeting::NS_MEETING));
         }
+        advertise_call_admission(state, req, &mut features);
         advertise_room_commands(
             state,
             req,

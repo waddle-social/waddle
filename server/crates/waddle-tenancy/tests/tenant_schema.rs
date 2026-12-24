@@ -2433,3 +2433,101 @@ async fn v21_keeps_exact_waiting_room_accounts_until_the_binding_ends() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn v21_validates_waiting_room_state_and_history() {
+    let dir = TempDir::new().expect("temporary directory");
+    let (db, _) = two_tenants(&dir).await;
+    for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
+        db.execute(sql, tenant_params![]).await.expect("seed call");
+    }
+    const INSERT: &str = "INSERT INTO call_waiting_room
+        (binding_id, account, state, changed_at_ms, waiting_device, expires_at_ms,
+         denial_count, last_wait_at_ms, previous_wait_at_ms, oldest_wait_at_ms)
+        VALUES ('binding', 'bob@example', ?, 30, ?, ?, ?, ?, ?, ?)";
+    for (state, device, expiry, denials, last, previous, oldest) in [
+        ("waiting", None, Some(300030), 0, Some(30), None, None),
+        (
+            "waiting",
+            Some("other@example/web"),
+            Some(300030),
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example"),
+            Some(300030),
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example/web"),
+            None,
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example/web"),
+            Some(300030),
+            0,
+            None,
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example/web"),
+            Some(300031),
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "admitted",
+            Some("bob@example/web"),
+            None,
+            0,
+            None,
+            None,
+            None,
+        ),
+        ("denied", None, None, 0, Some(30), None, None),
+        ("withdrawn", None, None, 4, Some(30), Some(20), Some(10)),
+        ("expired", None, None, 0, Some(30), None, Some(10)),
+        ("expired", None, None, 0, Some(20), Some(30), None),
+    ] {
+        assert!(
+            db.execute(
+                INSERT,
+                tenant_params![state, device, expiry, denials, last, previous, oldest]
+            )
+            .await
+            .is_err(),
+            "{state} {device:?} {expiry:?} {denials} {last:?} {previous:?} {oldest:?}"
+        );
+    }
+    db.execute(
+        INSERT,
+        tenant_params!["waiting", "bob@example/web", 300030, 0, 30, 20, 10],
+    )
+    .await
+    .expect("valid waiting row");
+    for sql in [
+        "UPDATE call_waiting_room SET denial_count=1.5",
+        "UPDATE call_waiting_room SET changed_at_ms='invalid'",
+        "UPDATE call_waiting_room SET last_wait_at_ms=29.5, expires_at_ms=300029.5",
+        "UPDATE call_waiting_room SET account='other@example', waiting_device='other@example/web'",
+    ] {
+        assert!(db.execute(sql, tenant_params![]).await.is_err(), "{sql}");
+    }
+}

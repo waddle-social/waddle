@@ -246,6 +246,12 @@ pub enum CallAuditEvent {
         from: WaitingRoomLevel,
         to: WaitingRoomLevel,
     },
+    Knock {
+        actor: AuditActor,
+    },
+    KnockWithdrawn {
+        actor: AuditActor,
+    },
     /// The durable removal decision and its provider ejections commit together.
     HostRemove {
         actor: AuditActor,
@@ -271,6 +277,8 @@ impl CallAuditEvent {
             Self::HostLock { .. } => "host_lock",
             Self::HostUnlock { .. } => "host_unlock",
             Self::HostRaiseWaitingRoom { .. } => "host_raise_waiting_room",
+            Self::Knock { .. } => "knock",
+            Self::KnockWithdrawn { .. } => "knock_withdrawn",
             Self::HostRemove { .. } => "host_remove",
             Self::HostMuteAll { .. } => "host_mute_all",
         }
@@ -286,6 +294,8 @@ impl CallAuditEvent {
             | Self::HostLock { actor, .. }
             | Self::HostUnlock { actor, .. }
             | Self::HostRaiseWaitingRoom { actor, .. }
+            | Self::Knock { actor }
+            | Self::KnockWithdrawn { actor }
             | Self::HostRemove { actor, .. }
             | Self::HostMuteAll { actor, .. } => actor,
         }
@@ -301,7 +311,10 @@ impl CallAuditEvent {
             | Self::HostRaiseWaitingRoom { sfu, .. }
             | Self::HostRemove { sfu, .. }
             | Self::HostMuteAll { sfu, .. } => Some(*sfu),
-            Self::ParticipantJoined { .. } | Self::ParticipantMediaAccessChanged { .. } => None,
+            Self::ParticipantJoined { .. }
+            | Self::ParticipantMediaAccessChanged { .. }
+            | Self::Knock { .. }
+            | Self::KnockWithdrawn { .. } => None,
         }
     }
 
@@ -316,7 +329,9 @@ impl CallAuditEvent {
             | Self::Ended { .. }
             | Self::HostLock { .. }
             | Self::HostUnlock { .. }
-            | Self::HostRaiseWaitingRoom { .. } => (None, &[][..]),
+            | Self::HostRaiseWaitingRoom { .. }
+            | Self::Knock { .. }
+            | Self::KnockWithdrawn { .. } => (None, &[][..]),
         };
         subject
             .into_iter()

@@ -243,6 +243,17 @@ pub async fn handle_iq_with_conn_state(
                 )
                 .await;
             }
+            if let Some(answers) = super::call_knock::answer(
+                &iq,
+                Some(sender),
+                target.tenant().services().muc.as_str(),
+                state,
+                true,
+            )
+            .await
+            {
+                return answers.into();
+            }
             if let Some(answers) =
                 super::visitor_host_commands::answer(&iq, sender, target.tenant(), state).await
             {
@@ -299,6 +310,12 @@ pub async fn handle_iq_with_conn_state(
         if let Some(frames) = local_bare_block_gate(&iq, sender, target, state).await {
             return frames.into();
         }
+    }
+
+    if let Some(answers) =
+        super::call_knock::answer(&iq, phase.bound_jid(), muc_domain, state, false).await
+    {
+        return answers.into();
     }
 
     let payload_ns = match &iq {

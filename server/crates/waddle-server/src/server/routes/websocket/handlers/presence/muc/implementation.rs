@@ -1,7 +1,7 @@
 //! Implementation behind the parent module facade.
 
-use super::access::ManagedChannelAffiliation;
 use super::get_room_actor_result;
+use super::server_permission_allowed;
 use super::GetSnapshot;
 use super::HashSet;
 use super::InFlightLease;
@@ -27,12 +27,14 @@ use super::{
     XmppChannelRecord,
 };
 use super::{get_managed_channel_for_room, parse_room_jid_context};
-use super::{resolve_managed_channel_admission, server_permission_allowed};
-use crate::server::routes::websocket::room_standing::{
-    privilege_counts, room_standing, RoomStanding, VoidStanding,
-};
+use crate::server::routes::websocket::room_standing::privilege_counts;
 use std::borrow::Cow;
 use waddle_xmpp_core::presence::MucPresenceErrorKind;
+
+use super::admission::{
+    actor_join_denial, check_join_principal, check_remote_room_standing, check_uncatalogued_room,
+    managed_join_affiliation, JoinPrincipal,
+};
 
 #[cfg(test)]
 pub async fn handle_muc_join(
@@ -834,29 +836,6 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) struct JoinAdm
     pub(in crate::server::routes::websocket::handlers::presence::muc) message: Cow<'static, str>,
 }
 
-/// The refusal of an account whose owner or admin standing does not count.
-fn void_standing_denial(
-    void: &VoidStanding,
-    resolver_outcome: ManagedAdmissionResolverOutcome,
-) -> JoinAdmissionDenial {
-    let unreadable = *void == VoidStanding::Unreadable;
-    JoinAdmissionDenial {
-        condition: if unreadable {
-            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::InternalServerError
-        } else {
-            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden
-        },
-        error_type: if unreadable {
-            ErrorType::Wait
-        } else {
-            ErrorType::Auth
-        },
-        deny_reason: waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
-        resolver_outcome,
-        message: Cow::Owned(void.reason()),
-    }
-}
-
 pub(in crate::server::routes::websocket::handlers::presence::muc) fn record_stanza_error_condition(
     condition: waddle_xmpp::telemetry::attributes::StanzaErrorCondition,
 ) {
@@ -953,12 +932,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) fn deny_join_a
         room_jid,
         nick,
         sender_jid,
-        StanzaError::new(
-            denial.error_type,
-            denial.condition.to_xmpp(),
-            "en",
-            denial.message,
-        ),
+        denial.stanza_error(),
     )]
 }
 
@@ -1019,33 +993,13 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
         password,
     } = request;
     let _ = &ordered_relay_origin;
-    // A remote principal's join (ADR-0020 D10) is decided on the evidence
-    // of the stream that carried it. Whatever the room holds for it counts
-    // only while its domain is admitted under the S2S snapshot this replica
-    // runs (D1), which is decided here, at the join, and not taken from the
-    // stream's own admission.
+    let account = sender_jid.to_bare();
     let remote = matches!(
         evidence,
         crate::permissions::host_grant::PrincipalEvidence::Stream(_)
     );
-    if remote
-        && !super::access::principal_witness(state, room_jid, &sender_jid.to_bare(), &evidence)
-            .is_some_and(|witness| witness.grants_honoured())
-    {
-        return deny_join_admission(
-            room_jid,
-            sender_jid,
-            &nick,
-            false,
-            JoinAdmissionDenial {
-                condition: waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden,
-                error_type: ErrorType::Auth,
-                deny_reason:
-                    waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
-                resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                message: Cow::Borrowed("This room does not admit your server."),
-            },
-        );
+    if let Err(denial) = check_join_principal(state, room_jid, &account, &evidence) {
+        return deny_join_admission(room_jid, sender_jid, &nick, false, denial);
     }
 
     // Resolver-derived first joins bump the admission revision, so a
@@ -1156,32 +1110,9 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             .as_ref()
             .map(|snapshot| snapshot.admission_revision)
             .unwrap_or(0);
-        // A room an enrolled host-grant scope manages is entered through its
-        // channel row and its canonical grants only. Without a channel row it
-        // would be joined as an instant room under the room actor's own
-        // admission, so it is refused instead, as is a room whose management
-        // cannot be read.
         if managed_channel.is_none() {
-            use crate::permissions::host_grant::RoomGate;
-            match state.deps.app_state.host_grants.room(room_jid).await {
-                RoomGate::Unmanaged => {}
-                RoomGate::Unavailable => {
-                    return deny_join_admission(
-                        room_jid,
-                        sender_jid,
-                        &nick,
-                        false,
-                        JoinAdmissionDenial {
-                            condition:
-                                waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ServiceUnavailable,
-                            error_type: ErrorType::Cancel,
-                            deny_reason:
-                                waddle_xmpp::telemetry::attributes::MucJoinDenyReason::ManagedChannelLookup,
-                            resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                            message: Cow::Borrowed("The room is not available."),
-                        },
-                    );
-                }
+            if let Err(denial) = check_uncatalogued_room(state, room_jid).await {
+                return deny_join_admission(room_jid, sender_jid, &nick, false, denial);
             }
         }
         let managed_affiliation = if let Some(channel) = managed_channel.as_ref() {
@@ -1223,119 +1154,23 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     },
                 );
             };
-            let resolved = resolve_managed_channel_admission(
+            match managed_join_affiliation(
                 state,
-                &session_bare,
-                &evidence,
                 room_jid,
+                JoinPrincipal {
+                    account: &session_bare,
+                    subject: &session.user_jid,
+                    evidence: &evidence,
+                },
                 channel,
                 admission_members_only,
-                // Join admission repairs a stale Space→channel projection.
                 true,
             )
-            .await;
-            let admission_members_only = match &resolved {
-                Ok(resolved) => resolved.members_only,
-                Err(()) => admission_members_only,
-            };
-            // An owner or admin standing that does not count is not the same
-            // as none: its holder is refused with the reason, in an open room
-            // and whether or not the room is loaded. An account of another
-            // server is no member of a members-only room, and is refused as
-            // one below (XEP-0045 §7.2.6).
-            if let Ok(ManagedChannelAffiliation {
-                void: Some(void),
-                members_only,
-                ..
-            }) = &resolved
+            .await
             {
-                if !(*members_only && *void == VoidStanding::NotHonoured) {
-                    return deny_join_admission(
-                        room_jid,
-                        sender_jid,
-                        &nick,
-                        true,
-                        void_standing_denial(void, ManagedAdmissionResolverOutcome::NoAffiliation),
-                    );
-                }
-            }
-            let resolved_affiliation = resolved.map(|resolved| resolved.affiliation);
-            // An announcement room is moderated: its voice follows the
-            // standard XEP-0045 roles, so the tenant's owners must enter as
-            // owners (moderators) and everyone else as a visitor. A
-            // configured administrator the permission store has not yet seen
-            // is still an owner of its tenant's rooms.
-            let resolved_affiliation = match resolved_affiliation {
-                Ok(affiliation)
-                    if state
-                        .deps
-                        .app_state
-                        .declared_room(room_jid)
-                        .is_some_and(|room| room.owners_post())
-                        && !matches!(
-                            affiliation,
-                            Some(Affiliation::Owner | Affiliation::Admin | Affiliation::Outcast)
-                        )
-                        && crate::server::routes::interpret::account_owns_room_tenant(
-                            &state.deps.app_state,
-                            &session_bare,
-                            &session.user_jid,
-                            room_jid,
-                        )
-                        .await =>
-                {
-                    Ok(Some(Affiliation::Owner))
-                }
-                other => other,
-            };
-            match resolved_affiliation {
-                Ok(Some(Affiliation::Outcast)) => {
-                    // The resolver's Outcast comes from the permission
-                    // graph (resolver-derived), so mirror it into a live
-                    // actor the same way: a formerly-Member-now-Outcast
-                    // user's stale resolver-derived Member entry would
-                    // otherwise linger on the room's affiliation list
-                    // until eviction. Explicit bans are untouched by the
-                    // provenance-aware sync.
-                    sync_resolver_affiliation_on_rejection_with_registry(
-                        existing_room_actor.as_ref(),
-                        &state.deps.protocol.resolver_affiliation_syncs,
-                        Some(RoomRegistry::wrap(
-                            state.deps.protocol.room_registry.clone(),
-                        )),
-                        room_jid,
-                        // Room affiliations are keyed by the joiner's
-                        // bare JID (`JoinWithAffiliation` uses
-                        // `sender_jid.to_bare()`), so the sync must use
-                        // the same key.
-                        sender_jid.to_bare(),
-                        Affiliation::Outcast,
-                        admission_revision,
-                    );
-                    return deny_join_admission(
-                        room_jid,
-                        sender_jid,
-                        &nick,
-                        true,
-                        JoinAdmissionDenial {
-                            condition:
-                                waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden,
-                            error_type: ErrorType::Auth,
-                            deny_reason:
-                                waddle_xmpp::telemetry::attributes::MucJoinDenyReason::ChannelBan,
-                            resolver_outcome: ManagedAdmissionResolverOutcome::Banned,
-                            message: Cow::Borrowed("Banned from managed channel."),
-                        },
-                    );
-                }
-                Ok(Some(affiliation)) => Some(affiliation),
-                Ok(None) => {
-                    if admission_members_only {
-                        // The registration-required rejection returns
-                        // BEFORE `JoinWithAffiliation`, so its
-                        // `Resolver(None)` write never reaches a live
-                        // actor — clear any stale resolver-derived
-                        // affiliation from before the revocation here.
+                Ok(affiliation) => Some(affiliation),
+                Err(refusal) => {
+                    if let Some(affiliation) = refusal.sync {
                         sync_resolver_affiliation_on_rejection_with_registry(
                             existing_room_actor.as_ref(),
                             &state.deps.protocol.resolver_affiliation_syncs,
@@ -1343,46 +1178,12 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 state.deps.protocol.room_registry.clone(),
                             )),
                             room_jid,
-                            // Same key as `JoinWithAffiliation`:
-                            // `sender_jid.to_bare()`.
-                            sender_jid.to_bare(),
-                            Affiliation::None,
+                            account.clone(),
+                            affiliation,
                             admission_revision,
                         );
-                        return deny_join_admission(
-                            room_jid,
-                            sender_jid,
-                            &nick,
-                            true,
-                            JoinAdmissionDenial {
-                                condition:
-                                    waddle_xmpp::telemetry::attributes::StanzaErrorCondition::RegistrationRequired,
-                                error_type: ErrorType::Auth,
-                                deny_reason:
-                                    waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
-                                resolver_outcome: ManagedAdmissionResolverOutcome::NoAffiliation,
-                                message: Cow::Borrowed("Membership required to join managed channel."),
-                            },
-                        );
                     }
-                    Some(Affiliation::None)
-                }
-                Err(()) => {
-                    return deny_join_admission(
-                        room_jid,
-                        sender_jid,
-                        &nick,
-                        true,
-                        JoinAdmissionDenial {
-                            condition:
-                                waddle_xmpp::telemetry::attributes::StanzaErrorCondition::InternalServerError,
-                            error_type: ErrorType::Wait,
-                            deny_reason:
-                                waddle_xmpp::telemetry::attributes::MucJoinDenyReason::AffiliationResolver,
-                            resolver_outcome: ManagedAdmissionResolverOutcome::ResolverError,
-                            message: Cow::Borrowed("Failed to resolve managed-channel affiliation."),
-                        },
-                    );
+                    return deny_join_admission(room_jid, sender_jid, &nick, true, refusal.denial);
                 }
             }
         } else {
@@ -1392,73 +1193,27 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             .map(ManagedAdmissionResolverOutcome::Resolved)
             .unwrap_or(ManagedAdmissionResolverOutcome::NotConsulted);
 
-        // A room no enrolled scope manages keeps explicit affiliations in
-        // its actor, which a resolver's answer does not replace. An owner
-        // or admin entry of a remote principal counts only for a trusted
-        // home on a `pkix` stream (ADR-0020 D8); one that is not honoured
-        // contributes nothing, and the actor would count it, so the join is
-        // refused. A room without a channel row is never created for a
-        // remote principal: creating a room makes its creator the owner.
-        if remote {
-            let stored = existing_room_snapshot
-                .as_ref()
-                .map(|snapshot| snapshot.room.affiliation(&sender_jid.to_bare()));
-            let standing = match stored {
-                Some(stored) => Some(
-                    room_standing(
-                        state,
-                        room_jid,
-                        &sender_jid.to_bare(),
-                        &evidence,
-                        Some(stored),
-                    )
-                    .await,
-                ),
-                None => None,
-            };
-            if let Some(RoomStanding::Void(void)) = &standing {
-                return deny_join_admission(
-                    room_jid,
-                    sender_jid,
-                    &nick,
-                    managed_channel.is_some(),
-                    void_standing_denial(void, resolver_outcome),
-                );
-            }
-            let refusal = match &standing {
-                None if managed_channel.is_none() => Some((
-                    waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ItemNotFound,
-                    ErrorType::Cancel,
-                    waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomCreationNotPermitted,
-                    "Requested item not found.",
-                )),
-                // A channel-backed room whose actor is not live yet is
-                // decided once it has seated the joiner, below.
-                None => None,
-                Some(RoomStanding::Counts(None)) => Some((
-                    waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden,
-                    ErrorType::Auth,
-                    waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
-                    "Your standing in this room is honoured only over a \
-                         certificate-authenticated stream from a trusted server.",
-                )),
-                Some(_) => None,
-            };
-            if let Some((condition, error_type, deny_reason, message)) = refusal {
-                return deny_join_admission(
-                    room_jid,
-                    sender_jid,
-                    &nick,
-                    managed_channel.is_some(),
-                    JoinAdmissionDenial {
-                        condition,
-                        error_type,
-                        deny_reason,
-                        resolver_outcome,
-                        message: Cow::Borrowed(message),
-                    },
-                );
-            }
+        let stored = existing_room_snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.room.affiliation(&account));
+        if let Err(denial) = check_remote_room_standing(
+            state,
+            room_jid,
+            &account,
+            &evidence,
+            stored,
+            managed_channel.is_some(),
+            resolver_outcome,
+        )
+        .await
+        {
+            return deny_join_admission(
+                room_jid,
+                sender_jid,
+                &nick,
+                managed_channel.is_some(),
+                denial,
+            );
         }
 
         let (room_actor, created_instant_room) = match existing_room_actor {
@@ -1850,49 +1605,12 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                     waddle_xmpp::muc::room_actor::RoomActorError::JoinForbidden { reason },
                 ) = &error
                 {
-                    // XEP-0045 §7.2.8: bans map to <forbidden/> even in
-                    // members-only rooms (#1265 item 1).
-                    let (condition, deny_reason, message, error_type) = match reason {
-                        waddle_xmpp::muc::room_actor::JoinDenialReason::MembersOnly => (
-                            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::RegistrationRequired,
-                            waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomMembersOnly,
-                            "Membership required to join this room.",
-                            ErrorType::Auth,
-                        ),
-                        waddle_xmpp::muc::room_actor::JoinDenialReason::Banned => (
-                            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden,
-                            waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomBan,
-                            "You are banned from this room.",
-                            ErrorType::Auth,
-                        ),
-                        // XEP-0045 §7.2.10: a locked room does not (yet)
-                        // exist for anyone but its creator.
-                        // XEP-0045 §7.2.1: no password, or a wrong one.
-                        waddle_xmpp::muc::room_actor::JoinDenialReason::PasswordRequired => (
-                            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::NotAuthorized,
-                            waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomPasswordRequired,
-                            "A password is required to enter this room.",
-                            ErrorType::Auth,
-                        ),
-                        waddle_xmpp::muc::room_actor::JoinDenialReason::Locked => (
-                            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ItemNotFound,
-                            waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomLocked,
-                            "Requested item not found.",
-                            ErrorType::Cancel,
-                        ),
-                    };
                     return deny_join_admission(
                         room_jid,
                         sender_jid,
                         &nick,
                         managed_channel.is_some(),
-                        JoinAdmissionDenial {
-                            condition,
-                            deny_reason,
-                            error_type,
-                            resolver_outcome,
-                            message: Cow::Borrowed(message),
-                        },
+                        actor_join_denial(*reason, resolver_outcome),
                     );
                 }
                 // ADR-0017 Phase 3 Slice 7 FIX 4/FIX 6 (council-adjudicated):

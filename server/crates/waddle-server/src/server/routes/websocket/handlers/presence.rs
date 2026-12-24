@@ -35,6 +35,7 @@ mod regular;
 mod remote;
 mod subscription;
 
+pub(crate) use muc::call_knock_standing;
 pub use muc::parse_room_jid_context;
 pub(crate) use muc::registered_remote_resource_write_accepted_delivery;
 #[cfg(feature = "test-support")]

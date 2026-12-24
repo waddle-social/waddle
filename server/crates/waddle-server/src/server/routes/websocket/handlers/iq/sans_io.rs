@@ -24,7 +24,9 @@ use waddle_xmpp::protocol::traits::BindingDispatchOutcome;
 use waddle_xmpp::telemetry::attributes::CallSetupFailureReason;
 use xmpp_parsers::stanza_error::StanzaError;
 
-const LOCKED_JOIN_TEXT: &str = "A moderator locked this call. You can join when it is unlocked.";
+pub(super) const REMOVED_JOIN_TEXT: &str = "a moderator removed you from this call";
+pub(super) const LOCKED_JOIN_TEXT: &str =
+    "A moderator locked this call. You can join when it is unlocked.";
 
 struct BoundPublication {
     events: Vec<waddle_xmpp::protocol::OutboundEvent>,
@@ -432,7 +434,7 @@ async fn publish_prepared_binding(
                     prepared,
                     CallSetupFailureReason::NotAuthorized,
                     reply,
-                    forbidden_iq_error("a moderator removed you from this call"),
+                    forbidden_iq_error(REMOVED_JOIN_TEXT),
                 ));
             }
             if let Some(refusal) = error.waiting_room_refusal() {
@@ -732,9 +734,7 @@ async fn publish_prepared_binding(
             }
         },
         Err(error) if error.call_locked() => forbidden_iq_error(LOCKED_JOIN_TEXT),
-        Err(error) if error.participant_removed() => {
-            forbidden_iq_error("a moderator removed you from this call")
-        }
+        Err(error) if error.participant_removed() => forbidden_iq_error(REMOVED_JOIN_TEXT),
         Err(error) => match error.waiting_room_refusal() {
             Some(refusal) => stanza_error(refusal),
             None => {

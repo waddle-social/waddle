@@ -299,6 +299,10 @@ const ADVERTISED_FEATURE_EXEMPTIONS: &[FeatureCoverageExemption] = &[
         reason: "Private Waddle MAM extension namespace, not official XEP coverage.",
     },
     FeatureCoverageExemption {
+        feature: "urn:waddle:call-admission:0",
+        reason: "Room call admission is covered by call_binding_production::knock.",
+    },
+    FeatureCoverageExemption {
         feature: "urn:waddle:call-lifecycle:0",
         reason: "Private Waddle operational report namespace, covered by xep_waddle_call_lifecycle and calls_e2e_ws.",
     },
@@ -1720,7 +1724,12 @@ fn advertised_feature_vars() -> BTreeSet<String> {
         .chain(waddle_xmpp::disco::info::call_features())
         .chain(waddle_xmpp::disco::info::calls_mixer_features())
         .chain(waddle_xmpp::pubsub::pep_features())
-        .chain([waddle_xmpp::disco::Feature::new("jabber:iq:search")])
+        .chain([
+            waddle_xmpp::disco::Feature::new("jabber:iq:search"),
+            waddle_xmpp::disco::Feature::new(
+                waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION,
+            ),
+        ])
         .map(|feature| feature.0)
         .collect()
 }

@@ -46,6 +46,7 @@ use crate::call_notices::ActiveNotice;
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
 };
+use crate::call_waiting_room::knock::{Answer, KnockRequest};
 use crate::call_waiting_room::{
     AccountStanding, AdmissionGate, AdmissionRequest, WaitingRoomRefusal,
 };
@@ -1230,6 +1231,16 @@ impl CallBindingManager {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         Ok(entry.authority.waiting_room(binding).await?)
+    }
+
+    pub(crate) async fn answer_knock(
+        &self,
+        call: CallId,
+        request: KnockRequest,
+    ) -> Result<Answer, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &call)?;
+        Ok(entry.authority.answer_knock(call, request).await?)
     }
 
     pub(crate) async fn marker_waiting_room(

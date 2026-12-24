@@ -2348,8 +2348,27 @@ END;
 CREATE TABLE call_waiting_room (
     binding_id TEXT NOT NULL REFERENCES call_sfu_bindings(binding_id),
     account TEXT NOT NULL COLLATE BINARY CHECK (account <> '' AND instr(account, '/') = 0),
-    state TEXT NOT NULL CHECK (state = 'admitted'),
-    changed_at_ms INTEGER NOT NULL CHECK (changed_at_ms >= 0),
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'admitted', 'denied', 'expired', 'withdrawn')),
+    changed_at_ms INTEGER NOT NULL CHECK (typeof(changed_at_ms) = 'integer' AND changed_at_ms >= 0),
+    waiting_device TEXT COLLATE BINARY,
+    expires_at_ms INTEGER,
+    denial_count INTEGER NOT NULL DEFAULT 0 CHECK (typeof(denial_count) = 'integer' AND denial_count BETWEEN 0 AND 3),
+    last_wait_at_ms INTEGER CHECK (last_wait_at_ms IS NULL OR (
+        typeof(last_wait_at_ms) = 'integer' AND last_wait_at_ms BETWEEN 0 AND changed_at_ms)),
+    previous_wait_at_ms INTEGER CHECK (previous_wait_at_ms IS NULL OR (
+        typeof(previous_wait_at_ms) = 'integer' AND last_wait_at_ms IS NOT NULL AND previous_wait_at_ms BETWEEN 0 AND last_wait_at_ms)),
+    oldest_wait_at_ms INTEGER CHECK (oldest_wait_at_ms IS NULL OR (
+        typeof(oldest_wait_at_ms) = 'integer' AND previous_wait_at_ms IS NOT NULL AND oldest_wait_at_ms BETWEEN 0 AND previous_wait_at_ms)),
+    CHECK (state = 'admitted' OR last_wait_at_ms IS NOT NULL),
+    CHECK (state <> 'denied' OR denial_count > 0),
+    CHECK (denial_count = 0 OR last_wait_at_ms IS NOT NULL),
+    CHECK (
+        (state = 'waiting' AND waiting_device IS NOT NULL
+            AND substr(waiting_device, 1, length(account) + 1) = account || '/'
+            AND length(waiting_device) > length(account) + 1
+            AND typeof(expires_at_ms) = 'integer' AND expires_at_ms = last_wait_at_ms + 300000)
+        OR (state <> 'waiting' AND waiting_device IS NULL AND expires_at_ms IS NULL)
+    ),
     PRIMARY KEY (binding_id, account)
 );
 
@@ -2361,6 +2380,13 @@ WHEN NOT EXISTS (
 )
 BEGIN
     SELECT RAISE(ABORT, 'waiting room requires a live binding');
+END;
+
+CREATE TRIGGER call_waiting_room_keep_identity
+BEFORE UPDATE OF binding_id, account ON call_waiting_room
+WHEN NEW.binding_id <> OLD.binding_id OR NEW.account <> OLD.account
+BEGIN
+    SELECT RAISE(ABORT, 'waiting room identity is fixed');
 END;
 
 CREATE TRIGGER call_waiting_room_clear_on_end

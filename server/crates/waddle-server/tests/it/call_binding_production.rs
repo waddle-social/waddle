@@ -4,6 +4,7 @@
 mod call_token_refresh;
 mod host_mute;
 mod host_mute_visitors;
+mod knock;
 pub(super) mod participant_notices;
 mod shared_sfu_tenant_contracts;
 mod slow_hangup;

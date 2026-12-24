@@ -29,7 +29,7 @@
 mod ingress_support;
 #[allow(dead_code, unused_imports)]
 #[path = "s2s_inbound_muc_support/mod.rs"]
-mod s2s_inbound_muc_support;
+pub(super) mod s2s_inbound_muc_support;
 
 use std::sync::Arc;
 use std::time::Duration;

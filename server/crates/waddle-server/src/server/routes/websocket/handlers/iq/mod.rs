@@ -125,6 +125,7 @@ pub(crate) mod muc_owner_moderation;
 mod muc_self_ping;
 mod muji_session_rooms;
 pub(crate) use muji_session_rooms::MujiSessionRooms;
+mod call_knock;
 #[cfg(test)]
 mod muji_preparation_tests;
 mod pep_addressing;

@@ -1,5 +1,7 @@
 //! The waiting-room gate and the accounts admitted for one call.
 
+pub(crate) mod knock;
+
 use jid::{BareJid, DomainPart};
 use waddle_sfu::{CallRoomOwner, Identity};
 use waddle_xmpp::muc::WaitingRoomLevel;
@@ -95,7 +97,10 @@ impl AdmissionGate {
             let account = identity.as_jid().to_bare();
             tx.execute(
                 "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms) \
-                 VALUES (?, ?, 'admitted', ?) ON CONFLICT (binding_id, account) DO NOTHING",
+                 VALUES (?, ?, 'admitted', ?) ON CONFLICT (binding_id, account) DO UPDATE SET \
+                 state='admitted', waiting_device=NULL, expires_at_ms=NULL, \
+                 changed_at_ms=MAX(call_waiting_room.changed_at_ms, excluded.changed_at_ms) \
+                 WHERE call_waiting_room.state<>'admitted'",
                 crate::db_params![binding.to_string(), account.as_str(), now_ms],
             )?;
         }
