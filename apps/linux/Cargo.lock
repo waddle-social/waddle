@@ -1980,9 +1980,9 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libwebrtc"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43f12fcb6710cb7c0bbe86c016d1bd81a05197a8174dad3a2f8b37c2cbdb1aa0"
+checksum = "1c96c487c894536a351d3d87f70402143baec30796b5050a730eb468ac044f20"
 dependencies = [
  "cxx",
  "jni 0.21.1",
@@ -2025,9 +2025,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "livekit"
-version = "0.13.0"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f165c34523d3ce90c548da82a3cea4f8380524c6758bf9d84b4b4fa3b7e02398"
+checksum = "1f5e3a9729cf40cd27e46852e54124681c922aaa89958adfbf3463dbd0e2c138"
 dependencies = [
  "bmrng",
  "bytes",
@@ -2054,18 +2054,18 @@ dependencies = [
 
 [[package]]
 name = "livekit-common"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "17a7c77b901a1fa806f56df44a469c8fb53dc45a6aa94f732e2bdbb66f72fbc5"
+checksum = "eb60ce43830e4c5b92c3d1b0b1d2dd29e3ec958c07f15d99c6a51781f8cca446"
 dependencies = [
  "livekit-protocol",
 ]
 
 [[package]]
 name = "livekit-data-stream"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "812f2bb0c5986d84ced18ca132fea0086762a5f0cde1b896ab8c07ada3e88afc"
+checksum = "394c7d299f8ea797fac35c37a293c9481d2ff12e9f94b9580e4d91def592fc68"
 dependencies = [
  "async-compression",
  "bmrng",
@@ -2087,9 +2087,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-datatrack"
-version = "0.3.2"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcfdba64aa97c4c4117a1a3329212614d089453ccb83e8389d9aa0dbdee9d4cb"
+checksum = "c3088c5a7580699f03e67873b7dae650cd8b23e3990fb7cc19e46cc8b9a56b8b"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2106,7 +2106,7 @@ dependencies = [
 
 [[package]]
 name = "livekit-net"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "base64 0.21.7",
@@ -2125,9 +2125,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-protocol"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce05f552e3afb7833330d2c46c46fe79efc5ad6192c25aa69a6c01053fdbce65"
+checksum = "8b72910dbc3e663a00d35fb3839d2bcfb41b37eeec666c9f8bfcc860f0833e6b"
 dependencies = [
  "pbjson",
  "pbjson-types",
@@ -2146,9 +2146,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-rpc"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1cfd3795724fcf3341159c61c5d4aee0ee0b751fc7b8a70878c5491aa6c3bae"
+checksum = "ff4d6a318b640617c51d0a7e6f9af4f29de473b9d31295a25cb86bd0531650b0"
 dependencies = [
  "livekit-common",
  "livekit-data-stream",
@@ -2163,9 +2163,9 @@ dependencies = [
 
 [[package]]
 name = "livekit-signaling"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16e7ff2edb65ab05f3da9b5e16177627ca79c27a2c64d55ddc8ea4d7319c7556"
+checksum = "530948d7830540cb95ee00595808b8a158175646e8c7de1330eae93cb54edbaa"
 dependencies = [
  "base64 0.21.7",
  "device-info",
@@ -4668,9 +4668,9 @@ dependencies = [
 
 [[package]]
 name = "webrtc-sys"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "18083241b90ba273fb00d16629897f0dffb5614b5cc7e0a2f9efe4e628d4799b"
+checksum = "4e73ad7421bc6a3da3173936701d51a14aebad1b2ebd54d52e226a5b67744400"
 dependencies = [
  "cc",
  "cxx",
