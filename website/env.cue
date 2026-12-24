@@ -133,10 +133,12 @@ schema.#Project & {
 			args: ["run", "dev"]
 		}
 		migrateLocal: schema.#Task & {
-			command: "bun"
-			args: ["run", "db:migrate:local"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run db:migrate:local"]
 			dependsOn: [tasks.dbGenerate]
 			inputs: [
+				_bunManifests,
+				"package.json",
 				"wrangler.jsonc",
 				"drizzle/**",
 			]
@@ -145,10 +147,12 @@ schema.#Project & {
 			]
 		}
 		migrateProduction: schema.#Task & {
-			command: "bun"
-			args: ["run", "db:migrate:remote"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run db:migrate:remote"]
 			dependsOn: [tasks.build, tasks.dbGenerate]
 			inputs: [
+				_bunManifests,
+				"package.json",
 				"wrangler.jsonc",
 				"drizzle/**",
 			]
@@ -157,9 +161,15 @@ schema.#Project & {
 			]
 		}
 		deployPreview: schema.#Task & {
-			command: "bun"
-			args: ["x", "wrangler", "versions", "upload"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun x wrangler versions upload"]
 			dependsOn: [tasks.build]
+			inputs: [
+				_bunManifests,
+				"package.json",
+				"wrangler.jsonc",
+				"dist/**",
+			]
 			captures: previewUrl: {
 				pattern: "Version Preview URL: (.+)"
 			}
@@ -168,10 +178,12 @@ schema.#Project & {
 			]
 		}
 		deployProduction: schema.#Task & {
-			command: "bun"
-			args: ["run", "deploy"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run deploy"]
 			dependsOn: [tasks.migrateProduction]
 			inputs: [
+				_bunManifests,
+				"package.json",
 				"wrangler.jsonc",
 				"dist/**",
 				"drizzle/**",
