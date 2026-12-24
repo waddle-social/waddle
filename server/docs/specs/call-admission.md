@@ -4,11 +4,11 @@ How a person held by a room's waiting-room level (#3336) asks to be let into
 the room's call, and how a moderator answers (#1561). The levels and where they
 are stored are in [waiting-room-level.md](waiting-room-level.md).
 
-Status: Slices 1 and 2 are implemented. The gate applies to room-call starts,
+Status: Slices 1–3 are implemented. The gate applies to room-call starts,
 joins, rejoins, token publication, Muji markers, and SFU join reports. Bound
 accounts can knock, withdraw, and read their wait with durable limits and expiry.
-Ended calls clear their rows. Moderator answers, notices, timers, and web
-controls are pending.
+Moderators can admit or deny a wait. Ended calls clear their rows. Notices,
+timers, and web controls are pending.
 
 ## Who is held
 

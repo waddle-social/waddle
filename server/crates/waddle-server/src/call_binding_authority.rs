@@ -4,6 +4,8 @@
 //! No provider is inferred from a participant's home or from an unverified
 //! provider observation.
 
+mod waiting_room;
+
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};

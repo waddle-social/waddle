@@ -7,14 +7,14 @@ use jid::BareJid;
 use tracing::warn;
 use waddle_sfu::{AdminCallSite, Identity, LiveParticipant};
 use waddle_xmpp::admin::NS_CALL_REMOVE;
-use waddle_xmpp::commands::{Action, AllowedActions, Command, CommandContext, CommandResult, Note};
-use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldOption, FieldType, FormType};
-use waddle_xmpp::xep::xep0050::AdHocCommandCondition;
+use waddle_xmpp::commands::{CommandContext, CommandResult, Note};
+use waddle_xmpp::xep::xep0004::{Field, FieldOption, FieldType};
 use waddle_xmpp::xep::xep0421::generate_occupant_id;
 use waddle_xmpp::xep::xep_waddle_call_notice::NoticeCode;
 use waddle_xmpp::XmppError;
 
 use super::room_call_mute_all::{recheck_moderator, require_moderator, ModeratorNotice};
+use super::room_call_selection::{prompt, selection};
 use crate::call_notices::CallNotices;
 use crate::server::routes::websocket::WebSocketState;
 
@@ -46,25 +46,6 @@ fn stale() -> XmppError {
     ))
 }
 
-fn submitted(command: &Command) -> Option<&str> {
-    let form = command.form.as_ref()?;
-    if form.form_type != FormType::Submit
-        || form
-            .form_type_value()
-            .is_some_and(|kind| kind != NS_CALL_REMOVE)
-    {
-        return None;
-    }
-    let mut fields = form
-        .fields
-        .iter()
-        .filter(|item| item.var.as_deref() == Some(PARTICIPANT));
-    let [value] = fields.next()?.values.as_slice() else {
-        return None;
-    };
-    fields.next().is_none().then_some(value.as_str())
-}
-
 async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<CommandResult, XmppError> {
     let room = ctx
         .iq
@@ -76,19 +57,7 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<CommandR
         .from
         .try_into_full()
         .map_err(|_| XmppError::forbidden(None))?;
-    let selected =
-        match ctx.command.action {
-            None | Some(Action::Execute) => None,
-            Some(Action::Complete) => Some(submitted(&ctx.command).ok_or_else(|| {
-                XmppError::ad_hoc_command(AdHocCommandCondition::BadPayload, None)
-            })?),
-            _ => {
-                return Err(XmppError::ad_hoc_command(
-                    AdHocCommandCondition::BadAction,
-                    None,
-                ))
-            }
-        };
+    let selected = selection(&ctx.command, PARTICIPANT)?;
     let auth = require_moderator(state, &room, &requester, None).await?;
     let manager = state
         .deps
@@ -148,14 +117,7 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<CommandR
             let nick = current.participants.get(account).ok_or_else(stale)?;
             field = field.add_option(FieldOption::with_label(nick, selection(account)));
         }
-        return Ok(CommandResult::Executing {
-            session_id: ctx.command.session_id.unwrap_or_default(),
-            form: DataForm::new(FormType::Form)
-                .add_field(Field::form_type(NS_CALL_REMOVE))
-                .add_field(field),
-            actions: Some(AllowedActions::new(Action::Complete).with_complete()),
-            notes: vec![],
-        });
+        return Ok(prompt(ctx.command, field));
     };
     let (sid, _) = inventory.ok_or_else(stale)?;
     let (_, devices) = people

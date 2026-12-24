@@ -136,7 +136,7 @@ async fn bound_standings(database: &Database) -> Vec<(String, String)> {
 }
 
 /// A server whose room `notices` is loaded, with its administrator in it.
-async fn hosted(trusted: &[&str]) -> (Visit, WsXmppClient) {
+pub(super) async fn hosted(trusted: &[&str]) -> (Visit, WsXmppClient) {
     let visit = Visit::start(&owner_trusting(trusted)).await;
     let alice = visit.fixture.creator().await;
     (visit, alice)
@@ -547,7 +547,7 @@ async fn an_administrator_at_home_enters_an_open_room_as_anybody_may() {
 }
 
 /// Grant `account` the standing `affiliation` in the room.
-async fn grant(alice: &mut WsXmppClient, account: &str, affiliation: Affiliation) {
+pub(super) async fn grant(alice: &mut WsXmppClient, account: &str, affiliation: Affiliation) {
     administer(alice, ROOM, "grant", &[affiliate(account, affiliation)])
         .await
         .expect("granted");

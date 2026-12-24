@@ -6,6 +6,8 @@
 //! persisted nonsecret descriptors and credential files; failure to reconstruct
 //! one reserves an unavailable route instead of choosing today's provider.
 
+mod waiting_room;
+
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future::Future;

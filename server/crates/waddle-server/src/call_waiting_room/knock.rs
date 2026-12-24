@@ -142,6 +142,13 @@ pub(crate) fn decide(
         return Ok(Answer::Withdrawn);
     }
 
+    if request.action == Action::Knock {
+        let AuditActor::Participant(subject) = &request.actor else {
+            return Err(CallBindingError::InvalidRecord);
+        };
+        super::expiry::expire(tx, &binding, subject, now_ms, trace)?;
+    }
+
     let held = refusal(
         tx,
         level,

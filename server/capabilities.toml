@@ -125,17 +125,18 @@ server_maturity = "beta"
 availability = "configured"
 protocols = ["XEP-0050", "XEP-0166", "XEP-0167", "XEP-0215", "XEP-0272", "XEP-0298", "XEP-0353"]
 advertised_features = ["http://jabber.org/protocol/commands", "urn:xmpp:jingle:1", "urn:xmpp:jingle:apps:rtp:1", "urn:xmpp:jingle:apps:rtp:audio", "urn:xmpp:jingle:apps:rtp:video", "urn:xmpp:jingle-message:0", "urn:xmpp:extdisco:2", "urn:xmpp:jingle:muji:0", "urn:xmpp:coin:1", "urn:waddle:call-admission:0"]
-custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecycle:0", "urn:waddle:call-token:0", "urn:waddle:call-admission:0"]
+custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecycle:0", "urn:waddle:call-token:0", "urn:waddle:call-admission:0", "urn:waddle:call:admit:0", "urn:waddle:call:deny:0"]
 # Live room moderators discover urn:waddle:call:mute-all:0, urn:waddle:call:remove:0
 # and either urn:waddle:call:lock:0 or urn:waddle:call:unlock:0. Below the
 # highest level they also discover urn:waddle:call:waiting-room:0, which records
 # the level the call gate uses. Bound accounts can knock, withdraw, or read
-# their wait at the room address.
+# their wait at the room address. While somebody waits, live moderators discover
+# urn:waddle:call:admit:0 and urn:waddle:call:deny:0 and can answer one wait.
 # Affected devices receive urn:waddle:call-notice:0 in a personal message.
 # Accounts of other tenants of the process join room calls (visitors), and one
 # whose room standing counts (ADR-0020 D8) discovers and runs the call commands
 # of the room it hosts (#3349). A stream from another server never does.
-server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs", "crates/waddle-server/tests/it/call_binding_production/knock.rs"]
+server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs", "crates/waddle-server/tests/it/call_binding_production/knock.rs", "crates/waddle-server/tests/it/call_binding_production/admit_deny.rs"]
 topologies = { local = "beta", federated = "unsupported" }
 [capability.protocol_evidence]
 XEP-0050 = [
@@ -143,6 +144,7 @@ XEP-0050 = [
   "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute/removal.rs",
+  "crates/waddle-server/tests/it/call_binding_production/admit_deny.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute/locking.rs",
   "crates/waddle-server/tests/it/call_binding_production/host_mute/waiting_room.rs",
 ]

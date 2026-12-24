@@ -29,26 +29,26 @@ use super::waiting_room_gate::assert_held;
 
 const BOB: &str = "bob@other.example";
 
-async fn live() -> (Visit, Client) {
+pub(super) async fn live() -> (Visit, Client) {
     let visit = Visit::start(&owner(true, true)).await;
     let mut host = Client(visit.fixture.creator().await);
     join_call(&mut host.0, "host").await;
     (visit, host)
 }
 
-async fn phone(visit: &Visit) -> Client {
+pub(super) async fn phone(visit: &Visit) -> Client {
     let mut client = visit.fixture.authenticated_at(HOME, "bob").await;
     client.bind("phone").await.expect("second device binds");
     Client(client)
 }
 
-async fn ask(client: &mut Client, type_: &str, name: &str) -> Element {
+pub(super) async fn ask(client: &mut Client, type_: &str, name: &str) -> Element {
     client
         .iq(type_, ROOM, name, Element::builder(name, NS).build())
         .await
 }
 
-fn status(answer: &Element, expected: &str) -> Option<String> {
+pub(super) fn status(answer: &Element, expected: &str) -> Option<String> {
     assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
     assert_eq!(answer.attr("from"), Some(ROOM), "{answer:?}");
     let payload = answer.get_child("knock", NS).expect("knock reply");
@@ -299,7 +299,7 @@ async fn accounts_the_level_does_not_hold_create_no_row() {
     );
 }
 
-async fn set_affiliation(host: &mut Client, account: &str, affiliation: Affiliation) {
+pub(super) async fn set_affiliation(host: &mut Client, account: &str, affiliation: Affiliation) {
     let answer = round_trip(
         &mut host.0,
         Iq::Set {

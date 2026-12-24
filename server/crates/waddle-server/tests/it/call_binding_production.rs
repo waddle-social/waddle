@@ -1,6 +1,7 @@
 //! Production WebSocket Jingle gate, continuation and durable binding manager.
 #![cfg(feature = "test-support")]
 
+mod admit_deny;
 mod call_token_refresh;
 mod host_mute;
 mod host_mute_visitors;

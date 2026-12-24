@@ -1,6 +1,8 @@
 //! The waiting-room gate and the accounts admitted for one call.
 
+pub(crate) mod expiry;
 pub(crate) mod knock;
+pub(crate) mod moderation;
 
 use jid::{BareJid, DomainPart};
 use waddle_sfu::{CallRoomOwner, Identity};
