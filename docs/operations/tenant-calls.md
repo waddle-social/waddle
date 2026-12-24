@@ -836,6 +836,9 @@ helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/liveki
   --version 0.7.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
+Pass the values file on every upgrade too. Do not use `--reuse-values`: it skips
+the defaults of values that a new chart version adds, and the render fails.
+
 The [chart README](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md)
 describes the digest-pinned image, the startup, readiness and liveness probes
 and their defaults, and how to roll a release back.
