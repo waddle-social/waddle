@@ -297,6 +297,11 @@ describe("room call mute-all discovery and execution", () => {
 
   const rejections: [string, Error, string][] = [
     ["forbidden", condition("forbidden"), "Only moderators can mute everyone."],
+    [
+      "a forbidden the server explains",
+      Object.assign(condition("forbidden"), { text: "Your standing in this room is not in force." }),
+      "Your standing in this room is not in force.",
+    ],
     ["item-not-found", condition("item-not-found"), "There is no call to mute."],
     ["an unknown transport error", new Error("WasmClient::send_raw_iq internal panic 0xdeadbeef"), "Could not mute everyone. Try again."],
   ];

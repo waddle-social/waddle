@@ -10,7 +10,7 @@ import {
   buildCommandIqXml,
   parseCommandIqResult,
 } from "@/lib/xmpp/extension-commands/xml";
-import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
+import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
 import { $callState } from "./call-store";
 import type { CallState } from "./types";
 
@@ -131,7 +131,7 @@ function stanzaErrorCondition(err: unknown): string | undefined {
 
 function friendlyMuteAllErrorMessage(err: unknown): string {
   const condition = stanzaErrorCondition(err);
-  if (condition === "forbidden") return MUTE_ALL_FORBIDDEN_MESSAGE;
+  if (condition === "forbidden") return stanzaErrorText(err) ?? MUTE_ALL_FORBIDDEN_MESSAGE;
   if (condition === "item-not-found") return MUTE_ALL_NO_CALL_MESSAGE;
   return MUTE_ALL_GENERIC_ERROR_MESSAGE;
 }
@@ -279,7 +279,7 @@ export async function runRoomCallLock(xmpp: XmppSendIq, action: LockAction): Pro
   } catch (err) {
     if (!current()) return;
     const title = stanzaErrorCondition(err) === "forbidden"
-      ? "Only moderators can lock or unlock this call."
+      ? stanzaErrorText(err) ?? "Only moderators can lock or unlock this call."
       : "Could not confirm the call lock. Check the controls before trying again.";
     toast({ title, tone: "danger" });
   } finally {
