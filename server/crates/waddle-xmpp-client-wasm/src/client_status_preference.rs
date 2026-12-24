@@ -5,9 +5,9 @@
 //! (`id = current`) on their own JID per XEP-0223, in the Waddle-custom
 //! `urn:waddle:status-preference:0` namespace. The server pins the
 //! node's privacy (owner-only, `whitelist`) via its well-known-node
-//! defaults — mirroring `urn:waddle:dnd:0` — so no `<publish-options>`
-//! precondition is sent here (contrast `client_story_reads`, whose node
-//! is not well-known and must pin its own config on every publish).
+//! defaults — mirroring `urn:waddle:dnd:0` — and every publish also
+//! carries the same restrictive `<publish-options>` as a precondition, so
+//! a server that cannot honour them refuses rather than exposing the node.
 //!
 //! Live cross-device adoption rides the generic incoming-pubsub-event
 //! path (`on_pubsub_event`): a peer-resource publish arrives as an

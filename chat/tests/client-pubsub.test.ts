@@ -118,7 +118,7 @@ describe("private PEP data and publish-options (XEP-0223)", () => {
   test("story read state and the status preference are not published to a server without publish-options", async () => {
     const published: string[] = [];
     const manager = createManager({
-      story_reads_publish: async () => { published.push("story-reads"); return {}; },
+      story_reads_publish: async () => { published.push("story-reads"); return { entries: [] }; },
       status_preference_publish: async () => { published.push("status-preference"); },
     } as unknown as PubsubWasmClient, false);
 
@@ -130,11 +130,12 @@ describe("private PEP data and publish-options (XEP-0223)", () => {
   test("they are published when the server advertises it", async () => {
     const published: string[] = [];
     const manager = createManager({
-      story_reads_publish: async () => { published.push("story-reads"); return {}; },
+      story_reads_publish: async () => { published.push("story-reads"); return { entries: [] }; },
       status_preference_publish: async () => { published.push("status-preference"); },
     } as unknown as PubsubWasmClient, true);
 
     await manager.publishStatusPreference({ mode: "automatic" } as never);
-    expect(published).toEqual(["status-preference"]);
+    await manager.publishStoryReads({ entries: [] });
+    expect(published).toEqual(["status-preference", "story-reads"]);
   });
 });

@@ -1810,6 +1810,9 @@ export class BrowserXmppClient {
     const joinedRooms = [...this.joinedMucs.keys()];
     this.stopSelfPing();
     this.connected = false;
+    // The capability answer belongs to one connection: a reconnect may reach a
+    // server that now advertises (or no longer advertises) publish-options.
+    this.mdsPublishOptionsSupport = null;
     this.connectPromise = null;
     this.currentRoom = null;
     this.roomSwitchPromise = null;
