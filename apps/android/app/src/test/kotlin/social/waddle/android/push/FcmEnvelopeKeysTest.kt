@@ -1,23 +1,17 @@
 package social.waddle.android.push
 
-import com.google.crypto.tink.apps.fixed_webpush.WebPushHybridEncrypt
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 import social.waddle.android.client.prefs.PushEndpoint
-import java.math.BigInteger
-import java.security.KeyFactory
-import java.security.KeyPairGenerator
-import java.security.interfaces.ECPrivateKey
-import java.security.spec.ECGenParameterSpec
-import java.security.spec.ECPrivateKeySpec
 import java.util.Base64
 
 /**
- * The FCM envelope keys: what the Push Service encrypts to them decrypts,
- * the RFC 8291 test vector decrypts, and nothing else does.
+ * The FCM envelope keys: the public key is what gets registered, the
+ * private key is kept only wrapped, what is sealed to the key opens, and
+ * nothing else does. The X-Wing crypto itself is tested in Rust.
  */
 class FcmEnvelopeKeysTest {
     /** Base64url passthrough; the real wrapper needs the Android Keystore. */
@@ -28,79 +22,58 @@ class FcmEnvelopeKeysTest {
     }
 
     private val wrapper = PlainWrapper()
+    private val crypto = FakeEnvelopeCrypto()
 
     @Test
-    fun `generated keys are a p256 point and a 16 byte secret`() {
-        val keys = FcmEnvelopeKeys.generate(wrapper)
+    fun `generated keys register the public key and wrap the private key`() {
+        val keys = checkNotNull(FcmEnvelopeKeys.generate(wrapper, crypto))
 
-        val point = urlDecoder.decode(keys.p256dh)
-        assertEquals(65, point.size)
-        assertEquals(0x04.toByte(), point[0])
-        assertEquals(16, urlDecoder.decode(keys.auth).size)
-        assertFalse("the private key never shows in the string form", keys.toString().contains(keys.wrappedPrivateKey))
+        assertEquals("seal-key-1", keys.sealKey)
+        assertArrayEquals("private-key-1".encodeToByteArray(), wrapper.unwrap(keys.wrappedPrivateKey))
+        assertNotEquals(keys.sealKey, checkNotNull(FcmEnvelopeKeys.generate(wrapper, crypto)).sealKey)
     }
 
     @Test
-    fun `a payload encrypted to the registered keys decrypts`() {
-        val keys = FcmEnvelopeKeys.generate(wrapper)
-        val endpoint = endpointOf(keys)
-        val envelope = """{"v":1,"class":"dm","conversation":"alice@waddle.test","item":"s-1"}""".encodeToByteArray()
-        val ciphertext = WebPushHybridEncrypt.Builder()
-            .withAuthSecret(urlDecoder.decode(keys.auth))
-            .withRecipientPublicKey(urlDecoder.decode(keys.p256dh))
-            .build()
-            .encrypt(envelope, null)
+    fun `a failed key generation yields no keys`() {
+        val failing = object : EnvelopeCrypto {
+            override fun generate(): Pair<String, ByteArray>? = null
 
-        val plaintext = FcmEnvelopeKeys.decrypt(endpoint, url.encodeToString(ciphertext), wrapper)
-
-        assertArrayEquals(envelope, plaintext)
+            override fun open(privateKey: ByteArray, payload: String): ByteArray? = null
+        }
+        assertNull(FcmEnvelopeKeys.generate(wrapper, failing))
     }
 
     @Test
-    fun `the rfc 8291 example decrypts`() {
-        // RFC 8291 Appendix A: the receiver's keys and the encrypted message.
-        val generator = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
-        val params = (generator.generateKeyPair().private as ECPrivateKey).params
-        val scalar = BigInteger(1, urlDecoder.decode("q1dXpw3UpT5VOmu_cf_v6ih07Aems3njxI-JWgLcM94"))
-        val privateKey = KeyFactory.getInstance("EC").generatePrivate(ECPrivateKeySpec(scalar, params))
-        val endpoint = PushEndpoint.Fcm(
-            token = "token",
-            p256dh = "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
-            auth = "BTBZMqHH6r4Tts7J_aSIgg",
-            wrappedPrivateKey = wrapper.wrap(privateKey.encoded),
-        )
-        val message = listOf(
-            "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmY",
-            "WAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexS",
-            "gSxsj_Qulcy4a-fN",
-        ).joinToString("")
+    fun `what is sealed to the registered key opens`() {
+        val keys = checkNotNull(FcmEnvelopeKeys.generate(wrapper, crypto))
+        val plaintext = """{"v":1}""".encodeToByteArray()
 
-        val plaintext = FcmEnvelopeKeys.decrypt(endpoint, message, wrapper)
+        val opened = FcmEnvelopeKeys.decrypt(endpointOf(keys), crypto.seal(keys.sealKey, plaintext), wrapper, crypto)
 
-        assertEquals("When I grow up, I want to be a watermelon", plaintext?.decodeToString())
+        assertArrayEquals(plaintext, opened)
     }
 
     @Test
-    fun `other keys, garbage and an unopenable private key decrypt to nothing`() {
-        val keys = FcmEnvelopeKeys.generate(wrapper)
-        val other = FcmEnvelopeKeys.generate(wrapper)
-        val ciphertext = WebPushHybridEncrypt.Builder()
-            .withAuthSecret(urlDecoder.decode(other.auth))
-            .withRecipientPublicKey(urlDecoder.decode(other.p256dh))
-            .build()
-            .encrypt("secret".encodeToByteArray(), null)
+    fun `another key, garbage and a lost private key do not open`() {
+        val keys = checkNotNull(FcmEnvelopeKeys.generate(wrapper, crypto))
+        val other = checkNotNull(FcmEnvelopeKeys.generate(wrapper, crypto))
+        val sealed = crypto.seal(other.sealKey, byteArrayOf(1))
 
-        assertNull(FcmEnvelopeKeys.decrypt(endpointOf(keys), url.encodeToString(ciphertext), wrapper))
-        assertNull(FcmEnvelopeKeys.decrypt(endpointOf(keys), "not*base64", wrapper))
-        assertNull(FcmEnvelopeKeys.decrypt(endpointOf(keys), url.encodeToString(ByteArray(8)), wrapper))
-        val lost = endpointOf(keys).copy(wrappedPrivateKey = "%%%")
-        assertNull(FcmEnvelopeKeys.decrypt(lost, url.encodeToString(ciphertext), wrapper))
+        assertNull(FcmEnvelopeKeys.decrypt(endpointOf(keys), sealed, wrapper, crypto))
+        assertNull(FcmEnvelopeKeys.decrypt(endpointOf(keys), "garbage", wrapper, crypto))
+        val lost = endpointOf(keys).copy(wrappedPrivateKey = "not*base64")
+        assertNull(FcmEnvelopeKeys.decrypt(lost, crypto.seal(keys.sealKey, byteArrayOf(1)), wrapper, crypto))
+    }
+
+    @Test
+    fun `generated keys never print the private key`() {
+        val keys = checkNotNull(FcmEnvelopeKeys.generate(wrapper, crypto))
+        assertEquals(false, keys.toString().contains(keys.wrappedPrivateKey))
     }
 
     private fun endpointOf(keys: FcmEnvelopeKeys.Generated) = PushEndpoint.Fcm(
-        token = "token",
-        p256dh = keys.p256dh,
-        auth = keys.auth,
+        token = "fcm-token",
+        sealKey = keys.sealKey,
         wrappedPrivateKey = keys.wrappedPrivateKey,
     )
 

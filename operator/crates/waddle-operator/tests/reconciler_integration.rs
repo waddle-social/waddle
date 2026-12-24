@@ -1906,7 +1906,7 @@ async fn start_mock_openfga_server() -> (String, Arc<Mutex<MockOpenFgaServerStat
 
 #[tokio::test]
 async fn turso_openfga_broker_server_and_waddle_tenant_full_lifecycle() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cluster = MockCluster::start().await;
     // Neither CNPG CRDs are installed — Turso + OpenFGA must work cleanly!
     cluster.set_crds_installed(false, true);
@@ -2785,7 +2785,7 @@ async fn tenant_calls_outside_server_bounds_are_degraded_without_writing_the_edi
 
 #[tokio::test]
 async fn tenant_managed_subdomain_and_byo_custom_domain_ingress_lifecycle_and_safety() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cluster = MockCluster::start().await;
     let ns = "waddle-next";
     let server_name = "waddle";

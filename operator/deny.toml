@@ -1,0 +1,20 @@
+# cargo-deny policy. `bans` and `sources` run offline in the
+# `waddle-deny` workflow.
+
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "allow"
+wildcards = "allow"
+
+# `ring` has no post-quantum key exchange (rustls 0.23.48 deprecates its
+# provider). The operator's TLS (kube-apiserver, OpenFGA) uses aws-lc-rs.
+[[bans.deny]]
+crate = "ring"
+reason = "no post-quantum support; use aws-lc-rs"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

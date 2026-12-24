@@ -30,12 +30,6 @@ data class VapidKey(val publicKey: String, val kid: String)
  */
 @Serializable(with = PushEndpointSerializer::class)
 sealed interface PushEndpoint {
-    /** Base64url P-256 public key the payload is encrypted to. */
-    val p256dh: String
-
-    /** Base64url 16-byte RFC 8291 auth secret. */
-    val auth: String
-
     val kind: PushEndpointKind
 
     /**
@@ -46,29 +40,33 @@ sealed interface PushEndpoint {
     @Serializable
     data class WebPush(
         val url: String,
-        override val p256dh: String,
-        override val auth: String,
+        /** Base64url P-256 public key the payload is encrypted to (RFC 8291). */
+        val p256dh: String,
+        /** Base64url 16-byte RFC 8291 auth secret. */
+        val auth: String,
         val vapidKid: String,
     ) : PushEndpoint {
         override val kind: PushEndpointKind get() = PushEndpointKind.WEB_PUSH
     }
 
     /**
-     * An FCM registration token, with the key pair this install generated
-     * for it. [wrappedPrivateKey] is the private key sealed by a key that
-     * never leaves the platform keystore; it is opaque here.
+     * An FCM registration token, with the X-Wing key pair this install
+     * generated for it. [sealKey] is the base64url public key the Push
+     * Service seals envelopes to; [wrappedPrivateKey] is the private key
+     * sealed by a key that never leaves the platform keystore, opaque here.
+     * State written before the X-Wing switch has no [sealKey], fails to
+     * decode and reads as fresh, so the app registers new keys.
      */
     @Serializable
     data class Fcm(
         val token: String,
-        override val p256dh: String,
-        override val auth: String,
+        val sealKey: String,
         val wrappedPrivateKey: String,
     ) : PushEndpoint {
         override val kind: PushEndpointKind get() = PushEndpointKind.FCM
 
         // The token and the private key stay out of logs.
-        override fun toString(): String = "Fcm(p256dh=$p256dh)"
+        override fun toString(): String = "Fcm(sealKey=<${sealKey.length} chars>)"
     }
 }
 

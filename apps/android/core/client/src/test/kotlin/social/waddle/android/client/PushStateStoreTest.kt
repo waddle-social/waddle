@@ -43,8 +43,7 @@ class PushStateStoreTest {
         val store = SessionPrefs(InMemoryPreferencesDataStore()).push
         val endpoint = PushEndpoint.Fcm(
             token = "fcm-token-secret",
-            p256dh = "p256dh-1",
-            auth = "auth-secret",
+            sealKey = "seal-key-1",
             wrappedPrivateKey = "wrapped-secret",
         )
 
@@ -52,7 +51,7 @@ class PushStateStoreTest {
 
         assertEquals(PushState(owner = OWNER, endpoint = endpoint), store.read(OWNER))
         val shown = endpoint.toString()
-        listOf("fcm-token-secret", "auth-secret", "wrapped-secret").forEach { secret ->
+        listOf("fcm-token-secret", "wrapped-secret").forEach { secret ->
             assertFalse(shown, shown.contains(secret))
         }
     }

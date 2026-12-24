@@ -107,7 +107,7 @@ async fn credential_iq_full_contract_subkey_device_enroll_status_rotate_revoke_p
     let now_ms = (now_s * 1000) as i64;
     let (jwk, enc) = make_jwk("colony-k1");
     let root_signer = RootBkskSigner::generate().expect("root");
-    let pins = RootBkskPinSet::new(&[root_signer.public_key_sec1()]).expect("pins");
+    let pins = RootBkskPinSet::new(&[root_signer.public_key()]).expect("pins");
 
     let kms = Arc::new(LocalKmsProvider::new());
     let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
@@ -174,7 +174,7 @@ async fn credential_iq_full_contract_subkey_device_enroll_status_rotate_revoke_p
         key_epoch: bundle_xml.key_epoch,
         not_before_ms: bundle_xml.not_before_ms,
         not_after_ms: bundle_xml.not_after_ms,
-        subkey_public_sec1: STANDARD.decode(&bundle_xml.public_key_b64).expect("pk"),
+        subkey_public_key: STANDARD.decode(&bundle_xml.public_key_b64).expect("pk"),
         root_signature: STANDARD
             .decode(&bundle_xml.root_signature_b64)
             .expect("sig"),
@@ -266,8 +266,8 @@ async fn credential_iq_full_contract_subkey_device_enroll_status_rotate_revoke_p
             expires_at_ms: now_ms + 60_000,
             sealed_payload: SealedPayloadXml {
                 subkey_id: blob_v1.subkey_id.to_string(),
-                alg: SealAlg::P256EcdhHkdfSha256Aes256Gcm,
-                ephemeral_key_b64: STANDARD.encode(&blob_v1.ephemeral_public_sec1),
+                alg: SealAlg::P256MlKem768HkdfSha256Aes256Gcm,
+                encapsulation_b64: STANDARD.encode(&blob_v1.encapsulation),
                 ciphertext_b64: STANDARD.encode(&blob_v1.ciphertext),
             },
             idp_proof: IdpProofXml::ColonyJwt {
@@ -349,8 +349,8 @@ async fn credential_iq_full_contract_subkey_device_enroll_status_rotate_revoke_p
             expires_at_ms: now_ms + 60_000,
             sealed_payload: SealedPayloadXml {
                 subkey_id: blob_v2.subkey_id.to_string(),
-                alg: SealAlg::P256EcdhHkdfSha256Aes256Gcm,
-                ephemeral_key_b64: STANDARD.encode(&blob_v2.ephemeral_public_sec1),
+                alg: SealAlg::P256MlKem768HkdfSha256Aes256Gcm,
+                encapsulation_b64: STANDARD.encode(&blob_v2.encapsulation),
                 ciphertext_b64: STANDARD.encode(&blob_v2.ciphertext),
             },
             idp_proof: IdpProofXml::ColonyJwt {
@@ -517,7 +517,7 @@ impl RegressionFixture {
     async fn new(now_ms: i64) -> Self {
         let (jwk, enc) = make_jwk("colony-k1");
         let root_signer = RootBkskSigner::generate().expect("root signer");
-        let pins = RootBkskPinSet::new(&[root_signer.public_key_sec1()]).expect("pins");
+        let pins = RootBkskPinSet::new(&[root_signer.public_key()]).expect("pins");
         let kms = Arc::new(LocalKmsProvider::new());
         let hierarchy = Arc::new(KeyHierarchyService::new("example.com", kms));
         let ledger = Arc::new(
@@ -580,8 +580,8 @@ impl RegressionFixture {
         .expect("seal");
         SealedPayloadXml {
             subkey_id: blob.subkey_id.to_string(),
-            alg: SealAlg::P256EcdhHkdfSha256Aes256Gcm,
-            ephemeral_key_b64: STANDARD.encode(&blob.ephemeral_public_sec1),
+            alg: SealAlg::P256MlKem768HkdfSha256Aes256Gcm,
+            encapsulation_b64: STANDARD.encode(&blob.encapsulation),
             ciphertext_b64: STANDARD.encode(&blob.ciphertext),
         }
     }
