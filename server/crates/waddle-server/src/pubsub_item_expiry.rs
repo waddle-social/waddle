@@ -156,10 +156,7 @@ mod tests {
 
         run_item_expiry_sweep(&state).await;
 
-        let left = own
-            .get_items(&owner, node, None, &[])
-            .await
-            .expect("items");
+        let left = own.get_items(&owner, node, None, &[]).await.expect("items");
         assert!(left.is_empty(), "the tenant's expired item must be purged");
     }
 }
