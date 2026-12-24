@@ -26,7 +26,12 @@ pub fn rebuild_effect(
             .iter()
             .cloned()
             .map(|recipient| {
-                let message = build_config_change_message(room_jid, &recipient, status_codes);
+                let message = build_config_change_message(
+                    room_jid,
+                    &recipient,
+                    status_codes,
+                    occupant_id_secret,
+                );
                 (recipient, Stanza::Message(message))
             })
             .collect(),
@@ -227,6 +232,7 @@ mod tests {
                         MucConfigStatusCode::LoggingEnabled,
                         MucConfigStatusCode::NonPrivacyConfigurationChange,
                     ],
+                    &occupant_id_secret(),
                 )),
             ),
             (
@@ -238,6 +244,7 @@ mod tests {
                         MucConfigStatusCode::LoggingEnabled,
                         MucConfigStatusCode::NonPrivacyConfigurationChange,
                     ],
+                    &occupant_id_secret(),
                 )),
             ),
         ];

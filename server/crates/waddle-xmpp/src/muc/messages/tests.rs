@@ -113,7 +113,12 @@ fn config_change_status_codes_cover_logging_and_nonprivacy_changes() {
 
     let room: BareJid = "room@muc.example.com".parse().expect("room jid");
     let to: FullJid = "alice@example.com/web".parse().expect("recipient jid");
-    let message = build_config_change_message(&room, &to, &codes);
+    let message = build_config_change_message(&room, &to, &codes, &test_secret());
+    assert_eq!(
+        extract_occupant_id_from_message(&message),
+        Some(generate_room_occupant_id(&room, &test_secret())),
+        "XEP-0421: a config-change notice carries the room's own occupant-id"
+    );
     assert_eq!(message.type_, MessageType::Groupchat);
     assert_eq!(message.from, Some(Jid::from(room)));
     assert_eq!(message.to, Some(Jid::from(to)));
@@ -156,7 +161,9 @@ fn test_message_route_result() {
 // ── XEP-0045 §7.2.15 join-time subject emission ─────────────────────
 
 use crate::xep::xep0203::{extract_delay_from_message, has_delay};
-use crate::xep::xep0421::{extract_occupant_id_from_message, generate_occupant_id};
+use crate::xep::xep0421::{
+    extract_occupant_id_from_message, generate_occupant_id, generate_room_occupant_id,
+};
 use chrono::TimeZone;
 
 fn test_room() -> BareJid {
