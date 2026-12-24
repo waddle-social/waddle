@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use jid::BareJid;
+use jid::{BareJid, FullJid};
 use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 use waddle_xmpp::muc::room_actor::{
@@ -37,6 +37,7 @@ use waddle_xmpp::muc::room_actor::{
 };
 use waddle_xmpp::muc::room_registry_actor::{GetOrRestoreDurableRoom, GetRoom, ListRooms};
 use waddle_xmpp::{Affiliation, Role};
+use waddle_xmpp_core::types::Voice;
 
 use crate::admin::channels::{
     acquire_room_config_lock, deliver_admin_affiliation_updates, persist_channel_affiliation,
@@ -44,6 +45,7 @@ use crate::admin::channels::{
 use crate::db::lineage::LineageUuid;
 use crate::permissions::host_grant::PrincipalEvidence;
 use crate::permissions::{ListSubjects, Object, ObjectType, Relation, SubjectType};
+use crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas;
 use crate::server::routes::websocket::room_standing::{
     binding_of, occupant_moderates, room_standing, trusted_visitor, RoomStanding, VoidStanding,
 };
@@ -286,18 +288,7 @@ impl VisitorHostSweep {
                 }
             };
             info!(%room, %account, "visitor hosts: took the seat of a visitor whose standing no longer counts");
-            let ended = crate::server::routes::websocket::muc_call_sfu::converge_moderation_deltas(
-                state.deps.app_state.call_binding_manager(),
-                state.deps.protocol.sfu.as_ref(),
-                room,
-                &applied.removed_by_moderation,
-                &[],
-            )
-            .await;
-            if let Err(error) = ended {
-                // The call's own queue retries what it recorded.
-                warn!(%room, %account, %error, "visitor hosts: could not end the visitor's call");
-            }
+            end_in_call(state, room, &applied.removed_by_moderation, &[]).await;
             deliver_admin_affiliation_updates(
                 Some(state),
                 &state.deps.protocol.connection_registry,
@@ -449,6 +440,28 @@ fn still_published(app: &AppState, table: &Arc<TenantRoutingTable>) -> bool {
     app.tenant_resolver.with_current_table(table, || ())
 }
 
+/// Take the removed `sessions` out of the call of `room`, and give those
+/// that stay the `voices` they have now.
+async fn end_in_call(
+    state: &WebSocketState,
+    room: &BareJid,
+    sessions: &[FullJid],
+    voices: &[(FullJid, Voice)],
+) {
+    let converged = converge_moderation_deltas(
+        state.deps.app_state.call_binding_manager(),
+        state.deps.protocol.sfu.as_ref(),
+        room,
+        sessions,
+        voices,
+    )
+    .await;
+    if let Err(error) = converged {
+        // The call's own queue retries what it recorded.
+        warn!(%room, %error, "visitor hosts: could not change the room's call");
+    }
+}
+
 /// Take `account` off the room's own list of affiliations, which a room that
 /// is not loaded keeps in its durable state.
 async fn strike_from_room(
@@ -479,6 +492,20 @@ async fn strike_from_room(
         .reply_timeout(ROOM_ASK_TIMEOUT)
         .await
         .map_err(|error| format!("{error:?}"))?;
+    // A members-only room removes the account's seats with its entry, and a
+    // moderated one takes its voice: its call follows.
+    end_in_call(
+        state,
+        room,
+        &applied.removed_by_moderation,
+        // A durable room queues its voice changes itself.
+        if applied.outbox_reservation.is_none() {
+            &applied.voice_changes
+        } else {
+            &[]
+        },
+    )
+    .await;
     deliver_admin_affiliation_updates(
         Some(state),
         &state.deps.protocol.connection_registry,

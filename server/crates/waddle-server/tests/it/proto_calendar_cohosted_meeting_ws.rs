@@ -25,6 +25,9 @@ use waddle_ws_test_support::stanza::{
     NS_PUBSUB,
 };
 use waddle_ws_test_support::{sql_params, TestServer, WsXmppClient};
+use waddle_xmpp::admin::{
+    NS_ADMIN_CHANNELS_CREATE, NS_ADMIN_CHANNELS_KICK, NS_ADMIN_CHANNELS_SET_AFFILIATION,
+};
 use waddle_xmpp::muc::admin::NS_MUC_ADMIN;
 use waddle_xmpp_core::meeting::{is_visitors_disabled_condition, NS_MEETING};
 use xmpp_parsers::iq::Iq;
@@ -700,25 +703,20 @@ async fn bound_standings(server: &TestServer) -> Vec<(String, String)> {
 /// home must be trusted, and the grant is bound to it (#3349).
 #[tokio::test]
 async fn the_admin_console_makes_a_co_hosted_account_the_host_of_a_room() {
-    const SET: &str = "urn:waddle:admin:channels:set-affiliation:0";
     let _guard = TEST_SERIAL.lock().await;
     let deployment = Deployment::new();
     let room = {
         let server = deployment.start_trusting(&[]);
         let mut admin = administrator(&server).await;
-        let created = admin_command(
-            &mut admin,
-            "urn:waddle:admin:channels:create:0",
-            &[("name", "Hosted")],
-        )
-        .await;
+        let created =
+            admin_command(&mut admin, NS_ADMIN_CHANNELS_CREATE, &[("name", "Hosted")]).await;
         let room = command_field(&created, "channel_jid").expect("a new room");
         let as_owner = [
             ("channel_jid", room.as_str()),
             ("member_jid", GUS),
             ("affiliation", "owner"),
         ];
-        let refused = admin_command(&mut admin, SET, &as_owner).await;
+        let refused = admin_command(&mut admin, NS_ADMIN_CHANNELS_SET_AFFILIATION, &as_owner).await;
         let Iq::Error { error, .. } = &refused else {
             panic!("the home is not listed: {refused:?}");
         };
@@ -741,7 +739,7 @@ async fn the_admin_console_makes_a_co_hosted_account_the_host_of_a_room() {
 
     let server = deployment.start_trusting(&[OTHER]);
     let mut admin = administrator(&server).await;
-    let granted = admin_command(&mut admin, SET, &as_owner).await;
+    let granted = admin_command(&mut admin, NS_ADMIN_CHANNELS_SET_AFFILIATION, &as_owner).await;
     assert!(is_result(&granted), "{granted:?}");
     assert_eq!(
         bound_standings(&server).await,
@@ -751,7 +749,7 @@ async fn the_admin_console_makes_a_co_hosted_account_the_host_of_a_room() {
     let entered = enter(&mut gus, &room, GUS).await;
     assert_eq!(affiliation(&entered), Some("owner"), "{entered:?}");
     // Owning a room makes nobody an administrator of the tenant.
-    let refused = admin_command(&mut gus, SET, &as_owner).await;
+    let refused = admin_command(&mut gus, NS_ADMIN_CHANNELS_SET_AFFILIATION, &as_owner).await;
     assert!(matches!(refused, Iq::Error { .. }), "{refused:?}");
 
     let as_member = [
@@ -759,10 +757,10 @@ async fn the_admin_console_makes_a_co_hosted_account_the_host_of_a_room() {
         ("member_jid", GUS),
         ("affiliation", "member"),
     ];
-    let lowered = admin_command(&mut admin, SET, &as_member).await;
+    let lowered = admin_command(&mut admin, NS_ADMIN_CHANNELS_SET_AFFILIATION, &as_member).await;
     assert!(is_result(&lowered), "{lowered:?}");
     assert!(bound_standings(&server).await.is_empty());
     let kick = [("channel_jid", room.as_str()), ("occupant_jid", GUS)];
-    let kicked = admin_command(&mut admin, "urn:waddle:admin:channels:kick:0", &kick).await;
+    let kicked = admin_command(&mut admin, NS_ADMIN_CHANNELS_KICK, &kick).await;
     assert!(is_result(&kicked), "{kicked:?}");
 }

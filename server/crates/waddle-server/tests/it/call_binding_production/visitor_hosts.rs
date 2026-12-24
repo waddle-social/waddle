@@ -17,8 +17,9 @@ use waddle_server::test_support::{
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::admin::{NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_UNLOCK};
-use waddle_xmpp::muc::admin::{build_admin_items_query, AdminItem};
+use waddle_xmpp::muc::admin::{build_admin_items_query, AdminItem, NS_MUC_OWNER};
 use waddle_xmpp::xep::xep0050::NS_COMMANDS;
+use waddle_xmpp::xep::xep0430::NS_MAM;
 use waddle_xmpp::{Affiliation, Role};
 use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
 use waddle_xmpp_core::disco::items::DISCO_ITEMS_NS;
@@ -195,7 +196,7 @@ async fn a_visitor_of_a_trusted_home_is_granted_a_standing_and_hosts_the_room() 
             "get",
             ROOM,
             "form",
-            Element::builder("query", "http://jabber.org/protocol/muc#owner").build(),
+            Element::builder("query", NS_MUC_OWNER).build(),
         )
         .await;
     assert_eq!(form.attr("type"), Some("result"), "{form:?}");
@@ -775,7 +776,7 @@ async fn a_revoked_host_loses_the_commands_and_every_seat_is_cleared() {
 /// The messages `client` is given from the room's archive; the condition of
 /// a refusal.
 async fn archive(client: &mut Client) -> Result<(), String> {
-    let query = Element::builder("query", "urn:xmpp:mam:2").build();
+    let query = Element::builder("query", NS_MAM).build();
     let answer = client.iq("set", ROOM, "archive", query).await;
     match condition(&answer) {
         Some(refused) => Err(refused.to_owned()),
@@ -858,6 +859,33 @@ async fn the_clean_up_deletes_no_grant_of_an_administrator_or_of_another_server(
     assert!(complete);
     assert_eq!(stored_grants(database, CAROL).await, 0);
     assert!(stored_grants(database, EVE).await > 0);
+}
+
+/// The clean-up strikes such an account from the room before its seat is
+/// looked at, so what that costs it in the call must end there too.
+#[tokio::test]
+async fn an_administrator_taken_off_the_manifest_leaves_a_members_only_room_and_its_call() {
+    let mut administered = owner_trusting(&[HOME]);
+    administered.admins = vec![BOB.to_owned()];
+    let visit = Visit::start(&administered).await;
+    let mut alice = Client(visit.fixture.creator().await);
+    store_owner(&visit, BOB).await;
+    let configured = alice.iq("set", ROOM, "private", members_only_form()).await;
+    assert_eq!(configured.attr("type"), Some("result"), "{configured:?}");
+    join_call(&mut alice.0, "host").await;
+    let mut bob = bob_in_call(&visit).await;
+
+    let complete = sweep_visitor_hosts_after(&visit.fixture.state, async {
+        visit.reload(&owner_trusting(&[HOME]));
+    })
+    .await;
+
+    assert!(complete);
+    assert_eq!(stored_grants(&visit.fixture.database, BOB).await, 0);
+    let (codes, _) = removal(&mut bob).await;
+    assert!(codes.contains(&"321".to_owned()), "{codes:?}");
+    leaves(&visit, &full_jid(&bob.0)).await;
+    assert!(visit.in_call(&full_jid(&alice.0)), "the owner's own stay");
 }
 
 #[tokio::test]
