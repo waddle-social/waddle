@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 const ROOT_PREFIX: &str = "waddle-tenant-scratch-";
-/// Names a root whose owner has not locked it yet, which no sweep matches.
-const STAGING_PREFIX: &str = ".waddle-tenant-scratch-";
 
 /// Where throwaway databases live: memory-backed storage where the platform
 /// has it, so a "memory" database costs no disk writes or syncs.
@@ -36,11 +34,12 @@ struct ProcessRoot {
 }
 
 impl ProcessRoot {
-    /// Create a root under `base`. It is locked before it takes a name that
-    /// sweeps match, so no sweep can see a live root unlocked.
+    /// Create a root under `base`. It is locked under a hidden name, which no
+    /// sweep matches, before it takes its own, so no sweep can see a live root
+    /// unlocked.
     fn create(base: &Path) -> io::Result<Self> {
         let id = uuid::Uuid::new_v4();
-        let staging = base.join(format!("{STAGING_PREFIX}{id}"));
+        let staging = base.join(format!(".{ROOT_PREFIX}{id}"));
         let path = base.join(format!("{ROOT_PREFIX}{id}"));
         std::fs::create_dir(&staging)?;
         let lock = File::open(&staging)?;
@@ -65,13 +64,18 @@ fn sweep_dead_roots(base: &Path) -> usize {
                     .to_str()
                     .is_some_and(|name| name.starts_with(ROOT_PREFIX))
         })
-        .filter(|entry| {
-            // Held until the directory is gone, so concurrent sweeps skip it.
-            File::open(entry.path()).is_ok_and(|lock| {
-                lock.try_lock().is_ok() && std::fs::remove_dir_all(entry.path()).is_ok()
-            })
-        })
+        .map(|entry| remove_if_dead(&entry.path()))
+        .filter(|removed| *removed)
         .count()
+}
+
+/// Remove the per-process root at `path` unless its owner still holds the lock.
+fn remove_if_dead(path: &Path) -> bool {
+    let Ok(lock) = File::open(path) else {
+        return false;
+    };
+    // Held until the directory is gone, so concurrent sweeps skip it.
+    lock.try_lock().is_ok() && std::fs::remove_dir_all(path).is_ok()
 }
 
 /// This process's scratch root, created (after sweeping dead owners' roots)
