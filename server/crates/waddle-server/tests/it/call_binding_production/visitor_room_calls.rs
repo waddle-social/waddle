@@ -55,11 +55,11 @@ macro_rules! attr {
     };
 }
 
-const OWNER: &str = "example.com";
+pub(super) const OWNER: &str = "example.com";
 const MIXER: &str = "calls.example.com";
-const HOME: &str = "other.example";
+pub(super) const HOME: &str = "other.example";
 /// The room the shared fixture creates.
-const ROOM: &str = "notices@muc.example.com";
+pub(super) const ROOM: &str = "notices@muc.example.com";
 
 fn call() -> CallId {
     CallId::try_new(ROOM).expect("room call")
@@ -74,7 +74,7 @@ fn owner(calls: bool, visitors: bool) -> TenantManifestSpec {
     .expect("owner manifest")
 }
 
-fn home() -> TenantManifestSpec {
+pub(super) fn home() -> TenantManifestSpec {
     serde_json::from_value(serde_json::json!({
         "tenantId": HOME, "admins": [], "hostnames": [HOME], "calls": {"enabled": false}
     }))
@@ -82,11 +82,11 @@ fn home() -> TenantManifestSpec {
 }
 
 /// Another tenant that offers calls to visitors, with a room of its own.
-const THIRD: &str = "third.example";
+pub(super) const THIRD: &str = "third.example";
 const THIRD_MIXER: &str = "calls.third.example";
-const DEN: &str = "den@muc.third.example";
+pub(super) const DEN: &str = "den@muc.third.example";
 
-fn third() -> TenantManifestSpec {
+pub(super) fn third() -> TenantManifestSpec {
     serde_json::from_value(serde_json::json!({
         "tenantId": THIRD, "admins": [], "hostnames": [THIRD], "calls": {"enabled": true}
     }))
@@ -94,14 +94,14 @@ fn third() -> TenantManifestSpec {
 }
 
 /// One server with the room's owner, the visitor's home and a third tenant.
-struct Visit {
-    fixture: Fixture,
-    home_database: Database,
+pub(super) struct Visit {
+    pub(super) fixture: Fixture,
+    pub(super) home_database: Database,
     livekit: Arc<CountingAdmin>,
 }
 
 impl Visit {
-    async fn start(owner: &TenantManifestSpec) -> Self {
+    pub(super) async fn start(owner: &TenantManifestSpec) -> Self {
         let (descriptor, provider, livekit) = provider();
         let owner_database = Database::in_memory("visited-owner")
             .await
@@ -131,15 +131,15 @@ impl Visit {
     }
 
     /// The operator publishes other settings for the owning tenant.
-    fn reload(&self, owner: &TenantManifestSpec) {
+    pub(super) fn reload(&self, owner: &TenantManifestSpec) {
         reload_tenants(&self.fixture.state, &[owner.clone(), home(), third()]);
     }
 
-    async fn visitor(&self, localpart: &str) -> Client {
+    pub(super) async fn visitor(&self, localpart: &str) -> Client {
         Client(self.fixture.client_at(HOME, localpart).await)
     }
 
-    fn in_call(&self, participant: &FullJid) -> bool {
+    pub(super) fn in_call(&self, participant: &FullJid) -> bool {
         self.in_call_of(&call(), participant)
     }
 
@@ -195,7 +195,7 @@ async fn described(client: &mut Client, to: &str, id: &str) -> Element {
 }
 
 /// The defined condition of a stanza error (RFC 6120 §8.3.3).
-fn condition(stanza: &Element) -> Option<&str> {
+pub(super) fn condition(stanza: &Element) -> Option<&str> {
     stanza
         .children()
         .find(|child| child.name() == "error")?
@@ -236,7 +236,7 @@ async fn a_visitor_finds_the_mixer_of_a_tenant_that_takes_visitors_into_its_call
 
 /// What the one join token among `frames` lets its holder do.
 #[derive(Debug, serde::Deserialize)]
-struct Token {
+pub(super) struct Token {
     sub: String,
     nbf: i64,
     exp: i64,
@@ -246,7 +246,7 @@ struct Token {
 
 /// The join token the mixer of the call's owner answered with, signed for
 /// that tenant's SFU; `None` when the call was refused.
-fn token(frames: &[String]) -> Option<Token> {
+pub(super) fn token(frames: &[String]) -> Option<Token> {
     let accept = frames
         .iter()
         .filter_map(|frame| frame.parse::<Element>().ok())
@@ -574,7 +574,7 @@ async fn a_visitor_starts_the_next_call_of_a_room() {
 }
 
 /// Bob seated in the room and in its call under the session `visit`.
-async fn bob_in_call(visit: &Visit) -> Client {
+pub(super) async fn bob_in_call(visit: &Visit) -> Client {
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
     publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
@@ -684,7 +684,7 @@ async fn a_visitor_ends_no_call_it_takes_no_part_in() {
 }
 
 /// Wait until `participant` has left the room's call.
-async fn leaves(visit: &Visit, participant: &FullJid) {
+pub(super) async fn leaves(visit: &Visit, participant: &FullJid) {
     let deadline = tokio::time::Instant::now() + ARRIVES;
     while visit.in_call(participant) {
         assert!(tokio::time::Instant::now() < deadline, "still in the call");
@@ -1348,11 +1348,11 @@ async fn a_mixer_does_not_touch_a_visitors_call_at_another_tenant() {
     assert!(!visit.in_call_of(&den, &jid));
 }
 
-const NS_SM: &str = "urn:xmpp:sm:3";
+pub(super) const NS_SM: &str = "urn:xmpp:sm:3";
 
 /// Let the stream of `client` be resumed for `seconds` after it is lost
 /// (XEP-0198 §5), and return the id to resume it by.
-async fn resumable(client: &mut Client, seconds: &str) -> String {
+pub(super) async fn resumable(client: &mut Client, seconds: &str) -> String {
     client
         .send(
             Element::builder("enable", NS_SM)
@@ -1372,7 +1372,7 @@ async fn resumable(client: &mut Client, seconds: &str) -> String {
 
 /// Lose the connection of `client` without closing its stream, and wait
 /// until the server has noticed.
-async fn lose(visit: &Visit, client: Client) {
+pub(super) async fn lose(visit: &Visit, client: Client) {
     let account = full_jid(&client.0).to_bare();
     drop(client);
     let deadline = tokio::time::Instant::now() + ARRIVES;

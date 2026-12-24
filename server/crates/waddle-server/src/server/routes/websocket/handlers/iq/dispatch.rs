@@ -243,6 +243,11 @@ pub async fn handle_iq_with_conn_state(
                 )
                 .await;
             }
+            if let Some(answers) =
+                super::visitor_host_commands::answer(&iq, sender, target.tenant(), state).await
+            {
+                return answers.into();
+            }
             return crate::server::routes::websocket::co_hosted::offer(
                 state,
                 sender,

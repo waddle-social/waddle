@@ -2,8 +2,8 @@
 //! tenant's rooms are neither listed nor reachable by address.
 
 use super::{
-    affiliation_target_in_scope, handle_affiliations, handle_create, handle_delete, handle_list,
-    handle_occupants, AppState, Arc, BareJid, CommandContext, CommandResult, ListRooms,
+    handle_affiliations, handle_create, handle_delete, handle_list, handle_occupants, AppState,
+    Arc, BareJid, CommandContext, CommandResult, ListRooms,
 };
 use crate::server::tenant_scope::TenantKey;
 use crate::server::topology::tenant_tests::{multi_tenant_state, seed_every_tenant};
@@ -252,28 +252,48 @@ async fn an_owner_creates_and_deletes_rooms_in_its_own_tenant() {
     );
 }
 
+/// A visitor may own a room or a Space of another tenant, and administers
+/// that tenant only when its manifest names it (#3349).
 #[tokio::test]
-async fn an_owner_cannot_change_another_tenants_accounts_affiliations() {
+async fn owning_a_space_makes_only_the_tenants_own_accounts_administrators() {
+    use crate::admin::is_tenant_community_owner;
+
     let state = two_tenants().await;
-    let tenant_owner_scope = state
+    let default_scope = state.default_tenant_scope();
+    let tenant_scope = state
         .tenant_scope_for_account(&jid(TENANT_OWNER))
         .expect("tenant scope");
-    // Its own accounts, and accounts of other servers, may be affiliated.
-    assert!(
-        affiliation_target_in_scope(&state, &tenant_owner_scope, &jid("alice@rawkode.chat"))
-            .is_ok()
-    );
-    assert!(affiliation_target_in_scope(
-        &state,
-        &tenant_owner_scope,
-        &jid("romeo@montague.example")
-    )
-    .is_ok());
-    // An account of the default tenant may not: its channel grants live in
-    // the default tenant's store.
-    assert!(affiliation_target_in_scope(&state, &tenant_owner_scope, &jid(DEFAULT_OWNER)).is_err());
-    let default_scope = state.default_tenant_scope();
-    assert!(affiliation_target_in_scope(&state, &default_scope, &jid(TENANT_OWNER)).is_err());
+    let at_the_domain_of =
+        |account: &str| jid(&format!("space-owner@{}", jid(account).domain().as_str()));
+    let local = at_the_domain_of(DEFAULT_OWNER);
+    let visitor = at_the_domain_of(TENANT_OWNER);
+    for scope in [&default_scope, &tenant_scope] {
+        let runtime = state.tenant_runtime_for_scope(scope).expect("runtime");
+        runtime
+            .pubsub_storage
+            .get_or_create_node(&scope.spaces_jid, "general")
+            .await
+            .expect("Space");
+        for account in [&local, &visitor] {
+            runtime
+                .pubsub_storage
+                .set_affiliation(
+                    &scope.spaces_jid,
+                    "general",
+                    account,
+                    waddle_xmpp::pubsub::Affiliation::Owner,
+                )
+                .await
+                .expect("Space owner");
+        }
+    }
+
+    assert!(is_tenant_community_owner(&state, &default_scope, &local).await);
+    assert!(!is_tenant_community_owner(&state, &default_scope, &visitor).await);
+    assert!(is_tenant_community_owner(&state, &tenant_scope, &visitor).await);
+    assert!(!is_tenant_community_owner(&state, &tenant_scope, &local).await);
+    // Whom the manifest names administers, wherever its account lives.
+    assert!(is_tenant_community_owner(&state, &tenant_scope, &jid(TENANT_OWNER)).await);
 }
 
 /// Two tenants' group DMs with the same identifier are separate objects: the

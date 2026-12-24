@@ -205,6 +205,16 @@ impl Fixture {
     }
 
     pub(super) async fn client_at(&self, domain: &str, localpart: &str) -> WsXmppClient {
+        self.register(domain, localpart).await;
+        WsXmppClient::connect_and_auth_with_host(
+            &self.url, domain, domain, localpart, PASSWORD, "web",
+        )
+        .await
+        .expect("authenticate and bind")
+    }
+
+    /// Register the account `localpart` at `domain`.
+    pub(super) async fn register(&self, domain: &str, localpart: &str) {
         if domain == DOMAIN {
             seed_local_account(&self.state, localpart).await;
         }
@@ -217,11 +227,6 @@ impl Fixture {
             })
             .await
             .expect("register account");
-        WsXmppClient::connect_and_auth_with_host(
-            &self.url, domain, domain, localpart, PASSWORD, "web",
-        )
-        .await
-        .expect("authenticate and bind")
     }
 
     /// A stream of the registered account `localpart` at `domain` that has

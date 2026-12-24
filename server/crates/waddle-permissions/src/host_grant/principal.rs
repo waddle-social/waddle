@@ -32,10 +32,12 @@
 //!   ([`PrincipalPolicy::with_co_hosted`]), is a
 //!   remote principal admitted whatever the S2S snapshot says: no stream
 //!   carries its requests, because this process authenticated the account
-//!   itself, and its evidence is [`StreamEvidence::co_hosted`]. Its home is
-//!   never a trusted home, so its member-level grants and its bans are
-//!   honoured and no privileged standing or room moderation is. A real S2S
-//!   stream that claims such an account is refused.
+//!   itself, and its evidence is [`StreamEvidence::co_hosted`]. Its
+//!   member-level grants and its bans are honoured, and the witness honours
+//!   no privileged standing or room moderation. A room may, by a rule of its
+//!   own: [`PrincipalPolicy::visitor_home`] and
+//!   [`PrincipalPolicy::trusts_visitor_home`] are the part of it that is
+//!   decided here. A real S2S stream that claims such an account is refused.
 //!
 //! - A configured administrator of the served tenant (its manifest `admins`)
 //!   that is an account of another tenant this server hosts
@@ -196,6 +198,36 @@ impl PrincipalPolicy {
     /// The account domains of the co-hosted tenants this policy admits.
     pub fn co_hosted(&self) -> &BTreeSet<CanonicalDomain> {
         &self.co_hosted
+    }
+
+    /// The home of `account` when it is a visitor: an account of another
+    /// tenant this process hosts that is not one of the served tenant's
+    /// configured administrators. It follows from the account's domain, so an
+    /// account a request only names is decided like the one that sends it.
+    pub fn visitor_home(&self, account: &BareJid) -> Option<CanonicalDomain> {
+        if self.served.home_of(account) == SubjectHome::Served || self.admits_admin(account) {
+            return None;
+        }
+        CanonicalDomain::parse_canonical(account.domain().as_str())
+            .ok()
+            .filter(|home| self.co_hosted.contains(home))
+    }
+
+    /// Whether the served tenant lists `home`, the home of a visitor, as a
+    /// trusted home (`federation.trustedHomes`). Unlike
+    /// [`Self::trusted_homes`] it also answers while S2S is off: no stream
+    /// carries a visitor's requests. A tenant without a manifest has only the
+    /// snapshot's list, so it then trusts none.
+    ///
+    /// This alone gives no authority. A room asks for the standing's binding
+    /// too, and [`RemoteWitness::privilege_honoured`] stays false.
+    pub fn trusts_visitor_home(&self, home: &CanonicalDomain) -> bool {
+        self.co_hosted.contains(home)
+            && match (&self.own_trusted_homes, &self.federation) {
+                (Some(homes), _) => homes.contains(home),
+                (None, Some(federation)) => federation.admission.trusted_homes().contains(home),
+                (None, None) => false,
+            }
     }
 
     /// The policy of a replica that serves `served` with S2S off: every
@@ -537,6 +569,58 @@ impl PrincipalWitness {
         match self {
             Self::Served => None,
             Self::Remote(witness) => Some(witness),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn domain(name: &str) -> CanonicalDomain {
+        CanonicalDomain::parse_canonical(name).expect("domain")
+    }
+
+    fn account(jid: &str) -> BareJid {
+        jid.parse().expect("account")
+    }
+
+    /// The tenant `a.example`, hosted beside `b.example` and `c.example`,
+    /// with an administrator from `b.example` and S2S off.
+    fn policy(homes: TenantTrustedHomes) -> PrincipalPolicy {
+        PrincipalPolicy::local(ServedAccountDomains::new([domain("a.example")]))
+            .with_co_hosted([domain("b.example"), domain("c.example")])
+            .with_admins([account("root@b.example")])
+            .with_tenant_trusted_homes(homes)
+    }
+
+    #[test]
+    fn a_visitor_is_an_account_of_another_tenant_that_administers_nothing_here() {
+        let policy = policy(TenantTrustedHomes::NoTenant);
+        assert_eq!(
+            policy.visitor_home(&account("bob@b.example")),
+            Some(domain("b.example"))
+        );
+        for other in ["alice@a.example", "root@b.example", "eve@remote.example"] {
+            assert_eq!(policy.visitor_home(&account(other)), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_visitors_home_is_trusted_by_the_tenants_own_list_without_s2s() {
+        let listed = BTreeSet::from([domain("b.example"), domain("remote.example")]);
+        let listing = policy(TenantTrustedHomes::Listed(listed));
+        assert!(listing.trusts_visitor_home(&domain("b.example")));
+        assert!(!listing.trusts_visitor_home(&domain("c.example")));
+        // Listed, but no tenant of this process.
+        assert!(!listing.trusts_visitor_home(&domain("remote.example")));
+
+        for homes in [
+            TenantTrustedHomes::Listed(BTreeSet::new()),
+            TenantTrustedHomes::Snapshot,
+            TenantTrustedHomes::NoTenant,
+        ] {
+            assert!(!policy(homes).trusts_visitor_home(&domain("b.example")));
         }
     }
 }

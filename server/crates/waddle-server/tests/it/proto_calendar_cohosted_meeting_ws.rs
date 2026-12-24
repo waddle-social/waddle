@@ -9,7 +9,7 @@
 //! `calls.visitorsEnabled` decides whether such an attendee may be added.
 
 use super::proto_calendar_authorship_ws::{
-    admin_command, attribute, event_id, request_id, retract, ACCOUNTS,
+    admin_command, attribute, command_field, event_id, request_id, retract, ACCOUNTS,
 };
 use super::proto_calendar_meeting_ws::{
     affiliation, archive_of, body, enter, localpart, meeting_room, meeting_row, now_ms,
@@ -75,6 +75,23 @@ impl Deployment {
             manifest.to_string(),
         )
         .expect("write manifest");
+    }
+
+    /// The server, whose tenant `localhost` trusts `homes` to home the hosts
+    /// of its rooms.
+    fn start_trusting(&self, homes: &[&str]) -> TestServer {
+        let manifest = serde_json::json!({
+            "tenantId": HOST,
+            "admins": [format!("admin@{HOST}")],
+            "hostnames": [HOST],
+            "federation": { "trustedHomes": homes },
+        });
+        std::fs::write(
+            self.tenants.path().join(format!("{HOST}.json")),
+            manifest.to_string(),
+        )
+        .expect("write manifest");
+        self.run(&ACCOUNTS, &[])
     }
 
     fn run(&self, accounts: &[(&str, &str)], envs: &[(&str, &str)]) -> TestServer {
@@ -539,7 +556,7 @@ async fn without_visitors_nobody_lets_a_co_hosted_account_into_the_room() {
         is_error(&answer, DefinedCondition::BadRequest),
         "{answer:?}"
     );
-    // The admin console takes no account of another tenant, on or off.
+    // The admin console follows the same setting.
     let answer = admin_command(
         &mut admin,
         "urn:waddle:admin:channels:set-affiliation:0",
@@ -551,7 +568,7 @@ async fn without_visitors_nobody_lets_a_co_hosted_account_into_the_room() {
     )
     .await;
     assert!(
-        is_error(&answer, DefinedCondition::BadRequest),
+        is_error(&answer, DefinedCondition::NotAllowed),
         "{answer:?}"
     );
     let presence = enter(&mut gil, &room, GIL).await;
@@ -650,4 +667,102 @@ async fn the_server_tells_its_own_accounts_whether_they_can_invite_visitors() {
     let info = disco_info(&mut bob, HOST).await;
     assert!(is_result(&info), "{info:?}");
     assert!(!offers_visitors(&info), "{info:?}");
+}
+
+/// Sign in the administrator of `localhost`.
+async fn administrator(server: &TestServer) -> WsXmppClient {
+    WsXmppClient::connect_and_auth_with_host(
+        &server.ws_url(),
+        HOST,
+        HOST,
+        "admin",
+        server.fixed_account_password(),
+        &format!("admin-{}", uuid::Uuid::new_v4()),
+    )
+    .await
+    .expect("connect")
+}
+
+async fn bound_standings(server: &TestServer) -> Vec<(String, String)> {
+    server
+        .sql_query_in(
+            HOST,
+            "SELECT account, standing FROM visitor_standings",
+            &sql_params![],
+        )
+        .await
+        .iter()
+        .map(|row| (row.get_str(0).to_owned(), row.get_str(1).to_owned()))
+        .collect()
+}
+
+/// An owner of another tenant's room, granted in the admin console: the
+/// home must be trusted, and the grant is bound to it (#3349).
+#[tokio::test]
+async fn the_admin_console_makes_a_co_hosted_account_the_host_of_a_room() {
+    const SET: &str = "urn:waddle:admin:channels:set-affiliation:0";
+    let _guard = TEST_SERIAL.lock().await;
+    let deployment = Deployment::new();
+    let room = {
+        let server = deployment.start_trusting(&[]);
+        let mut admin = administrator(&server).await;
+        let created = admin_command(
+            &mut admin,
+            "urn:waddle:admin:channels:create:0",
+            &[("name", "Hosted")],
+        )
+        .await;
+        let room = command_field(&created, "channel_jid").expect("a new room");
+        let as_owner = [
+            ("channel_jid", room.as_str()),
+            ("member_jid", GUS),
+            ("affiliation", "owner"),
+        ];
+        let refused = admin_command(&mut admin, SET, &as_owner).await;
+        let Iq::Error { error, .. } = &refused else {
+            panic!("the home is not listed: {refused:?}");
+        };
+        assert_eq!(error.defined_condition, DefinedCondition::NotAllowed);
+        assert!(
+            error
+                .texts
+                .values()
+                .any(|text| text.contains("federation.trustedHomes")),
+            "{error:?}"
+        );
+        assert!(bound_standings(&server).await.is_empty());
+        room
+    };
+    let as_owner = [
+        ("channel_jid", room.as_str()),
+        ("member_jid", GUS),
+        ("affiliation", "owner"),
+    ];
+
+    let server = deployment.start_trusting(&[OTHER]);
+    let mut admin = administrator(&server).await;
+    let granted = admin_command(&mut admin, SET, &as_owner).await;
+    assert!(is_result(&granted), "{granted:?}");
+    assert_eq!(
+        bound_standings(&server).await,
+        vec![(GUS.to_owned(), "owner".to_owned())]
+    );
+    let mut gus = sign_in(&server, OTHER, "gus").await;
+    let entered = enter(&mut gus, &room, GUS).await;
+    assert_eq!(affiliation(&entered), Some("owner"), "{entered:?}");
+    // Owning a room makes nobody an administrator of the tenant.
+    let refused = admin_command(&mut gus, SET, &as_owner).await;
+    assert!(matches!(refused, Iq::Error { .. }), "{refused:?}");
+
+    let as_member = [
+        ("channel_jid", room.as_str()),
+        ("member_jid", GUS),
+        ("affiliation", "member"),
+    ];
+    let lowered = admin_command(&mut admin, SET, &as_member).await;
+    assert!(is_result(&lowered), "{lowered:?}");
+    assert!(bound_standings(&server).await.is_empty());
+    let kick = [("channel_jid", room.as_str()), ("occupant_jid", GUS)];
+    let kicked = admin_command(&mut admin, "urn:waddle:admin:channels:kick:0", &kick).await;
+    assert!(is_result(&kicked), "{kicked:?}");
 }

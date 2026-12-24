@@ -808,6 +808,7 @@ async fn membership_revocation_in_members_only_room_ejects_occupant_with_status_
 
     let updates = actor
         .ask(ApplyAffiliationChange {
+            home: None,
             actor: Some("admin@example.com".parse().expect("admin")),
             jid: alice_bare,
             affiliation: Affiliation::None,
@@ -894,6 +895,7 @@ async fn test_apply_admin_items_rejects_moderator_role_change_on_admin() {
     let sender_jid = test_full_jid("mod");
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid,
             sender_affiliation: Affiliation::None,
@@ -948,6 +950,7 @@ async fn test_apply_admin_items_rejects_admin_role_change_on_admin() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("bob"),
             sender_affiliation: Affiliation::Admin,
@@ -1006,6 +1009,7 @@ async fn test_apply_admin_items_rejects_moderator_grant_from_role_only_moderator
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("bob"),
             sender_affiliation: Affiliation::None,
@@ -1058,6 +1062,7 @@ async fn test_apply_admin_items_cannot_remove_last_owner() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -1109,6 +1114,7 @@ async fn admin_cannot_ban_or_deaffiliate_owner() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("admin"),
             sender_affiliation: Affiliation::Admin,
@@ -1160,6 +1166,7 @@ async fn admin_cannot_modify_admin_affiliations() {
 
     let demote_result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("admin"),
             sender_affiliation: Affiliation::Admin,
@@ -1182,6 +1189,7 @@ async fn admin_cannot_modify_admin_affiliations() {
 
     let promote_result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("admin"),
             sender_affiliation: Affiliation::Admin,
@@ -1249,6 +1257,7 @@ async fn affiliation_batch_validation_happens_before_members_only_ejection() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("admin"),
             sender_affiliation: Affiliation::Admin,
@@ -1394,6 +1403,7 @@ async fn role_none_kick_notifies_same_nick_sibling_sessions() {
 
     let updates = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -1464,6 +1474,7 @@ async fn members_only_revocation_removes_every_nick_for_bare_jid() {
 
     let updates = actor
         .ask(ApplyAffiliationChange {
+            home: None,
             actor: Some("owner@example.com".parse().expect("owner")),
             jid: alice_bare,
             affiliation: Affiliation::None,
@@ -2623,6 +2634,7 @@ async fn apply_affiliation_change_to_none_prunes_hydrated_durable_recipient() {
 
     actor
         .ask(ApplyAffiliationChange {
+            home: None,
             actor: None,
             jid: bare("alice@example.com"),
             affiliation: Affiliation::None,
@@ -2675,6 +2687,7 @@ async fn space_entitled_member_survives_admin_item_revocation() {
 
     actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -2761,6 +2774,7 @@ async fn apply_admin_items_removal_prunes_hydrated_durable_recipient() {
 
     actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -3938,6 +3952,7 @@ async fn kick_reports_every_removed_session_for_sfu_eviction() {
 
     let applied = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("mod"),
             sender_affiliation: Affiliation::Admin,
@@ -4002,6 +4017,7 @@ async fn ban_reports_every_removed_session_for_sfu_eviction() {
 
     let applied = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("mod"),
             sender_affiliation: Affiliation::Admin,
@@ -4051,6 +4067,7 @@ async fn non_removing_admin_changes_report_no_moderation_removals() {
     // mark the session for SFU eviction.
     let applied = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("mod"),
             sender_affiliation: Affiliation::Admin,
@@ -4074,13 +4091,10 @@ async fn non_removing_admin_changes_report_no_moderation_removals() {
 
 #[tokio::test]
 async fn admin_set_error_after_ban_item_must_not_partially_apply() {
-    // #935 review finding: [ban X, demote sole owner A, promote C]
-    // passed the batch pre-validation (final state has owner C) but
-    // the mutation loop's per-step last-owner check erred AFTER the
-    // ban of X already mutated the room — X's removal and 301
-    // presences (and the SFU eviction contract built on them) were
-    // silently dropped. The set must be atomic: rejected before any
-    // mutation.
+    // #935 review finding: the mutation loop erred on the owner's demotion
+    // AFTER the ban of X had mutated the room, so X's removal and 301
+    // presences (and the SFU eviction contract built on them) were silently
+    // dropped. The set must be atomic: rejected before any mutation.
     let actor = spawn_room_actor().await;
     let owner_bare: BareJid = "owner@example.com".parse().expect("owner jid");
     actor
@@ -4106,6 +4120,7 @@ async fn admin_set_error_after_ban_item_must_not_partially_apply() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -4125,13 +4140,6 @@ async fn admin_set_error_after_ban_item_must_not_partially_apply() {
                     role: None,
                     reason: None,
                 },
-                AdminItem {
-                    jid: Some("successor@example.com".parse().expect("bare")),
-                    nick: None,
-                    affiliation: Some(Affiliation::Owner),
-                    role: None,
-                    reason: None,
-                },
             ],
         })
         .await;
@@ -4143,7 +4151,7 @@ async fn admin_set_error_after_ban_item_must_not_partially_apply() {
                 AdminApplyError::CannotRemoveLastOwner
             ))
         ),
-        "order-sensitive batch is rejected up front"
+        "a batch that leaves no owner is rejected up front"
     );
     let occupant = actor
         .ask(GetOccupantByNick {
@@ -4153,6 +4161,81 @@ async fn admin_set_error_after_ban_item_must_not_partially_apply() {
         .expect("ask")
         .expect("victim must still be an occupant — no partial application");
     assert_eq!(occupant.affiliation, Affiliation::Member);
+}
+
+/// The last owner is judged on the result of the batch, and only accounts of
+/// the room's own tenant count for it.
+#[tokio::test]
+async fn the_last_owner_is_an_account_of_the_rooms_own_tenant() {
+    let own: BareJid = "owner@example.com".parse().expect("own");
+    let successor: BareJid = "successor@example.com".parse().expect("successor");
+    let visitor: BareJid = "visitor@other.example".parse().expect("visitor");
+    let home = crate::identity::CanonicalDomain::parse_canonical("example.com").expect("home");
+    let actor = spawn_room_actor().await;
+    for owner in [&own, &visitor] {
+        actor
+            .ask(ChangeAffiliation {
+                jid: owner.clone(),
+                affiliation: Affiliation::Owner,
+            })
+            .await
+            .expect("set owner");
+    }
+    let set = |changes: Vec<(&BareJid, Affiliation)>| ApplyAdminItems {
+        home: Some(home.clone()),
+        attempt: crate::muc::AdminMutationId::generate(),
+        sender_jid: test_full_jid("owner"),
+        sender_affiliation: Affiliation::Owner,
+        sender_role: Role::Moderator,
+        items: changes
+            .into_iter()
+            .map(|(jid, affiliation)| AdminItem {
+                jid: Some(jid.clone()),
+                nick: None,
+                affiliation: Some(affiliation),
+                role: None,
+                reason: None,
+            })
+            .collect(),
+    };
+
+    // The visitor's standing does not stand in for the room's own owner.
+    let refused = actor.ask(set(vec![(&own, Affiliation::Member)])).await;
+    assert!(matches!(
+        refused,
+        Err(SendError::HandlerError(
+            AdminApplyError::CannotRemoveLastOwner
+        ))
+    ));
+    let refused = actor
+        .ask(ApplyAffiliationChange {
+            home: Some(home.clone()),
+            actor: None,
+            jid: own.clone(),
+            affiliation: Affiliation::None,
+        })
+        .await;
+    assert!(matches!(
+        refused,
+        Err(SendError::HandlerError(
+            AdminApplyError::CannotRemoveLastOwner
+        ))
+    ));
+    // A successor named after the demotion in the same batch does.
+    actor
+        .ask(set(vec![
+            (&own, Affiliation::Member),
+            (&successor, Affiliation::Owner),
+        ]))
+        .await
+        .expect("the batch leaves an owner");
+    // A visitor's ownership can always be taken away.
+    actor
+        .ask(set(vec![(&visitor, Affiliation::None)]))
+        .await
+        .expect("a visitor is not the last owner");
+    assert!(actor.ask(IsOwner { jid: successor }).await.expect("ask"));
+    assert!(!actor.ask(IsOwner { jid: visitor }).await.expect("ask"));
 }
 
 #[tokio::test]
@@ -4185,6 +4268,7 @@ async fn admin_set_with_owner_grant_before_demotion_applies_fully() {
 
     let applied = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -5193,6 +5277,7 @@ async fn old_receipt_is_not_replayed_after_the_rejoined_session_was_kicked() {
         .expect("alice rejoins");
     actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: owner,
             sender_affiliation: Affiliation::Owner,
@@ -8340,6 +8425,7 @@ async fn destroy_seal_blocks_zero_delta_mutations_and_pins() {
     // presence, or SFU effects race the terminal commit.
     let role_only = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: alice.clone(),
             sender_affiliation: Affiliation::Owner,
@@ -9108,6 +9194,7 @@ async fn apply_admin_items_surfaces_ambiguous_commit_outcome_without_compensatio
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -9164,6 +9251,7 @@ async fn role_only_admin_items_stay_direct_without_an_outbox_reservation() {
 
     let applied = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -9226,6 +9314,7 @@ async fn apply_affiliation_change_threads_admin_effects_and_reservation() {
 
     let applied = actor
         .ask(ApplyAffiliationChange {
+            home: None,
             actor: Some("owner@example.com".parse().expect("owner jid")),
             jid: alice.to_bare(),
             affiliation: Affiliation::None,
@@ -10447,6 +10536,7 @@ async fn xep0045_owner_cannot_revoke_voice_from_admin() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -10472,6 +10562,7 @@ async fn xep0045_owner_cannot_revoke_voice_from_owner() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -10498,6 +10589,7 @@ async fn xep0045_owner_cannot_revoke_moderator_from_admin() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -10525,6 +10617,7 @@ async fn xep0045_owner_can_kick_admin() {
 
     let applied = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,
@@ -10557,6 +10650,7 @@ async fn xep0045_admin_cannot_kick_owner() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("admin"),
             sender_affiliation: Affiliation::Admin,
@@ -10583,6 +10677,7 @@ async fn xep0045_member_moderator_cannot_revoke_voice_from_equal_affiliation() {
 
     let result = actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("mod"),
             sender_affiliation: Affiliation::Member,
@@ -10610,6 +10705,7 @@ async fn xep0045_owner_can_revoke_voice_from_member() {
 
     actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: test_full_jid("owner"),
             sender_affiliation: Affiliation::Owner,

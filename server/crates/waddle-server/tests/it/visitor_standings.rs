@@ -32,7 +32,10 @@ async fn a_binding_belongs_to_one_account_in_one_room_of_one_tenant() {
     let db = Database::in_memory("bindings").await.expect("database");
     let store = VisitorStandingStore::new(db);
     let owner = granted(BoundStanding::Owner);
-    store.bind(GENERAL, &bob(), owner).await.expect("bind");
+    assert!(store
+        .replace(GENERAL, &bob(), None, Some(owner))
+        .await
+        .expect("bind"));
 
     assert_eq!(
         store.binding(GENERAL, &bob()).await.expect("read"),
@@ -54,7 +57,10 @@ async fn a_binding_belongs_to_one_account_in_one_room_of_one_tenant() {
 
     // A later grant replaces the binding.
     let admin = granted(BoundStanding::Admin);
-    store.bind(GENERAL, &bob(), admin).await.expect("rebind");
+    assert!(store
+        .replace(GENERAL, &bob(), Some(owner), Some(admin))
+        .await
+        .expect("rebind"));
     assert_eq!(
         store.of_room(GENERAL).await.expect("list"),
         vec![(bob(), admin)]
@@ -68,16 +74,34 @@ async fn a_revoke_leaves_the_binding_of_a_later_grant() {
     let db = Database::in_memory("revoke").await.expect("database");
     let store = VisitorStandingStore::new(db);
     let first = granted(BoundStanding::Owner);
-    store.bind(GENERAL, &bob(), first).await.expect("bind");
+    assert!(store
+        .replace(GENERAL, &bob(), None, Some(first))
+        .await
+        .expect("bind"));
     let later = granted(BoundStanding::Owner);
-    store.bind(GENERAL, &bob(), later).await.expect("again");
+    assert!(store
+        .replace(GENERAL, &bob(), Some(first), Some(later))
+        .await
+        .expect("again"));
 
-    assert!(!store.unbind(GENERAL, &bob(), first).await.expect("revoke"));
+    for stale in [None, Some(granted(BoundStanding::Admin))] {
+        assert!(!store
+            .replace(GENERAL, &bob(), Some(first), stale)
+            .await
+            .expect("stale"));
+    }
+    assert!(!store
+        .replace(GENERAL, &bob(), None, Some(first))
+        .await
+        .expect("stale"));
     assert_eq!(
         store.binding(GENERAL, &bob()).await.expect("read"),
         Some(later)
     );
-    assert!(store.unbind(GENERAL, &bob(), later).await.expect("revoke"));
+    assert!(store
+        .replace(GENERAL, &bob(), Some(later), None)
+        .await
+        .expect("revoke"));
     assert_eq!(store.binding(GENERAL, &bob()).await.expect("read"), None);
 }
 

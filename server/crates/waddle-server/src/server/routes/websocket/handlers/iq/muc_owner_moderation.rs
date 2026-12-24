@@ -1889,32 +1889,34 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         // canonical grants' `moderate` alone: the role the room actor holds
         // for the sender, like its affiliation list, is a mirror that may
         // still name a revoked moderator.
-        let moderates =
-            {
-                use crate::permissions::host_grant::RoomGate;
-                match state.deps.app_state.host_grants.room(&room_jid).await {
-                    // The role a room no scope manages holds for a remote
-                    // principal counts only as the effect boundary honours
-                    // room moderation for its stream (ADR-0020 D8).
-                    RoomGate::Unmanaged => matches!(context.role, waddle_xmpp::Role::Moderator)
-                        && crate::server::routes::websocket::handlers::presence::principal_witness(
+        let moderates = {
+            use crate::permissions::host_grant::RoomGate;
+            match state.deps.app_state.host_grants.room(&room_jid).await {
+                // The role a room no scope manages holds for a remote
+                // principal counts only as the effect boundary honours
+                // room moderation for its stream (ADR-0020 D8).
+                RoomGate::Unmanaged => {
+                    matches!(context.role, waddle_xmpp::Role::Moderator)
+                        && crate::server::routes::websocket::room_standing::privilege_counts(
                             state,
                             &room_jid,
                             &sender_jid.to_bare(),
                             evidence,
+                            context.affiliation,
                         )
-                        .is_some_and(|witness| witness.privilege_honoured()),
-                    RoomGate::Unavailable => {
-                        return vec![build_iq_error_xml_typed(
-                            id,
-                            response_from,
-                            response_to,
-                            internal_server_error_iq_error("Internal server error."),
-                        )]
-                        .into();
-                    }
+                        .await
                 }
-            };
+                RoomGate::Unavailable => {
+                    return vec![build_iq_error_xml_typed(
+                        id,
+                        response_from,
+                        response_to,
+                        internal_server_error_iq_error("Internal server error."),
+                    )]
+                    .into();
+                }
+            }
+        };
         if !moderates {
             return vec![build_iq_error_xml_typed(
                 id,

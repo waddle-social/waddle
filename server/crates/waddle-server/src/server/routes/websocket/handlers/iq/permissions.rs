@@ -580,15 +580,15 @@ async fn muc_owner_authorized(
         .await
         .map_err(|error| XmppError::internal(format!("snapshot failed: {error:?}")))?;
     let account = sender_jid.to_bare();
-    let honoured =
-        crate::server::routes::websocket::handlers::presence::honoured_legacy_affiliation(
-            state,
-            room_jid,
-            &account,
-            evidence,
-            Some(snapshot.room.affiliation(&account)),
-        );
-    Ok(honoured == Some(Affiliation::Owner))
+    let standing = crate::server::routes::websocket::room_standing::room_standing(
+        state,
+        room_jid,
+        &account,
+        evidence,
+        Some(snapshot.room.affiliation(&account)),
+    )
+    .await;
+    Ok(standing.affiliation() == Some(Affiliation::Owner))
 }
 
 pub(super) async fn build_muc_owner_config_response(

@@ -10,6 +10,8 @@
 //! A room's rows end with its catalog row, in the same transaction
 //! (`visitor_standings_end_with_room`).
 
+pub(crate) mod changes;
+
 use std::str::FromStr;
 
 use jid::BareJid;
@@ -114,61 +116,71 @@ impl VisitorStandingStore {
         Ok(bindings)
     }
 
-    /// Bind `account`'s standing in `room`, replacing what was bound.
-    pub async fn bind(
+    /// Replace the binding `from` of `account` in `room` with `to`. A
+    /// binding another replica has written since `from` was read stays: it
+    /// belongs to the later change. Returns whether `from` was replaced.
+    pub async fn replace(
         &self,
         room: BoundRoom<'_>,
         account: &BareJid,
-        binding: StandingBinding,
-    ) -> Result<(), DatabaseError> {
-        self.db
-            .guard()
-            .await?
-            .execute(
-                "INSERT INTO visitor_standings \
-                 (tenant_id, scope_kind, scope_id, account, standing, home_lineage) \
-                 VALUES (?, 'room', ?, ?, ?, ?) \
-                 ON CONFLICT (tenant_id, scope_kind, scope_id, account) DO UPDATE SET \
-                 standing = excluded.standing, home_lineage = excluded.home_lineage",
-                crate::db_params![
-                    room.tenant,
-                    room.channel,
-                    account.as_str(),
-                    binding.standing.as_str(),
-                    binding.home.to_string()
-                ],
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Remove the binding `expected` of `account` in `room`. A binding
-    /// another replica has replaced since it was read stays: it belongs to
-    /// the later grant. Returns whether a row was removed.
-    pub async fn unbind(
-        &self,
-        room: BoundRoom<'_>,
-        account: &BareJid,
-        expected: StandingBinding,
+        from: Option<StandingBinding>,
+        to: Option<StandingBinding>,
     ) -> Result<bool, DatabaseError> {
-        let removed = self
-            .db
-            .guard()
-            .await?
-            .execute(
-                "DELETE FROM visitor_standings \
-                 WHERE tenant_id = ? AND scope_kind = 'room' AND scope_id = ? AND account = ? \
-                 AND standing = ? AND home_lineage = ?",
-                crate::db_params![
-                    room.tenant,
-                    room.channel,
-                    account.as_str(),
-                    expected.standing.as_str(),
-                    expected.home.to_string()
-                ],
-            )
-            .await?;
-        Ok(removed > 0)
+        let guard = self.db.guard().await?;
+        let changed = match (from, to) {
+            (None, None) => return Ok(true),
+            (None, Some(to)) => {
+                guard
+                    .execute(
+                        "INSERT INTO visitor_standings \
+                         (tenant_id, scope_kind, scope_id, account, standing, home_lineage) \
+                         VALUES (?, 'room', ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                        crate::db_params![
+                            room.tenant,
+                            room.channel,
+                            account.as_str(),
+                            to.standing.as_str(),
+                            to.home.to_string()
+                        ],
+                    )
+                    .await?
+            }
+            (Some(from), None) => {
+                guard
+                    .execute(
+                        "DELETE FROM visitor_standings \
+                         WHERE tenant_id = ? AND scope_kind = 'room' AND scope_id = ? \
+                         AND account = ? AND standing = ? AND home_lineage = ?",
+                        crate::db_params![
+                            room.tenant,
+                            room.channel,
+                            account.as_str(),
+                            from.standing.as_str(),
+                            from.home.to_string()
+                        ],
+                    )
+                    .await?
+            }
+            (Some(from), Some(to)) => {
+                guard
+                    .execute(
+                        "UPDATE visitor_standings SET standing = ?, home_lineage = ? \
+                         WHERE tenant_id = ? AND scope_kind = 'room' AND scope_id = ? \
+                         AND account = ? AND standing = ? AND home_lineage = ?",
+                        crate::db_params![
+                            to.standing.as_str(),
+                            to.home.to_string(),
+                            room.tenant,
+                            room.channel,
+                            account.as_str(),
+                            from.standing.as_str(),
+                            from.home.to_string()
+                        ],
+                    )
+                    .await?
+            }
+        };
+        Ok(changed > 0)
     }
 }
 

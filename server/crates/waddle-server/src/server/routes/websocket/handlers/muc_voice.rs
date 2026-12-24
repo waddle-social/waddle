@@ -32,6 +32,7 @@ use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 use super::super::frame::{ResponseBatch, ResponseFrame};
 use super::super::interpret_loop::build_interpret_deps;
+use super::super::room_standing::{occupant_moderates, privilege_counts};
 use super::super::{ResolvedPrincipal, WebSocketState};
 use super::iq::handle_muc_admin_iq;
 use super::message::muc_direct::{deliver_pm_to_session, message_error_frame};
@@ -195,16 +196,41 @@ pub(crate) async fn decide_voice_form(
                     "A voice request was sent recently; try again later.",
                 );
             }
-            relay_request_to_moderators(&snapshot, room_jid, sender.jid, &occupant.nick, deps)
-                .await;
+            relay_request_to_moderators(
+                state,
+                &snapshot,
+                room_jid,
+                sender.jid,
+                &occupant.nick,
+                deps,
+            )
+            .await;
             VoiceDecision::Answered(ResponseBatch::default())
         }
         VoiceForm::Approval { jid, nick, allow } => {
-            let moderates = occupant.role == Role::Moderator
-                || matches!(
+            let account = sender.jid.to_bare();
+            let moderates = if matches!(
+                occupant.affiliation,
+                Affiliation::Owner | Affiliation::Admin
+            ) {
+                privilege_counts(
+                    state,
+                    room_jid,
+                    &account,
+                    sender.evidence,
                     occupant.affiliation,
-                    Affiliation::Owner | Affiliation::Admin
-                );
+                )
+                .await
+            } else {
+                occupant_moderates(
+                    state,
+                    room_jid,
+                    &account,
+                    occupant.affiliation,
+                    occupant.role,
+                )
+                .await
+            };
             if !moderates {
                 return reject(
                     DefinedCondition::Forbidden,
@@ -258,19 +284,28 @@ async fn room_snapshot(
 
 /// §8.6: the approval form goes from the room to every moderator session.
 async fn relay_request_to_moderators(
+    state: &WebSocketState,
     snapshot: &RoomSnapshot,
     room_jid: &BareJid,
     requester: &FullJid,
     requester_nick: &str,
     deps: &Deps<'_>,
 ) {
-    let moderator_sessions: Vec<FullJid> = snapshot
-        .room
-        .occupants
-        .values()
-        .filter(|occupant| occupant.role == Role::Moderator)
-        .flat_map(|occupant| snapshot.room.occupant_sessions(&occupant.nick))
-        .collect();
+    let mut moderator_sessions: Vec<FullJid> = Vec::new();
+    for occupant in snapshot.room.occupants.values() {
+        let account = occupant.real_jid.to_bare();
+        if occupant_moderates(
+            state,
+            room_jid,
+            &account,
+            occupant.affiliation,
+            occupant.role,
+        )
+        .await
+        {
+            moderator_sessions.extend(snapshot.room.occupant_sessions(&occupant.nick));
+        }
+    }
     for session in moderator_sessions {
         let form = build_voice_approval_message(
             room_jid,

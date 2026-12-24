@@ -14,7 +14,7 @@
 //!   grants, as honoured for that evidence, behind the revocation fence;
 //! - any other room keeps its own checks, on the standing those checks give
 //!   the principal as the effect boundary honours it
-//!   (`honoured_legacy_affiliation`): nothing for a domain that is not
+//!   (`room_standing`): nothing for a domain that is not
 //!   admitted, and no owner or admin standing unless a trusted home's
 //!   `pkix` stream carried the request.
 //!
@@ -57,12 +57,13 @@ use waddle_xmpp::mam::{
 };
 use waddle_xmpp::muc::presence::{NS_MUC, NS_MUC_USER};
 use waddle_xmpp::muc::room_actor::{
-    GetConfig, GetOccupantSessionGeneration, GetSeatedSessionGenerations, LeaveSessionSelector,
-    PingSelfCheck,
+    GetAffiliation, GetConfig, GetOccupantSessionGeneration, GetSeatedSessionGenerations,
+    LeaveSessionSelector, PingSelfCheck,
 };
 use waddle_xmpp::muc::voice::{parse_voice_form, VoiceForm};
 use waddle_xmpp::muc::MucRemovalCause;
 use waddle_xmpp::protocol::room::archive::is_archivable;
+use waddle_xmpp::xep::xep0050::NS_COMMANDS;
 use waddle_xmpp::xep::xep0085::NS_CHATSTATES;
 use waddle_xmpp::xep::xep0115::NS_CAPS;
 use waddle_xmpp::xep::xep0272::{Muji, MujiContent, NS_MUJI};
@@ -87,6 +88,7 @@ use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 use super::cleanup::{get_room_actor_result, is_muc_room_jid, sweep_abandoned_room_occupancy};
 use super::frame::{ResponseBatch, ResponseFrame};
+use super::handlers::iq::visitor_calls;
 use super::handlers::iq::{
     muc_admin_for_remote, muc_disco_info_for_remote, muc_owner_or_moderation_for_remote,
     muc_rooms_for_remote, page_listing,
@@ -98,6 +100,7 @@ use super::handlers::presence::{
     try_handle_muc_presence_update, MucJoinRequest, PresenceNickAuthority, RoomArchiveAccess,
 };
 use super::interpret_loop::build_interpret_deps;
+use super::room_standing::privilege_counts;
 use super::WebSocketState;
 use crate::auth::Session;
 use crate::ingress::{
@@ -895,9 +898,16 @@ impl Asked<'_> {
         let Some(mut described) = described else {
             return self.refuse(internal());
         };
-        described
-            .features
-            .retain(|feature| told_to_remote(&feature.var));
+        // A visitor may host the room's call through its commands, which no
+        // stream from another server reaches.
+        let commands = matches!(self.evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
+            && iq
+                .to()
+                .and_then(|to| self.state.tenant_of(&to.to_bare()))
+                .is_some_and(|owner| visitor_calls::offered_by(self.state, &owner));
+        described.features.retain(|feature| {
+            told_to_remote(&feature.var) || (commands && feature.var == NS_COMMANDS)
+        });
         described.extensions.clear();
         RoomReplies::of(vec![result(iq, Some(Element::from(described)))])
     }
@@ -1292,16 +1302,21 @@ impl Asked<'_> {
     /// room's actor cannot be reached or its configuration read. A room
     /// that cannot say is asked nothing.
     async fn may_ask_subject_change(&self, room: &BareJid) -> Option<bool> {
-        if principal_witness(self.state, room, &self.account, &self.evidence)
-            .is_some_and(|witness| witness.privilege_honoured())
-        {
-            return Some(true);
-        }
         let actor = match get_room_actor_result(self.state, room).await {
             Ok(Some(actor)) => actor,
             Ok(None) => return Some(false),
             Err(_) => return None,
         };
+        let affiliation = actor
+            .ask(GetAffiliation {
+                jid: self.account.clone(),
+            })
+            .reply_timeout(ROOM_ASK_TIMEOUT)
+            .await
+            .ok()?;
+        if privilege_counts(self.state, room, &self.account, &self.evidence, affiliation).await {
+            return Some(true);
+        }
         actor
             .ask(GetConfig)
             .reply_timeout(ROOM_ASK_TIMEOUT)

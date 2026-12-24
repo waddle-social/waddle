@@ -1831,6 +1831,74 @@ async fn a_trusted_homes_account_made_admin_enters_with_that_standing_over_pkix(
     assert!(hosted.seat(ROOM, BOB).is_some());
 }
 
+/// #3349: a binding says that the standing was granted to a tenant of this
+/// process that had the domain. The server that has it now is another holder,
+/// until an owner grants again.
+#[tokio::test]
+async fn a_standing_bound_to_an_earlier_tenant_does_not_count_for_the_server_of_its_domain() {
+    let (hosted, mut alice, _own) = room_with_remote_occupant(RouterLimits::default(), |spec| {
+        spec.trusted_homes = vec![HOME_B];
+    })
+    .await;
+    let admin = || affiliation_item("admin", "bob@home-b.test");
+    let granted = local_set(&mut alice, ROOM, "grant-3", admin()).await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+    hosted
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-3"))
+        .await;
+    assert!(hosted.unseated(ROOM, BOB).await);
+    let app = &hosted.state.deps.app_state;
+    app.db_pool
+        .global_actor()
+        .ask(waddle_server::db::actor::DbExecute {
+            sql: "INSERT INTO visitor_standings \
+                  (tenant_id, scope_kind, scope_id, account, standing, home_lineage) \
+                  VALUES (?, 'room', 'lounge', 'bob@home-b.test', 'admin', ?)"
+                .to_owned(),
+            params: vec![
+                app.tenant_resolver
+                    .fallback_tenant()
+                    .xmpp_domain
+                    .as_str()
+                    .into(),
+                "7b0c7f0e-5d0e-4c39-9a55-0d0c8f0b7a11".into(),
+            ],
+        })
+        .await
+        .expect("an earlier tenant's binding");
+
+    hosted
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-3"))
+        .await;
+    let refused = hosted.answered("join-3").await;
+    assert_eq!(error_condition(&refused).as_deref(), Some("forbidden"));
+    assert!(hosted.seat(ROOM, BOB).is_none());
+
+    let granted = local_set(&mut alice, ROOM, "grant-4", admin()).await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+    assert_eq!(
+        hosted
+            .rows_naming("visitor_standings", "account", "bob@home-b.test")
+            .await,
+        0
+    );
+    let before = hosted.received();
+    hosted
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-4"))
+        .await;
+    let own = hosted
+        .at_peer_after(before, |stanza| {
+            presence_between(stanza, BOB_OCCUPANT, BOB)
+                && statuses(stanza).contains(&"110".to_owned())
+        })
+        .await
+        .expect("it is seated");
+    assert_eq!(
+        item(&own),
+        Some(("moderator".to_owned(), "admin".to_owned()))
+    );
+}
+
 async fn seat_database(name: &str) -> Database {
     let database = Database::in_memory(name)
         .await

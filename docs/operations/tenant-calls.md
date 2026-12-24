@@ -360,6 +360,15 @@ own tenant has no say.
   organiser takes the person off the event if they are listed, saves, then
   adds them again and saves.
 
+**A visitor as the host of a call.** A visitor who is an owner, admin or
+moderator of the room can lock and unlock its call, mute everyone, remove a
+participant and raise the waiting-room level, as a local moderator can. This
+needs the visitor's home on the tenant's `federation.trustedHomes`; see
+[Guests as hosts](co-hosted-tenant-federation.md#guests-as-hosts-of-a-room).
+What the visitor does is recorded in the audit trail of the tenant that owns
+the room, with the visitor's account and tenant, and nowhere else. Turning
+`visitorsEnabled` off also takes these commands from visitors.
+
 It does not govern a room that is open to visitors by its own XEP-0045 rules,
 nor accounts of other servers. The wire behaviour is in
 [scheduled meetings](../../server/docs/specs/scheduled-meetings.md#attendees-of-another-tenant).

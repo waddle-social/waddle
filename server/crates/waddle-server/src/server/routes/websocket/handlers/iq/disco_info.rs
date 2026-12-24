@@ -132,6 +132,46 @@ pub(crate) async fn muc_disco_info_for_remote(
     })
 }
 
+/// XEP-0030 `disco#info` of a call command of `room`, or of the list of
+/// them, for a visitor to `tenant`, the room's own. The caller decides which
+/// nodes a visitor may ask about.
+pub(super) async fn room_command_info_for_visitor(
+    state: &WebSocketState,
+    iq: &xmpp_parsers::iq::Iq,
+    room: &BareJid,
+    visitor: &FullJid,
+    tenant: &crate::server::routes::websocket::tenancy::TenantContext,
+) -> Vec<String> {
+    let from = iq.from().map(ToString::to_string);
+    let node = parse_disco_info_query(iq).ok().and_then(|query| query.node);
+    let Some(node) = node else {
+        return disco_info_xml(DiscoInfoResponse::error(
+            iq.id(),
+            Some(room.as_str()),
+            from.as_deref(),
+            bad_request_iq_error("Malformed IQ payload."),
+        ));
+    };
+    let service = tenant.services();
+    let request = DiscoInfoRequest {
+        request_iq: iq,
+        id: iq.id(),
+        node: Some(&node),
+        target_to: Some(room.as_str()),
+        requester: Some(visitor),
+        domain: tenant.domain(),
+        muc_domain: service.muc.as_str(),
+        upload_domain: service.upload.as_str(),
+        spaces_domain: service.spaces.as_str(),
+        community_domain: service.community.as_str(),
+        extensions_domain: service.extensions.as_str(),
+        push_domain: service.push.as_str(),
+        response_from: Some(room.as_str()),
+        response_to: from.as_deref(),
+    };
+    disco_info_xml(muc::room_command_info(state, &request, room, &node).await)
+}
+
 /// `disco#info` of the server JID of another tenant of this process, for a
 /// session whose authenticated account administers that tenant: its
 /// features, its ad-hoc command nodes and the `waddle#server_affiliation`

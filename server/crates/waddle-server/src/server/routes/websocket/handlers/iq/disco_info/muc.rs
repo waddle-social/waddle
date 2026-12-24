@@ -20,6 +20,28 @@ use waddle_xmpp::muc::roominfo::MucRoomInfo;
 use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep0503::build_meeting_room_metadata_form;
 
+/// Whether the requester owns the room `room` by a standing that counts.
+async fn owns_room(
+    state: &WebSocketState,
+    req: &DiscoInfoRequest<'_>,
+    room: &BareJid,
+    snapshot: &waddle_xmpp::muc::MucRoom,
+) -> bool {
+    let Some(requester) = req.requester else {
+        return false;
+    };
+    let account = requester.to_bare();
+    let standing = crate::server::routes::websocket::room_standing::room_standing(
+        state,
+        room,
+        &account,
+        &crate::permissions::host_grant::PrincipalEvidence::NoStream,
+        Some(snapshot.affiliation(&account)),
+    )
+    .await;
+    standing.affiliation() == Some(Affiliation::Owner)
+}
+
 /// Private event titles require the current owner's membership decision.
 async fn private_event_discovery_denial<'a>(
     state: &WebSocketState,
@@ -38,12 +60,21 @@ async fn private_event_discovery_denial<'a>(
         let Some(actor) = get_room_actor(state, room).await else {
             return Ok(false);
         };
-        super::super::event_planning_access::local_event_planning_access(&actor, requester)
-            .await
-            .map(|access| {
-                access.affiliation >= Affiliation::Member
-                    && access.generation.0 == expected_generation
-            })
+        let access =
+            super::super::event_planning_access::local_event_planning_access(&actor, requester)
+                .await?;
+        let standing = crate::server::routes::websocket::room_standing::room_standing(
+            state,
+            room,
+            &requester.to_bare(),
+            &crate::permissions::host_grant::PrincipalEvidence::NoStream,
+            Some(access.affiliation),
+        )
+        .await;
+        Ok(standing
+            .affiliation()
+            .is_some_and(|affiliation| affiliation >= Affiliation::Member)
+            && access.generation.0 == expected_generation)
     }
     .await;
     match access {
@@ -437,11 +468,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         let snapshot = snapshot.room;
         // XEP-0045 §10.1.1: a locked room does not (yet) exist for anyone
         // but its owner.
-        if snapshot.is_locked()
-            && !req.requester.is_some_and(|requester| {
-                snapshot.affiliation(&requester.to_bare()) == Affiliation::Owner
-            })
-        {
+        if snapshot.is_locked() && !owns_room(state, req, &room_jid, &snapshot).await {
             return Some(DiscoInfoResponse::error(
                 req.id,
                 req.response_from,
@@ -632,7 +659,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
     ))
 }
 
-async fn room_command_info<'a>(
+pub(super) async fn room_command_info<'a>(
     state: &WebSocketState,
     req: &DiscoInfoRequest<'a>,
     room: &BareJid,

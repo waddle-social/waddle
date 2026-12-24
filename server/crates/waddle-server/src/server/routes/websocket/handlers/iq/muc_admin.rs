@@ -22,7 +22,9 @@ use crate::room_effect_outbox::RoomEffectOutboxError;
 use crate::server::routes::websocket::handlers::iq::errors::{
     not_acceptable_iq_error, resource_constraint_iq_error,
 };
+use crate::visitor_standings::changes::BindingChange;
 use std::collections::BTreeMap;
+use waddle_xmpp::muc::room_actor::takes_last_owner;
 use waddle_xmpp_core::meeting::visitors_disabled_condition;
 
 /// Upper bound on the mutating room-actor asks below. The room actor
@@ -269,15 +271,14 @@ async fn check_legacy_admin_items(
     items: &[AdminItem],
     affiliation_updates: &[(BareJid, Affiliation)],
 ) -> Result<(), Box<xmpp_parsers::stanza_error::StanzaError>> {
-    let privileged_refused = affiliation_updates.iter().any(|(jid, affiliation)| {
-        matches!(affiliation, Affiliation::Owner | Affiliation::Admin)
-            && !super::muc_admin_host_grant::privileged_standing_may_be_issued(state, room_jid, jid)
-    });
-    if privileged_refused {
-        return Err(Box::new(not_allowed_iq_error(
-            "Owner and admin standing is granted to accounts of this deployment and of its \
-             trusted servers only.",
-        )));
+    let refusal = affiliation_updates
+        .iter()
+        .filter(|(_, affiliation)| matches!(affiliation, Affiliation::Owner | Affiliation::Admin))
+        .find_map(|(jid, _)| {
+            super::muc_admin_host_grant::room_privilege_refusal(state, room_jid, jid)
+        });
+    if let Some(refusal) = refusal {
+        return Err(Box::new(not_allowed_iq_error(&refusal)));
     }
     check_privileged_seats(state, room_jid, affiliation_updates).await?;
     check_moderator_role_items(state, room_actor, room_jid, items).await
@@ -299,7 +300,7 @@ async fn check_moderator_role_items(
     if moderator_nicks.is_empty() {
         return Ok(());
     }
-    match super::muc_admin_host_grant::occupants_may_moderate(
+    match super::muc_admin_host_grant::moderator_role_refusal(
         state,
         room_actor,
         room_jid,
@@ -307,11 +308,8 @@ async fn check_moderator_role_items(
     )
     .await
     {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(Box::new(not_allowed_iq_error(
-            "The moderator role is granted to accounts of this deployment and, over a \
-             certificate-authenticated stream, of its trusted servers only.",
-        ))),
+        Ok(None) => Ok(()),
+        Ok(Some(refusal)) => Err(Box::new(not_allowed_iq_error(&refusal))),
         Err(()) => Err(Box::new(internal_server_error_iq_error(
             "Internal server error.",
         ))),
@@ -361,6 +359,7 @@ async fn rollback_admin_affiliations(
     managed_room: Option<&BareJid>,
     durable_previous_affiliations: &[(BareJid, Affiliation)],
     optimistic_affiliations: &[(BareJid, Affiliation)],
+    bindings: &[BindingChange],
 ) {
     let Some(room_jid) = managed_room else {
         return;
@@ -379,7 +378,13 @@ async fn rollback_admin_affiliations(
             // A snapshot alone does not mean this attempt wrote the target.
             continue;
         };
+        let binding = bindings
+            .iter()
+            .find(|binding| binding.account() == Some(previous_jid));
         if optimistic == *previous_affiliation {
+            if let Some(binding) = binding {
+                binding.undo().await;
+            }
             continue;
         }
         let swap = SwapExclusiveRelation {
@@ -393,6 +398,14 @@ async fn rollback_admin_affiliations(
             replacement: channel_affiliation_relation(*previous_affiliation).map(Relation::new),
         };
         let outcome = permissions.swap_exclusive_relation(swap).await;
+        // The binding goes back with the standing, and also when putting the
+        // standing back failed: without its binding it counts for nothing.
+        // A standing somebody changed since keeps what was bound to it.
+        if !matches!(outcome, Ok(ExclusiveRelationSwap::Mismatch)) {
+            if let Some(binding) = binding {
+                binding.undo().await;
+            }
+        }
         match outcome {
             Ok(ExclusiveRelationSwap::Swapped) => {}
             Ok(ExclusiveRelationSwap::Mismatch) => {
@@ -1405,7 +1418,7 @@ async fn admin_list_get(
             .await
         {
             Ok(context) => {
-                honoured_admin_context(state, &query.room_jid, sender_jid, evidence, context)
+                honoured_admin_context(state, &query.room_jid, sender_jid, evidence, context).await
             }
             Err(_) => return AdminListAnswer::Denied(AdminListDenial::Internal),
         };
@@ -1471,33 +1484,28 @@ async fn admin_list_get(
 /// session of this deployment; for a remote principal an owner or admin
 /// affiliation and the moderator role only for a trusted home on a `pkix`
 /// stream, and nothing for a domain that is not admitted.
-fn honoured_admin_context(
+async fn honoured_admin_context(
     state: &WebSocketState,
     room_jid: &BareJid,
     sender_jid: &FullJid,
     evidence: &PrincipalEvidence,
     mut context: waddle_xmpp::muc::room_actor::AdminContext,
 ) -> waddle_xmpp::muc::room_actor::AdminContext {
-    use crate::server::routes::websocket::handlers::presence::{
-        honoured_legacy_affiliation, principal_witness,
-    };
+    use crate::server::routes::websocket::room_standing::{privilege_counts, room_standing};
     if matches!(evidence, PrincipalEvidence::NoStream) {
         return context;
     }
     let account = sender_jid.to_bare();
-    context.affiliation = honoured_legacy_affiliation(
-        state,
-        room_jid,
-        &account,
-        evidence,
-        Some(context.affiliation),
-    )
-    .unwrap_or(Affiliation::None);
-    let moderation_honoured = principal_witness(state, room_jid, &account, evidence)
-        .is_some_and(|witness| witness.privilege_honoured());
-    if context.role == waddle_xmpp::Role::Moderator && !moderation_honoured {
+    let stored = context.affiliation;
+    if context.role == waddle_xmpp::Role::Moderator
+        && !privilege_counts(state, room_jid, &account, evidence, stored).await
+    {
         context.role = waddle_xmpp::Role::Participant;
     }
+    context.affiliation = room_standing(state, room_jid, &account, evidence, Some(stored))
+        .await
+        .affiliation()
+        .unwrap_or(Affiliation::None);
     context
 }
 
@@ -1593,7 +1601,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
         // sender is what decides, as honoured for the request's evidence;
         // the room actor applies the request under that standing.
         Ok(context) => {
-            honoured_admin_context(state, &query.room_jid, sender_jid, evidence, context)
+            honoured_admin_context(state, &query.room_jid, sender_jid, evidence, context).await
         }
         Err(_) => {
             return vec![build_iq_error_xml_typed(
@@ -1688,6 +1696,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
         )]
         .into();
     }
+    let room_home = state.deps.app_state.room_account_domain(&room_jid);
     let pre_apply_snapshot = if is_role_change_query(&items) || !affiliation_updates.is_empty() {
         match room_actor
             .ask(GetSnapshot)
@@ -1701,8 +1710,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                     .into_iter()
                     .map(|entry| (entry.jid, entry.affiliation))
                     .collect();
-                let current_owner_count =
-                    snapshot.room.jids_by_affiliation(Affiliation::Owner).len();
+                let current_affiliations = final_affiliations.clone();
                 for (jid, affiliation) in &affiliation_updates {
                     if *affiliation == Affiliation::Owner
                         && context.affiliation != Affiliation::Owner
@@ -1756,11 +1764,11 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                         final_affiliations.insert(jid.clone(), *affiliation);
                     }
                 }
-                if current_owner_count > 0
-                    && !final_affiliations
-                        .values()
-                        .any(|affiliation| *affiliation == Affiliation::Owner)
-                {
+                if takes_last_owner(
+                    room_home.as_ref(),
+                    &current_affiliations,
+                    &final_affiliations,
+                ) {
                     return vec![build_iq_error_xml_typed(
                         iq.id(),
                         response_from,
@@ -1844,11 +1852,21 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
         )]
         .into();
     }
+    let mut bindings: Vec<BindingChange> = Vec::new();
     if managed_room.is_some() {
         for (index, (jid, affiliation)) in affiliation_updates.iter().enumerate() {
-            if let Err(error) =
-                persist_managed_channel_affiliation(state, &room_jid, jid, *affiliation).await
-            {
+            let persisted =
+                match BindingChange::prepare(&state.deps.app_state, &room_jid, jid, *affiliation)
+                    .await
+                {
+                    Ok(binding) => {
+                        bindings.push(binding);
+                        persist_managed_channel_affiliation(state, &room_jid, jid, *affiliation)
+                            .await
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
+            if let Err(error) = persisted {
                 warn!(
                     room = %room_jid,
                     target = %jid,
@@ -1862,6 +1880,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                     managed_room.as_ref(),
                     &durable_previous_affiliations,
                     &affiliation_updates[..=index],
+                    &bindings,
                 )
                 .await;
                 return vec![build_iq_error_xml_typed(
@@ -1877,6 +1896,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
     let mut suppress_direct_admin_effects = false;
     let mutation_attempt = waddle_xmpp::muc::AdminMutationId::generate();
     let apply = ApplyAdminItems {
+        home: room_home,
         attempt: mutation_attempt,
         sender_jid: sender_jid.clone(),
         sender_affiliation,
@@ -1898,6 +1918,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             return vec![build_iq_error_xml_typed(
@@ -1917,6 +1938,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             // XEP-0045 §9.2: the denial returns <not-allowed/> "along
@@ -1939,6 +1961,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             // XEP-0045 §8.4/§9.7: the denial returns <not-allowed/>
@@ -1963,6 +1986,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             return vec![build_iq_error_xml_typed(
@@ -2005,6 +2029,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                         managed_room.as_ref(),
                         &durable_previous_affiliations,
                         &affiliation_updates,
+                        &bindings,
                     )
                     .await;
                     warn!(room = %room_jid, "MUC admin commit outcome is ambiguous and the fresh actor could not prove the batch committed; restored previous managed-channel affiliations");
@@ -2041,6 +2066,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             let _ = crate::server::routes::websocket::handlers::tenant_stores::room_registry(
@@ -2070,6 +2096,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             return vec![build_iq_error_xml_typed(
@@ -2091,6 +2118,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             return vec![build_iq_error_xml_typed(
@@ -2112,6 +2140,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             return vec![build_iq_error_xml_typed(
@@ -2131,6 +2160,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             return vec![build_iq_error_xml_typed(
@@ -2154,6 +2184,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                 managed_room.as_ref(),
                 &durable_previous_affiliations,
                 &affiliation_updates,
+                &bindings,
             )
             .await;
             warn!(room = %room_jid, error = ?error, "MUC admin mutation was not delivered to the actor");
@@ -2195,6 +2226,7 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
                         managed_room.as_ref(),
                         &durable_previous_affiliations,
                         &affiliation_updates,
+                        &bindings,
                     )
                     .await;
                 }
@@ -2211,6 +2243,9 @@ pub(in crate::server::routes::websocket::handlers) async fn handle_muc_admin_iq(
             }
         }
     };
+    for binding in &bindings {
+        binding.finish().await;
+    }
     prune_inbox_rows_of_removed_members(
         &state.deps.app_state,
         &room_jid,
@@ -3805,8 +3840,14 @@ mod tests {
         .await
         .expect("later owner tuple");
 
-        rollback_admin_affiliations(&state, Some(&test_room(channel_id)), &previous, &optimistic)
-            .await;
+        rollback_admin_affiliations(
+            &state,
+            Some(&test_room(channel_id)),
+            &previous,
+            &optimistic,
+            &[],
+        )
+        .await;
 
         let current = explicit_channel_affiliations_for_jids(
             &state.deps.app_state,
@@ -3876,6 +3917,7 @@ mod tests {
             Some(&test_room(channel_id)),
             &previous,
             &updates[..=2],
+            &[],
         )
         .await;
         let current = explicit_channel_affiliations_for_jids(
@@ -3933,7 +3975,14 @@ mod tests {
                 .await;
         assert_eq!(result.is_ok(), commit_failed_write);
         // Treat a successful commit as a lost reply in the ambiguous case.
-        rollback_admin_affiliations(&state, Some(&test_room(channel_id)), &previous, &writes).await;
+        rollback_admin_affiliations(
+            &state,
+            Some(&test_room(channel_id)),
+            &previous,
+            &writes,
+            &[],
+        )
+        .await;
         let current = explicit_channel_affiliations_for_jids(
             &state.deps.app_state,
             &test_room(channel_id),
@@ -3991,8 +4040,14 @@ mod tests {
                 .expect("optimistic tuple");
         }
 
-        rollback_admin_affiliations(&state, Some(&test_room(channel_id)), &previous, &optimistic)
-            .await;
+        rollback_admin_affiliations(
+            &state,
+            Some(&test_room(channel_id)),
+            &previous,
+            &optimistic,
+            &[],
+        )
+        .await;
 
         let current = explicit_channel_affiliations_for_jids(
             &state.deps.app_state,
