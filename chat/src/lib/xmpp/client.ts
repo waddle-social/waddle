@@ -876,6 +876,7 @@ export class BrowserXmppClient {
     this.pubsub = new PubsubManager({
       sessionJid: () => this.session.jid,
       requireConnectedXmpp: () => this.requireConnectedXmpp(),
+      supportsPublishOptions: async () => this.supportsMdsPublishOptions(await this.requireConnectedXmpp()),
     });
     this.vcard = new VCardManager({
       requireConnectedXmpp: () => this.requireConnectedXmpp(),

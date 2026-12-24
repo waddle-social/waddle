@@ -97,12 +97,53 @@ describe("joined-space requests", () => {
   });
 });
 
+const PUBLISH_OPTIONS = "http://jabber.org/protocol/pubsub#publish-options";
+
+function discoResult(features: string[]): string {
+  return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info">${
+    features.map((feature) => `<feature var="${feature}"/>`).join("")
+  }</query></iq>`;
+}
+
 describe("the PEP store", () => {
+  test("a write is refused, and nothing is sent, when the server does not advertise publish-options", async () => {
+    await withXml(async () => {
+      const sent: string[] = [];
+      const xmpp = {
+        async send_raw_iq(xml: string) {
+          if (xml.includes("disco#info")) return discoResult(["http://jabber.org/protocol/pubsub#persistent-items"]);
+          sent.push(xml);
+          return '<iq type="result"/>';
+        },
+      };
+      const store = pepJoinedSpaceStore(xmpp, "alice@home.test");
+      await expect(store.put({ serviceJid: "spaces.a.test", node: "main", follow: false })).rejects.toThrow(/publish-options/);
+      expect(sent).toHaveLength(0);
+    });
+  });
+
+  test("a write is refused when the capability check itself fails", async () => {
+    await withXml(async () => {
+      const sent: string[] = [];
+      const xmpp = {
+        async send_raw_iq(xml: string) {
+          if (xml.includes("disco#info")) throw new Error("timeout");
+          sent.push(xml);
+          return '<iq type="result"/>';
+        },
+      };
+      const store = pepJoinedSpaceStore(xmpp, "alice@home.test");
+      await expect(store.put({ serviceJid: "spaces.a.test", node: "main", follow: false })).rejects.toThrow(/publish-options/);
+      expect(sent).toHaveLength(0);
+    });
+  });
+
   test("a write changes only its own Space", async () => {
     await withXml(async () => {
       const sent: string[] = [];
       const xmpp = {
         async send_raw_iq(xml: string) {
+          if (xml.includes("disco#info")) return discoResult([PUBLISH_OPTIONS]);
           sent.push(xml);
           return '<iq type="result"/>';
         },
