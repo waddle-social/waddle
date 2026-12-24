@@ -20,12 +20,19 @@ in force, which it reads in the admission transaction.
 
 Guests do not exist yet (#1574). They are held at every level (#1578).
 
-- **Let in once, let in for this call.** An account that was issued a token for
-  this call (a row in `call_audit_admissions`) is not held again: a reload, a
-  second device or a raise of the level does not send it back to the waiting
-  room. Removal and lock still apply, and both take precedence.
+- **Let in once, let in for this call.** An account that passed the gate in an
+  admission that was committed is not held again in that call: a reload, a second
+  device or a raise of the level does not send it back to the waiting room.
+  Removal and lock still apply, and both take precedence.
 - **A held person starts no call.** With no live call there is nobody to ask, so
-  the request is refused and nothing is started.
+  the request is refused and nothing is started. The same goes for the call
+  marker: a preparing or active `<muji/>` in the presence of a held person is
+  refused, unless that device is in the call. Clearing the marker is always
+  accepted.
+- **Where the standing comes from.** The affiliation the room stores for the
+  account, as `room_standing` counts it, for occupants and knockers alike. It is
+  read for the request, just before the admission transaction. An account whose
+  role is taken away in between is let in, as if it had joined a moment earlier.
 - **A room without a catalog row** (`RoomNotOnRecord`) admits its moderators and
   refuses everybody else, without a waiting list.
 - **1:1 calls** have no waiting room.
@@ -50,30 +57,60 @@ sender need not be an occupant, and a knock does not make it one.
 `status` is `waiting` or `admitted`. `admitted` answers somebody who is not held.
 `<withdraw xmlns="urn:waddle:call-admission:0"/>` takes a knock back.
 
+An IQ `get` with `<knock/>` reads the state without knocking: `waiting`,
+`admitted`, `denied`, `expired`, or `none`. A client that reconnected uses it.
+
+Knocking again while waiting, from the same or another device, moves the wait to
+that device: the answer goes there. The expiry stays.
+
 | Situation | Answer |
 | --- | --- |
 | Could not enter the room (banned, members-only, void standing, visitors off) | The error a join would get; no moderator is told |
-| No live call | `<item-not-found/>` |
+| No live call, or a room without a catalog row | `<item-not-found/>` |
 | The call is locked, or a moderator removed the account from it | `<forbidden/>` with the text a join gets |
 | Already waiting | `waiting` with the same `expires`; nobody is told again |
-| Too many knocks | `<policy-violation/>`, type `wait` |
+| Denied 3 times in this call | `<not-allowed/>` |
+| 50 people already wait | `<resource-constraint/>`, type `wait` |
+| Too many requests | `<policy-violation/>`, type `wait` |
 
-A Jingle `session-initiate` of a held person is refused with `<forbidden/>` and
-the application condition `<knock-required xmlns="urn:waddle:call-admission:0"/>`.
-A client that does not know the condition shows the text.
+Whether the account may enter is decided first, so that somebody who may not
+learns nothing about the call.
+
+A Jingle `session-initiate` of a held person is refused with `<forbidden/>`. While
+the call is live it carries the application condition
+`<knock-required xmlns="urn:waddle:call-admission:0"/>`; with no live call it does
+not. A client that does not know the condition shows the text.
 
 A room of a tenant that serves calls advertises `urn:waddle:call-admission:0` in
-its disco#info.
+its disco#info, to visitors only while the tenant lets them into its calls.
+
+## Visitors
+
+A knock, a withdrawal and a read by an account of another tenant of this process
+go to the room's tenant, beside the host commands
+(`visitor_host_commands::answer`): offered only while that tenant lets visitors
+into its calls, stamped with the bound address, and charged to the visitor before
+they cost the owner a read. `admit` and `deny` join the commands a visiting
+moderator may run. The visitor's own tenant is not asked. A stream from another
+server reaches none of this.
+
+A replica that does not hold the room answers as it does for the other room
+commands: they are not offered there. A knock is answered `<service-unavailable/>`,
+type `wait`.
 
 ## Answering
 
 Two XEP-0050 commands on the bare room JID, offered to a live moderator while
 somebody waits: `urn:waddle:call:admit:0` and `urn:waddle:call:deny:0`. `execute`
 returns a form whose `person` field lists who waits; `complete` submits one.
-The options are the waiting list. They are built as those of the remove command
-are: bound to the call and to the occupant id, never an account address.
+The options are the waiting list. Each value is bound to the call and to the
+occupant id, as in the remove command. Its label is the account's bare JID: the
+person may hold no nickname in the room, a name it chose itself proves nothing,
+and XEP-0045 shows real JIDs to moderators.
 
-The first answer wins. The second moderator gets `<item-not-found/>`.
+The first answer wins. The second moderator gets `<item-not-found/>`. While the
+call is locked, `admit` is refused with a text that says so, and people keep
+waiting; `deny` still works.
 
 ## Who is told
 
@@ -81,47 +118,57 @@ Personal notices (`urn:waddle:call-notice:0`), sent from the room's bare JID.
 
 | Code | To | When |
 | --- | --- | --- |
-| `knock-waiting` | Moderators in the call; if there are none, moderators in the room | Somebody starts to wait |
-| `admission-granted` | The device that knocked | A moderator admitted it |
-| `admission-denied` | The device that knocked | A moderator denied it |
-| `admission-unanswered` | The device that knocked | The knock timed out |
+| `knock-waiting` | Moderators in the call; if there are none, moderators in the room | Somebody starts to wait. Value `account` |
+| `knock-closed` | The same | A wait ended. Values `account` and `outcome` |
+| `admission-waiting` | The device that waits | It starts to wait |
+| `admission-granted` | The device that waits | A moderator admitted it |
+| `admission-denied` | The device that waits | A moderator denied it |
+| `admission-unanswered` | The device that waits | The knock timed out |
+| `admission-call-ended` | The device that waits | The call ended |
 
 A moderator who enters the room while somebody waits is told as well. The body of
-`admission-unanswered` says that nobody was available.
+`admission-unanswered` says that nobody was available. If the person is no longer
+held when the knock times out, because the level or its role changed, it gets
+`admission-granted` instead.
 
 ## Limits
 
 - A knock waits for 5 minutes.
-- An account has one waiting knock per call, whatever its devices, and may knock
-  3 times in one call. A denied account may use what is left of its 3.
+- An account has one waiting knock per call, whatever its devices. After 3
+  denials in one call it may not knock again in it. A knock nobody answered
+  counts for nothing: a moderator may arrive later.
 - 50 people may wait for one call.
 - Every knock is charged to the rate limiter that room-call requests use, before
   it costs a read.
 
 ## State
 
-`call_knocks`, in the owning tenant's database (tenant schema v21), one row per
-call and account: the device that knocked, `waiting`, `admitted`, `denied`,
-`expired` or `withdrawn`, the count of knocks and the expiry. It is a table of its
-own because `call_admission` holds one decision per account, and an unlock deletes
-its `admitted` rows.
+`call_waiting_room`, in the owning tenant's database (tenant schema v21), one row
+per call and account, compared exactly: the device that waits, `waiting`,
+`admitted`, `denied`, `expired` or `withdrawn`, the count of denials, the expiry,
+and whether its last notice is still owed. An account that passes the gate without
+knocking gets an `admitted` row in the transaction that commits its admission. It
+is a table of its own because `call_admission` holds one decision per account, and
+an unlock deletes its `admitted` rows.
 
-It survives a restart, is shared by every replica, and is deleted when the call
-ends. The expiry is read with the row, so a late timer admits nobody; a pass of
-the call maintenance sends what is owed.
+It survives a restart and is shared by every replica. The expiry is read with the
+row, so a late timer admits nobody. A pass of the call maintenance expires waits
+and sends owed notices. When the call ends, everybody who still waits is owed
+`admission-call-ended`; the rows go once that is sent.
 
 The gate is part of the admission transaction that lock and removal are read in.
 A caller says what the account is (moderator, own tenant, lasting role or none)
 as one typed value, and admission of a room call cannot be asked for without it.
-That covers the first join, the exact rejoin, the final publication and the check
-of a held token. A participant the SFU reports without having been let in is
-ejected, as for a lock.
+That covers the first join, the exact rejoin and the final publication. A new call
+is checked in the transaction that starts it. A participant the SFU reports
+without having been let in is ejected, as for a lock.
 
 ## Audit
 
 Kind `call`, in the owning tenant's trail, committed with the change:
 `knock`, `knock_admitted` and `knock_denied` (naming the moderator),
-`knock_expired` and `knock_withdrawn`.
+`knock_expired` and `knock_withdrawn`. A wait that ends with its call is told by
+the end of the call.
 
 ## Before the gate ships
 
