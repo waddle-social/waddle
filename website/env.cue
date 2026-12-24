@@ -133,10 +133,12 @@ schema.#Project & {
 			args: ["run", "dev"]
 		}
 		migrateLocal: schema.#Task & {
-			command: "bun"
-			args: ["run", "db:migrate:local"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run db:migrate:local"]
 			dependsOn: [tasks.dbGenerate]
 			inputs: [
+				_bunManifests,
+				"package.json",
 				"wrangler.jsonc",
 				"drizzle/**",
 			]
