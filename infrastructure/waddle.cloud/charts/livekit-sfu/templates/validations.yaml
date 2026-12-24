@@ -226,7 +226,7 @@
 {{- if or (hasPrefix "127." (toString $coturn.peerIP)) (not (regexMatch (printf "^([1-9][0-9]?|1[0-9]{2}|2[01][0-9]|22[0-3])([.]%s){3}$" $octet) (toString $coturn.peerIP))) -}}
 {{- fail "coturn.peerIP must be a single non-loopback unicast IPv4 address" -}}
 {{- end -}}
-{{- range $field, $limits := dict "udpPort" (list 1 65535) "tlsPort" (list 1 65535) "tlsContainerPort" (list 1024 65535) "userQuota" (list 1 65535) "nodePort" (list $nodePortMin $nodePortMax) "ttlSeconds" (list 1 86400) "relayPortMin" (list 1024 65535) "relayPortMax" (list 1024 65535) "terminationGracePeriodSeconds" (list 1 2147483647) -}}
+{{- range $field, $limits := dict "udpPort" (list 1 65535) "tlsPort" (list 1 65535) "tlsContainerPort" (list 1024 65535) "userQuota" (list 1 65535) "nodePort" (list $nodePortMin $nodePortMax) "ttlSeconds" (list 1 86400) "relayPortMin" (list 1024 65535) "relayPortMax" (list 1024 65535) "terminationGracePeriodSeconds" (list 1 86400) -}}
 {{- $value := toString (index $coturn $field) -}}
 {{- if or (not (regexMatch "^[1-9][0-9]*$" $value)) (lt (int $value) (first $limits)) (gt (int $value) (last $limits)) -}}
 {{- fail (printf "coturn.%s must be an integer in %d-%d" $field (first $limits) (last $limits)) -}}
@@ -243,6 +243,9 @@
 {{- end -}}
 {{- if ne (int $coturn.udpPort) (int $coturn.nodePort) -}}
 {{- fail "coturn.nodePort must match coturn.udpPort so clients can reach the advertised port" -}}
+{{- end -}}
+{{- if eq (int $coturn.tlsContainerPort) (int $coturn.udpPort) -}}
+{{- fail "coturn.tlsContainerPort must differ from coturn.udpPort: coturn listens on UDP on both" -}}
 {{- end -}}
 {{- if and .Values.nodePorts.rtc.enabled (or (eq (int $coturn.nodePort) (int .Values.nodePorts.rtc.udp)) (eq (int $coturn.nodePort) (int .Values.nodePorts.rtc.tcp))) -}}
 {{- fail "coturn.nodePort must differ from this release's RTC NodePorts" -}}

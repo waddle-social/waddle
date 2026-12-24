@@ -381,3 +381,28 @@ func TestLivekitCoturnRejectsPortsInsideRelayRange(t *testing.T) {
 		})
 	}
 }
+
+func TestLivekitCoturnRejectsOneContainerPortForBothListeners(t *testing.T) {
+	args := append(append([]string{}, coturnTestValues...), "coturn.tlsContainerPort=31078")
+	out, err := renderLivekitChart(t, args...)
+	if err == nil || !strings.Contains(out, "coturn.tlsContainerPort must differ from coturn.udpPort") {
+		t.Fatalf("expected a listener port error, got %v", err)
+	}
+}
+
+func TestLivekitCoturnLimitsTheDrainToOneDay(t *testing.T) {
+	args := append(append([]string{}, coturnTestValues...), "coturn.terminationGracePeriodSeconds=86401")
+	out, err := renderLivekitChart(t, args...)
+	if err == nil || !strings.Contains(out, "coturn.terminationGracePeriodSeconds must be an integer in 1-86400") {
+		t.Fatalf("expected a grace period error, got %v", err)
+	}
+}
+
+func TestLivekitCoturnResourcesMatchTheirSchemas(t *testing.T) {
+	validate := livekitSchemaValidator(t)
+	for key, object := range renderLivekitObjects(t, coturnTestValues...) {
+		if err := validate(object); err != nil {
+			t.Errorf("%s: %v", key, err)
+		}
+	}
+}

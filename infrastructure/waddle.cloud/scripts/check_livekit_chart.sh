@@ -11,5 +11,6 @@ helm lint charts/livekit-sfu -f cmd/testdata/livekit-sfu/baseline.yaml \
 
 # The production render substitutes a dummy valuesFrom key. Compile only
 # chart tests here, keeping the provisioning CLI out of ordinary PR checks.
-go test -count=1 -mod=readonly -run '^TestLivekit' cmd/livekit_*_test.go cmd/gitops_test_helpers_test.go
+# Run every test in these files: a name filter would skip some without a word.
+go test -count=1 -mod=readonly cmd/livekit_*_test.go cmd/gitops_test_helpers_test.go
 python3 -B -m unittest discover -s scripts -p 'test_publish_livekit_chart.py'
