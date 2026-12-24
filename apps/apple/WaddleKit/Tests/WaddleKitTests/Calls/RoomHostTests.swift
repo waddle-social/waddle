@@ -18,6 +18,20 @@ struct RoomHostTests {
         #expect(await session.roomHostCommands(for: call) == [])
     }
 
+    @Test func aRefusalTheRoomExplainsReachesTheHost() async throws {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        session.calls.transition(.inGroup(call))
+        let refusal = RoomHostRefusal(reason: "Your standing in this room is not in force.")
+        port.roomCommandRefusal = refusal
+        #expect(await session.roomHostCommands(for: call) == [])
+        await #expect(throws: refusal) {
+            _ = try await session.startRoomHostCommand(.lock, in: call)
+        }
+        #expect(port.invocations.isEmpty)
+    }
+
     @Test func lockAndUnlockOnlyRunWhenTheRoomOffersThatAction() async throws {
         let port = FakePort()
         let session = SessionCoordinator(account: me, port: port)
