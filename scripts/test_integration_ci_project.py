@@ -116,7 +116,7 @@ class ExecutionCacheContracts(unittest.TestCase):
                 if command[0] == "git":
                     return subprocess.CompletedProcess(command, 0, "head")
                 if command[1:] == ["--version"]:
-                    return subprocess.CompletedProcess(command, 0, "cuenv 0.81.1")
+                    return subprocess.CompletedProcess(command, 0, "cuenv 0.94.0")
                 if "--help" in command:
                     return subprocess.CompletedProcess(command, 0, "  --all   run all tasks")
                 env = kwargs["env"]
