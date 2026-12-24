@@ -753,12 +753,23 @@ async fn report(
     jid: &FullJid,
     attributes: &ParticipantAttributes,
 ) {
+    report_at(app, event, jid, attributes, chrono::Utc::now().timestamp()).await;
+}
+
+/// [`report`] of an event at `created_at`, in seconds since the epoch.
+async fn report_at(
+    app: &axum::Router,
+    event: &str,
+    jid: &FullJid,
+    attributes: &ParticipantAttributes,
+    created_at: i64,
+) {
     let status = deliver_audit_webhook(
         app,
         serde_json::json!({
             "event": event,
             "id": format!("EV_{event}"),
-            "createdAt": chrono::Utc::now().timestamp().to_string(),
+            "createdAt": created_at.to_string(),
             "room": {"name": ROOM, "sid": "RM_visit"},
             "participant": {
                 "identity": jid.to_string(), "sid": "PA_visit", "attributes": attributes
@@ -1519,8 +1530,10 @@ async fn livekits_report_ends_the_visit_of_an_account_whose_home_is_removed() {
     lose(&visit, bob).await;
 
     remove_tenant(&visit.fixture.state, HOME, &[settings, third()]).await;
-    report(&app, "participant_left", &jid, &token.attributes).await;
-    room_finished(&app).await;
+    // A report has whole seconds. One from after the last join ends the call
+    // when the last participant is out, without a `room_finished`.
+    let left_at = chrono::Utc::now().timestamp() + 2;
+    report_at(&app, "participant_left", &jid, &token.attributes, left_at).await;
 
     assert!(!visit.in_call(&jid));
     let elsewhere = CallId::try_new("elsewhere@muc.example.com").expect("call");
