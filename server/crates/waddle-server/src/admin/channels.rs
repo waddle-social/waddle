@@ -3171,13 +3171,23 @@ async fn run_group_dm_rename(
     if let Some(reservation) = config_reservation.reservation() {
         arm_config_effect_reservation(websocket_state, reservation);
     } else if let Some(broadcast_snapshot) = reconciled_broadcast_snapshot.as_ref() {
-        broadcast_group_dm_config_change(connections, &args.room_jid, broadcast_snapshot);
+        broadcast_group_dm_config_change(
+            connections,
+            &args.room_jid,
+            broadcast_snapshot,
+            &websocket_state.deps.occupant_id_secret,
+        );
     } else {
         let broadcast_snapshot = actor
             .ask(waddle_xmpp::muc::room_actor::GetSnapshot)
             .await
             .map_err(send_err("room actor GetSnapshot"))?;
-        broadcast_group_dm_config_change(connections, &args.room_jid, &broadcast_snapshot);
+        broadcast_group_dm_config_change(
+            connections,
+            &args.room_jid,
+            &broadcast_snapshot,
+            &websocket_state.deps.occupant_id_secret,
+        );
     }
     config_reservation.clear();
 
@@ -3385,16 +3395,21 @@ fn broadcast_group_dm_config_change(
     connections: &ConnectionRegistry,
     room_jid: &BareJid,
     snapshot: &waddle_xmpp::muc::room_actor::RoomSnapshot,
+    secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
 ) {
     for occupant in snapshot.room.occupants.values() {
         for recipient_jid in snapshot.room.occupant_sessions(&occupant.nick) {
-            let message = build_group_dm_config_change_message(room_jid, &recipient_jid);
+            let message = build_group_dm_config_change_message(room_jid, &recipient_jid, secret);
             let _ = connections.try_send_to(&recipient_jid, Stanza::Message(message));
         }
     }
 }
 
-fn build_group_dm_config_change_message(room_jid: &BareJid, to_jid: &FullJid) -> Message {
+fn build_group_dm_config_change_message(
+    room_jid: &BareJid,
+    to_jid: &FullJid,
+    secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+) -> Message {
     let status = Element::builder("status", NS_MUC_USER)
         .attr(minidom::rxml::xml_ncname!("code").to_owned(), "104")
         .build();
@@ -3403,6 +3418,13 @@ fn build_group_dm_config_change_message(room_jid: &BareJid, to_jid: &FullJid) ->
     message.from = Some(jid::Jid::from(room_jid.clone()));
     message.type_ = MessageType::Groupchat;
     message.payloads.push(x);
+    // XEP-0421 §Business Rules: every message a MUC sends carries an
+    // occupant-id; no occupant caused this notice, so the room's own
+    // identifier stands in.
+    waddle_xmpp::xep::xep0421::set_occupant_id_on_message(
+        &mut message,
+        &waddle_xmpp::xep::xep0421::generate_room_occupant_id(room_jid, secret),
+    );
     message
 }
 
@@ -3500,6 +3522,7 @@ async fn rollback_room_config_or_arm(
 /// room configuration change (#1265 item 15).
 async fn broadcast_admin_config_change(
     connections: &ConnectionRegistry,
+    secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
     actor: &ActorRef<RoomActor>,
     room_jid: &BareJid,
     previous: &RoomConfig,
@@ -3523,6 +3546,7 @@ async fn broadcast_admin_config_change(
                 room_jid,
                 &recipient_jid,
                 &status_codes,
+                secret,
             );
             let _ = connections
                 .send_to(&recipient_jid, Stanza::Message(message))
@@ -5203,8 +5227,15 @@ async fn run_update(
     if let Some(reservation) = arm_reservation.as_ref() {
         arm_config_effect_reservation(websocket_state, reservation);
     } else {
-        broadcast_admin_config_change(connections, &actor, &args.channel_jid, &existing, &updated)
-            .await;
+        broadcast_admin_config_change(
+            connections,
+            &websocket_state.deps.occupant_id_secret,
+            &actor,
+            &args.channel_jid,
+            &existing,
+            &updated,
+        )
+        .await;
     }
     config_reservation.clear();
 
