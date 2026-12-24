@@ -7,6 +7,9 @@
 //! over the username); entries carry an `expires` attribute so the
 //! client can refresh proactively. Also answers `<credentials/>`
 //! requests (XEP-0215 "Requesting Credentials").
+//!
+//! The call mixer answers the same requests through [`answer_for_bound_sfu`],
+//! from the SFU the requester's call is bound to.
 
 use std::sync::Arc;
 
@@ -47,9 +50,8 @@ impl ExtDiscoHandler {
         }
     }
 
-    /// Constructor that accepts a caller-supplied TURN credential
-    /// limiter. Used by the dedicated XEP-0215 suite to pin
-    /// rate-limit wire behavior with a short window.
+    /// Constructor that shares the caller's TURN credential limiter. The
+    /// server passes the one its call mixers also charge.
     pub fn with_turn_credential_rate_limit(
         sfu: Arc<dyn SfuService>,
         turn_credential_rate_limit: Arc<TurnCredentialRateLimit>,
@@ -72,7 +74,7 @@ pub fn charge_turn_request(
         crate::telemetry::call::increment_call_control_rate_limited(
             CallControlRateLimitedSurface::Turn,
         );
-        return Err(error(
+        return Err(refusal(
             DefinedCondition::PolicyViolation,
             "TURN credential rate limit exceeded",
         ));
@@ -127,7 +129,7 @@ impl RelaySource<'_> {
                 Err(if matches!(e, SfuError::BindingUnavailable) {
                     unavailable()
                 } else {
-                    error(DefinedCondition::InternalServerError, "internal error")
+                    refusal(DefinedCondition::InternalServerError, "internal error")
                 })
             }
         }
@@ -154,7 +156,7 @@ impl RelaySource<'_> {
             .attr("type")
             .map(|value| {
                 ServiceKind::parse(value).ok_or_else(|| {
-                    error(
+                    refusal(
                         DefinedCondition::BadRequest,
                         &format!("unsupported services type filter: {value}"),
                     )
@@ -198,19 +200,19 @@ impl RelaySource<'_> {
         let mut requested: Vec<(&str, ServiceKind, Option<u16>)> = Vec::new();
         for child in query.children() {
             if !child.is("service", NS_EXT_DISCO) {
-                return Err(error(
+                return Err(refusal(
                     DefinedCondition::BadRequest,
                     "<credentials/> may only contain <service/> children",
                 ));
             }
             let (Some(host), Some(type_attr)) = (child.attr("host"), child.attr("type")) else {
-                return Err(error(
+                return Err(refusal(
                     DefinedCondition::BadRequest,
                     "<service/> requires 'host' and 'type' attributes",
                 ));
             };
             let Some(kind) = ServiceKind::parse(type_attr) else {
-                return Err(error(
+                return Err(refusal(
                     DefinedCondition::ItemNotFound,
                     "unknown service type",
                 ));
@@ -219,7 +221,7 @@ impl RelaySource<'_> {
                 None => None,
                 Some(Ok(port)) => Some(port),
                 Some(Err(_)) => {
-                    return Err(error(
+                    return Err(refusal(
                         DefinedCondition::BadRequest,
                         "'port' must be an unsigned short",
                     ));
@@ -228,7 +230,7 @@ impl RelaySource<'_> {
             requested.push((host, kind, port));
         }
         if requested.is_empty() {
-            return Err(error(
+            return Err(refusal(
                 DefinedCondition::BadRequest,
                 "<credentials/> requires a <service/> child",
             ));
@@ -251,7 +253,7 @@ impl RelaySource<'_> {
             })
             .collect();
         if matched.is_empty() {
-            return Err(error(
+            return Err(refusal(
                 DefinedCondition::ItemNotFound,
                 "no credentials available for the requested service",
             ));
@@ -262,7 +264,7 @@ impl RelaySource<'_> {
         // the previous endpoint. Never return a newly signed credential
         // for old service coordinates; the client can refresh discovery.
         if minted_endpoint != endpoint {
-            return Err(error(
+            return Err(refusal(
                 DefinedCondition::ItemNotFound,
                 "requested service changed; refresh service discovery",
             ));
@@ -289,7 +291,7 @@ impl IqHandler for ExtDiscoHandler {
                     return Err(unavailable());
                 }
                 if !ctx.calls.enabled {
-                    return Err(error(
+                    return Err(refusal(
                         DefinedCondition::Forbidden,
                         "calls disabled for tenant",
                     ));
@@ -310,7 +312,7 @@ impl IqHandler for ExtDiscoHandler {
 
 fn request_query(iq: &Iq) -> Result<&Element, Refusal> {
     let Iq::Get { payload: query, .. } = iq else {
-        return Err(error(
+        return Err(refusal(
             DefinedCondition::BadRequest,
             "extdisco requests must be IQ get",
         ));
@@ -322,14 +324,14 @@ fn request_query(iq: &Iq) -> Result<&Element, Refusal> {
 }
 
 fn unsupported_query() -> Refusal {
-    error(
+    refusal(
         DefinedCondition::BadRequest,
         "expected <services/> or <credentials/> in urn:xmpp:extdisco:2",
     )
 }
 
 fn unavailable() -> Refusal {
-    error(
+    refusal(
         DefinedCondition::ServiceUnavailable,
         "TURN service unavailable",
     )
@@ -366,7 +368,7 @@ fn record_turn_credential_outcome(outcome: RequestOutcome) {
     );
 }
 
-fn error(cond: DefinedCondition, text: &str) -> Refusal {
+fn refusal(cond: DefinedCondition, text: &str) -> Refusal {
     let error_type = if cond == DefinedCondition::Forbidden {
         ErrorType::Auth
     } else {

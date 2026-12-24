@@ -276,8 +276,8 @@ The shared SFU is optional. A deployment without `LIVEKIT_*` still runs its
 call service: a tenant with `calls.sfu` calls on its own SFU, and a tenant
 without one has no SFU to use. Each tenant offers calls only when calls are on
 for it and it has an SFU. Otherwise its server lists no `calls.<domain>` mixer
-in service discovery, the mixer answers `item-not-found`, the server advertises
-no call features, and new calls are unavailable. The server domain's XEP-0215
+in service discovery, the mixer answers `item-not-found` (`forbidden` to an
+XEP-0215 request from outside a call), the server advertises no call features, and new calls are unavailable. The server domain's XEP-0215
 requests and call lifecycle reports return `service-unavailable`. The server
 domain uses the connection's calls policy from bind time. After a reload turns
 calls on, those TURN requests are refused until the client reconnects.
@@ -286,13 +286,19 @@ calls on, those TURN requests are refused until the client reconnects.
 
 Ask the call's bare mixer address, `calls.<tenant domain>`, for XEP-0215
 services or credentials. For a room call, use the mixer of the tenant that
-owns the room. For a 1:1 call, use the mixer of your own tenant.
+owns the room. For a 1:1 call, use the mixer of the tenant of the account that
+started it.
 
 The mixer uses the requesting resource's latest admission to a live call
 at that tenant. Clients can ask after session acceptance, before connecting
 to LiveKit, and renew while their admission is active. A resource that was
 never admitted, hung up, left or was removed receives `forbidden`, including
 for STUN-only requests.
+
+After a server restart, a participant that is still connected receives
+`forbidden` until the server has read the call from the SFU again. Ask again
+after a short wait.
+
 Turning visitors off blocks new visitor joins. Visitors already admitted
 can still renew.
 

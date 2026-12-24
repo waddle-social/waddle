@@ -135,7 +135,7 @@ custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecyc
 # whose room standing counts (ADR-0020 D8) discovers and runs the call commands
 # of the room it hosts (#3349). A stream from another server never does.
 # The mixer offers XEP-0215 to admitted participants and uses the call's bound SFU (#3350).
-server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs"]
+server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/relay_credentials.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs"]
 topologies = { local = "beta", federated = "unsupported" }
 [capability.protocol_evidence]
 XEP-0050 = [

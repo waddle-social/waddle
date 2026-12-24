@@ -26,7 +26,7 @@ pub(super) async fn answer(
     conn_state: &IqConnState<'_>,
 ) -> ResponseBatch {
     let reply = match issue(iq, sender, owner, state, conn_state).await {
-        Ok(result) => iq_to_xml(result),
+        Ok(reply) => iq_to_xml(reply),
         Err(error) => build_iq_error_xml_typed(
             iq.id(),
             iq.to().map(Jid::as_str),
@@ -65,7 +65,16 @@ async fn issue(
         .ok_or_else(unavailable)?;
     let router = manager.router();
     let identity = Identity::from_jid(sender.clone());
-    let RelayAdmission { call, binding, .. } = services
+    // The registry drops a resource as soon as it hangs up, leaves or is
+    // displaced, and is filled again from the SFU after a restart.
+    let in_call = |admission: &RelayAdmission| {
+        router
+            .with_binding_service(&admission.call, admission.binding, |sfu| {
+                sfu.direct_call_parties(&admission.call).contains(&identity)
+            })
+            .unwrap_or(false)
+    };
+    let RelayAdmission { call, binding } = services
         .call_bindings
         .relay_admissions(sender)
         .await
@@ -76,14 +85,7 @@ async fn issue(
             ))
         })?
         .into_iter()
-        .find(|admission| {
-            admission.joined
-                || router
-                    .with_binding_service(&admission.call, admission.binding, |sfu| {
-                        sfu.has_call_participant(&admission.call, &identity)
-                    })
-                    .unwrap_or(false)
-        })
+        .find(in_call)
         .ok_or_else(|| {
             Box::new(forbidden_iq_error(
                 "No active call admission at this mixer.",

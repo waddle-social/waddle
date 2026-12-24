@@ -65,20 +65,20 @@ fn assert_turn<'a>(reply: &'a Element, from: &str, host: &str, port: &str) -> &'
     turn
 }
 
+/// The relay of the shared SFU, given by the room's mixer.
+fn assert_shared_turn(reply: &Element) -> &Element {
+    assert_turn(reply, MIXER, "turn.example.test", "3478")
+}
+
 #[tokio::test]
 async fn local_room_participant_gets_turn_before_connecting_media() {
     let visit = Visit::start(&owner(true, true)).await;
     let mut alice = Client(visit.fixture.creator().await);
-    let seated = services(&mut alice, MIXER).await;
-    assert_eq!(condition(&seated), Some("forbidden"));
+    // Seated in the room, not yet in its call.
+    assert_forbidden(&services(&mut alice, MIXER).await);
     join_call(&mut alice.0, "local-relay").await;
 
-    assert_turn(
-        &services(&mut alice, MIXER).await,
-        MIXER,
-        "turn.example.test",
-        "3478",
-    );
+    assert_shared_turn(&services(&mut alice, MIXER).await);
 }
 
 #[tokio::test]
@@ -88,7 +88,7 @@ async fn visitor_gets_turn_from_the_room_mixer_on_the_shared_sfu() {
     let mut bob = bob_in_call(&visit).await;
 
     let response = services(&mut bob, MIXER).await;
-    assert_turn(&response, MIXER, "turn.example.test", "3478");
+    assert_shared_turn(&response);
     assert_eq!(response.attr("to"), Some("bob@other.example/web"));
 }
 
@@ -98,13 +98,13 @@ async fn a_visitor_renews_after_the_owner_switches_visitors_off() {
     let _alice = visit.fixture.creator().await;
     let mut bob = bob_in_call(&visit).await;
     let initial = services(&mut bob, MIXER).await;
-    let first = expiry(assert_turn(&initial, MIXER, "turn.example.test", "3478"));
+    let first = expiry(assert_shared_turn(&initial));
 
     visit.reload(&owner(true, false));
     tokio::time::sleep(Duration::from_secs(1)).await;
 
     let renewal = services(&mut bob, MIXER).await;
-    let renewed = expiry(assert_turn(&renewal, MIXER, "turn.example.test", "3478"));
+    let renewed = expiry(assert_shared_turn(&renewal));
     assert!(renewed > first);
 
     let mut eve = visit.visitor("eve").await;
@@ -152,12 +152,7 @@ async fn a_media_departure_refuses_turn_until_a_new_admission() {
     assert_forbidden(&services(&mut bob, MIXER).await);
 
     join_call(&mut bob.0, "visitor-back").await;
-    assert_turn(
-        &services(&mut bob, MIXER).await,
-        MIXER,
-        "turn.example.test",
-        "3478",
-    );
+    assert_shared_turn(&services(&mut bob, MIXER).await);
 }
 
 #[tokio::test]
@@ -166,12 +161,7 @@ async fn a_hang_up_before_media_refuses_turn_while_the_call_goes_on() {
     let mut alice = Client(visit.fixture.creator().await);
     join_call(&mut alice.0, "host-relay").await;
     let mut bob = bob_in_call(&visit).await;
-    assert_turn(
-        &services(&mut bob, MIXER).await,
-        MIXER,
-        "turn.example.test",
-        "3478",
-    );
+    assert_shared_turn(&services(&mut bob, MIXER).await);
 
     assert!(matches!(
         hang_up(&mut bob, "visit", None).await,
@@ -179,12 +169,62 @@ async fn a_hang_up_before_media_refuses_turn_while_the_call_goes_on() {
     ));
 
     assert_forbidden(&services(&mut bob, MIXER).await);
-    assert_turn(
-        &services(&mut alice, MIXER).await,
-        MIXER,
-        "turn.example.test",
-        "3478",
-    );
+    assert_shared_turn(&services(&mut alice, MIXER).await);
+}
+
+#[tokio::test]
+async fn a_hang_up_refuses_turn_before_the_sfu_reports_the_departure() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host-relay").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let joined = token(&join_call(&mut bob.0, "connected").await).expect("visitor token");
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    report(
+        &app,
+        "participant_joined",
+        &full_jid(&bob.0),
+        &joined.attributes,
+    )
+    .await;
+    assert_shared_turn(&services(&mut bob, MIXER).await);
+
+    assert!(matches!(
+        hang_up(&mut bob, "connected", None).await,
+        Iq::Result { .. }
+    ));
+
+    assert_forbidden(&services(&mut bob, MIXER).await);
+}
+
+#[tokio::test]
+async fn a_late_departure_report_leaves_a_rejoined_participant_its_turn() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = visit.fixture.creator().await;
+    join_call(&mut alice, "host-relay").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    let joined = token(&join_call(&mut bob.0, "before").await).expect("visitor token");
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    let jid = full_jid(&bob.0);
+    report(&app, "participant_joined", &jid, &joined.attributes).await;
+    assert!(matches!(
+        hang_up(&mut bob, "before", None).await,
+        Iq::Result { .. }
+    ));
+    join_call(&mut bob.0, "after").await;
+
+    report_at(
+        &app,
+        "participant_left",
+        &jid,
+        &joined.attributes,
+        chrono::Utc::now().timestamp() + 2,
+    )
+    .await;
+
+    assert_shared_turn(&services(&mut bob, MIXER).await);
 }
 
 #[tokio::test]
@@ -235,7 +275,7 @@ async fn the_mixer_refuses_credentials_after_the_call_ends() {
 }
 
 #[tokio::test]
-async fn stun_only_requests_are_authorized_and_share_the_existing_turn_budget() {
+async fn stun_only_requests_need_an_admission_and_share_the_turn_budget() {
     let visit = Visit::start(&owner(true, true)).await;
     let mut alice = Client(visit.fixture.client("alice").await);
     // A client with no call can still discover its server domain's relay.
@@ -249,6 +289,7 @@ async fn stun_only_requests_are_authorized_and_share_the_existing_turn_budget() 
     let stun = Element::builder("services", NS_EXT_DISCO)
         .attr(attr!("type"), "stun")
         .build();
+    // The budget is ten requests, and the server domain took one.
     for _ in 0..9 {
         assert_forbidden(&alice.iq("get", MIXER, "stun", stun.clone()).await);
     }
@@ -322,7 +363,7 @@ async fn the_mixer_advertises_extdisco_to_local_accounts_and_visitors() {
         assert!(info
             .children()
             .any(|feature| feature.is("feature", DISCO_INFO_NS)
-                && feature.attr("var") == Some("urn:xmpp:extdisco:2")));
+                && feature.attr("var") == Some(NS_EXT_DISCO)));
     }
 }
 
@@ -365,12 +406,7 @@ async fn both_direct_call_parties_get_turn_from_their_mixer() {
     .await;
 
     for client in [&mut alice, &mut bob] {
-        assert_turn(
-            &services(client, MIXER).await,
-            MIXER,
-            "turn.example.test",
-            "3478",
-        );
+        assert_shared_turn(&services(client, MIXER).await);
     }
 }
 
