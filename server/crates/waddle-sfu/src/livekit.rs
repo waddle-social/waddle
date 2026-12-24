@@ -1419,7 +1419,18 @@ impl LiveKitTeardownExecutor {
         if intent.binding_id.is_some() && live.binding_id.is_none() {
             return finish(TeardownExecution::Occupied, "binding_unattributed");
         }
-        if live.binding_id != intent.binding_id {
+        // An observed revocation names a specific participant in a proved
+        // room. The SID below must still match before removal.
+        let exact_revocation = intent.room_sid.is_some()
+            && matches!(
+                intent.target,
+                TeardownTargetLite::RemovedParticipant {
+                    cause: ParticipantRemovalCause::ObservedRevokedCredential,
+                    participant_sid: Some(_),
+                    ..
+                }
+            );
+        if live.binding_id != intent.binding_id && !exact_revocation {
             return finish(
                 TeardownExecution::StaleGeneration,
                 "binding_unattributed_or_changed",

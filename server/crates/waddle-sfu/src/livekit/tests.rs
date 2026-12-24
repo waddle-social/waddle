@@ -5876,6 +5876,108 @@ async fn participant_teardown_attributes_provider_calls_to_the_removal_cause() {
 }
 
 #[tokio::test]
+async fn observed_credential_removal_requires_the_exact_participant_sid() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound@muc.waddle.social").expect("call");
+    let identity = fixture_identity("alice");
+    let credential_binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let sid = ParticipantSid::try_new("PA_observed").expect("participant SID");
+    let room_sid = RoomSid::try_new("RM_current").expect("room SID");
+    sfu.project_call_binding(&call, binding);
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: Some(room_sid.clone()),
+        num_participants: Some(1),
+    }]);
+    let participant = crate::LiveParticipant {
+        jti_hash: None,
+        binding_id: Some(credential_binding),
+        identity: identity.clone(),
+        participant_sid: Some(sid.clone()),
+        media_generation: None,
+        media_access: None,
+    };
+    let executor = sfu.teardown_executor();
+    let mut intent = CallTeardownIntentLite {
+        call_id: call.clone(),
+        binding_id: Some(binding),
+        target: TeardownTargetLite::RemovedParticipant {
+            identity: identity.clone(),
+            participant_sid: Some(sid.clone()),
+            cause: ParticipantRemovalCause::Moderation,
+        },
+        generation: None,
+        room_sid: Some(room_sid),
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let set_live = |participants| {
+        admin
+            .live
+            .lock()
+            .expect("recording lock")
+            .insert(call.clone(), participants);
+    };
+    executor
+        .reconcile_pass_completed
+        .store(true, Ordering::Release);
+    set_live(vec![participant.clone()]);
+    assert_eq!(
+        executor.execute(&intent).await.expect("moderation"),
+        TeardownExecution::StaleGeneration
+    );
+    intent.target = TeardownTargetLite::DisplacedParticipant {
+        identity: identity.clone(),
+        participant_sid: Some(sid.clone()),
+    };
+    assert_eq!(
+        executor.execute(&intent).await.expect("retirement"),
+        TeardownExecution::StaleGeneration
+    );
+    intent.target = TeardownTargetLite::RemovedParticipant {
+        identity: identity.clone(),
+        participant_sid: Some(sid),
+        cause: ParticipantRemovalCause::ObservedRevokedCredential,
+    };
+    let successor = crate::LiveParticipant {
+        binding_id: Some(binding),
+        participant_sid: Some(ParticipantSid::try_new("PA_successor").expect("successor SID")),
+        ..participant.clone()
+    };
+    set_live(vec![successor.clone()]);
+    assert_eq!(
+        executor.execute(&intent).await.expect("successor"),
+        TeardownExecution::StaleGeneration
+    );
+    set_live(vec![participant.clone(), successor]);
+    assert_eq!(
+        executor.execute(&intent).await.expect("ambiguous identity"),
+        TeardownExecution::Occupied
+    );
+    set_live(vec![participant]);
+    let proven_room = intent.room_sid.take();
+    assert_eq!(
+        executor.execute(&intent).await.expect("no room proof"),
+        TeardownExecution::StaleGeneration
+    );
+    intent.room_sid = Some(RoomSid::try_new("RM_earlier").expect("room SID"));
+    assert_eq!(
+        executor.execute(&intent).await.expect("another room"),
+        TeardownExecution::StaleGeneration
+    );
+    assert!(admin.remove_snapshot().is_empty());
+    intent.room_sid = proven_room;
+    assert_eq!(
+        executor.execute(&intent).await.expect("observed removal"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.remove_snapshot(), [(call, identity)]);
+}
+
+#[tokio::test]
 async fn durable_binding_stamps_teardown_and_rejects_old_intents_after_reuse() {
     let admin = Arc::new(RecordingAdmin::default());
     let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);

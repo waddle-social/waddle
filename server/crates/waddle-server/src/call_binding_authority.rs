@@ -1633,31 +1633,33 @@ impl CallBindingAuthority {
             if binding.call_id != call {
                 return Err(CallBindingError::InvalidRecord.into());
             }
-            if binding.end.is_some()
-                || binding.termination_requested_at_ms.is_some()
-                || evidence.binding_id.is_some_and(|reported| reported != id)
-            {
+            if binding.end.is_some() || binding.termination_requested_at_ms.is_some() {
                 return Ok(Settle::Rollback(ParticipantObservation::Stale));
             }
-            if let Some(room_sid) = evidence.room_sid.as_ref() {
+            let different_binding = evidence.binding_id.is_some_and(|reported| reported != id);
+            if let Some(room_sid) = evidence.room_sid.as_ref().filter(|_| !different_binding) {
                 // Preserve the first proof: room rotation for an exact current
                 // binding does not replace the SID used by terminal CAS.
                 CallBindingStore::observe_room(tx, id, room_sid)?;
             }
             // Check local revocations first. A write can still be in flight
             // when this verified observation reaches the tenant writer.
-            let pending_match = jti_hash.as_ref().is_some_and(|hash| {
-                provider.as_ref().is_some_and(|provider| {
-                    provider.has_pending_revoked_hash(&call, id, &identity, hash)
+            let known_revoked = if different_binding {
+                evidence.room_sid.is_some() && evidence.room_sid == binding.observed_room_sid
+            } else {
+                jti_hash.as_ref().is_some_and(|hash| {
+                    provider.as_ref().is_some_and(|provider| {
+                        provider.has_pending_revoked_hash(&call, id, &identity, hash)
+                    })
                 })
-            });
+            };
             crate::call_revoked_tokens::enqueue_observed(
                 tx,
                 &binding,
                 &identity,
                 &evidence,
                 jti_hash.as_ref(),
-                pending_match,
+                known_revoked,
                 now_ms,
             )?;
             let observation = if evidence.binding_id == Some(id)
@@ -1672,10 +1674,10 @@ impl CallBindingAuthority {
                     now_ms,
                     AuditActor::Service(AuditService::SfuWebhook),
                 )?
-            } else if evidence.binding_id.is_none_or(|reported| reported == id) {
+            } else if !different_binding {
                 ParticipantObservation::MissingAdmission
             } else {
-                return Ok(Settle::Rollback(ParticipantObservation::Stale));
+                ParticipantObservation::Stale
             };
             Ok(Settle::Commit(observation))
         })
@@ -2266,7 +2268,8 @@ impl CallBindingAuthority {
             let Some(snapshot) = self.exact_participant_snapshot(&candidate).await? else {
                 continue;
             };
-            if snapshot.has_admissions()
+            if candidate.observed_room_sid.is_some()
+                || snapshot.has_admissions()
                 || crate::call_revoked_tokens::has_entries(&self.db, candidate.id).await?
             {
                 let Some(executor) = self.current_executor(&candidate).await? else {
