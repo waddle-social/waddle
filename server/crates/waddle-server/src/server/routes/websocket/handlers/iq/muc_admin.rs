@@ -398,13 +398,13 @@ async fn rollback_admin_affiliations(
             replacement: channel_affiliation_relation(*previous_affiliation).map(Relation::new),
         };
         let outcome = permissions.swap_exclusive_relation(swap).await;
-        // The binding goes back with the standing, and also when putting the
-        // standing back failed: without its binding it counts for nothing.
-        // A standing somebody changed since keeps what was bound to it.
-        if !matches!(outcome, Ok(ExclusiveRelationSwap::Mismatch)) {
-            if let Some(binding) = binding {
-                binding.undo().await;
-            }
+        // The binding goes back whatever became of the standing. A mismatch
+        // is also what a write that never reached the store looks like: the
+        // account then keeps the standing it had, which counts only with the
+        // binding it had. A later change that wrote a binding of its own
+        // keeps it, because only the binding of this attempt is replaced.
+        if let Some(binding) = binding {
+            binding.undo().await;
         }
         match outcome {
             Ok(ExclusiveRelationSwap::Swapped) => {}

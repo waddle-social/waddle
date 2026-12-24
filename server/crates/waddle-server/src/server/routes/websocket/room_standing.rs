@@ -193,8 +193,10 @@ pub(crate) async fn privilege_counts(
 /// Whether `account`, seated in `room` with `role` and `affiliation`, is a
 /// moderator whose standing counts. An account of the room's own tenant, and
 /// one a real stream seated, is one by its role: that seat was refused where
-/// the standing did not count. A visitor's standing is decided again, and a
-/// home that is no longer served leaves its accounts none.
+/// the standing did not count. A visitor's standing is decided again. Once its
+/// home is no longer served, an owner or admin standing counts for nothing;
+/// a role alone ends with the seat, which the sweep takes as soon as the
+/// routing table without that home is published.
 pub(crate) async fn occupant_moderates(
     state: &WebSocketState,
     room: &BareJid,

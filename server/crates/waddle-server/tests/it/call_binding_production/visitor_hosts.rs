@@ -393,6 +393,62 @@ async fn a_revoked_standing_and_a_refused_batch_leave_no_binding() {
     assert_eq!(role(&seated), Some("participant"), "{seated:?}");
 }
 
+/// The binding is written before the standing. When the standing cannot be
+/// written, the account keeps the one it had, with what bound it.
+#[tokio::test]
+async fn a_promotion_that_cannot_be_stored_leaves_the_standing_as_it_was() {
+    let (visit, mut alice) = hosted(&[HOME]).await;
+    grant(&mut alice, BOB, Affiliation::Admin).await;
+    {
+        let guard = visit.fixture.database.guard().await.expect("database");
+        guard
+            .execute(
+                "CREATE TRIGGER refuse_owner BEFORE INSERT ON permission_tuples \
+                 WHEN NEW.relation = 'owner' \
+                 BEGIN SELECT RAISE(ABORT, 'injected failure'); END",
+                (),
+            )
+            .await
+            .expect("trigger");
+    }
+
+    let failed = administer(
+        &mut alice,
+        ROOM,
+        "promote",
+        &[
+            affiliate(BOB, Affiliation::Owner),
+            affiliate(CAROL, Affiliation::Admin),
+        ],
+    )
+    .await
+    .expect_err("the standing cannot be stored");
+    assert_eq!(
+        failed.defined_condition,
+        DefinedCondition::InternalServerError
+    );
+    let failed = administer(
+        &mut alice,
+        ROOM,
+        "new",
+        &[affiliate(CAROL, Affiliation::Owner)],
+    )
+    .await
+    .expect_err("the standing cannot be stored");
+    assert_eq!(
+        failed.defined_condition,
+        DefinedCondition::InternalServerError
+    );
+
+    assert_eq!(
+        bound_standings(&visit.fixture.database).await,
+        vec![(BOB.to_owned(), "admin".to_owned())]
+    );
+    let mut bob = visit.visitor("bob").await;
+    let seated = bob.join(ROOM, "bob").await;
+    assert_eq!(role(&seated), Some("moderator"), "{seated:?}");
+}
+
 #[tokio::test]
 async fn a_moderator_role_needs_a_trusted_home_when_it_is_given_and_used() {
     let (visit, mut alice) = hosted(&[]).await;
