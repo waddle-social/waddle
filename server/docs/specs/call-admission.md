@@ -59,15 +59,18 @@ sender need not be an occupant, and a knock does not make it one.
 ```
 
 `status` is `waiting` or `admitted`. `admitted` answers somebody who is not held.
-`<withdraw xmlns="urn:waddle:call-admission:0"/>` takes a knock back.
+`<withdraw xmlns="urn:waddle:call-admission:0"/>` takes a knock back, from any
+device of the account. The answer is an empty result, also when nothing was open.
 
 An IQ `get` with `<knock/>` reads the state without knocking: `waiting`,
 `admitted`, `denied`, `expired`, or `none`. A client that reconnected uses it.
+Somebody who is not held reads `admitted`, whatever the row says. A read changes
+nothing. After a withdrawal it answers `none`.
 
 Knocking again while waiting, from the same or another device, moves the wait to
 that device: the answer goes there. The expiry stays.
 
-The first row that applies decides:
+For a knock, the first row that applies decides:
 
 | Situation | Answer |
 | --- | --- |
@@ -75,6 +78,7 @@ The first row that applies decides:
 | Could not enter the room (banned, members-only, void standing, visitors off) | The error a join would get; no moderator is told |
 | No live call, or a room without a catalog row | `<item-not-found/>` |
 | The call is locked, or a moderator removed the account from it | `<forbidden/>` with the text a join gets |
+| Not held: by the level now in force, by its standing, or because it was let in earlier in this call | `admitted`. An open wait is closed as withdrawn |
 | Already waiting | `waiting` with the same `expires`; nobody is told again |
 | Denied 3 times in this call | `<not-allowed/>` |
 | Started to wait 3 times in the last 15 minutes of this call | `<policy-violation/>`, type `wait` |
@@ -82,6 +86,11 @@ The first row that applies decides:
 
 The rate limit is charged before anything is read. Whether the account may enter
 is decided next, so that somebody who may not learns nothing about the call.
+
+A withdrawal and a read share the first three rows: the rate limit, whether the
+account may enter, and no live call. Lock and removal do not stop them, and they
+do not touch an open wait: somebody who waited when the call was locked still
+waits, and may take the knock back.
 
 A Jingle `session-initiate` of a held person is refused with `<forbidden/>`. While
 the call is live it carries the application condition
