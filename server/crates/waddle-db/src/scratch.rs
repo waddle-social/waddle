@@ -12,7 +12,7 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 const ROOT_PREFIX: &str = "waddle-tenant-scratch-";
 
@@ -82,15 +82,13 @@ fn remove_if_dead(path: &Path) -> bool {
 /// on first use.
 pub(super) fn process_root() -> io::Result<&'static Path> {
     static ROOT: OnceLock<ProcessRoot> = OnceLock::new();
-    static INIT: Mutex<()> = Mutex::new(());
-
-    let _init = INIT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(root) = ROOT.get() {
         return Ok(&root.path);
     }
     let base = scratch_root();
     sweep_dead_roots(&base);
     let root = ProcessRoot::create(&base)?;
+    // A thread that lost the race drops its root here, for a later sweep.
     Ok(&ROOT.get_or_init(|| root).path)
 }
 
@@ -116,7 +114,7 @@ mod tests {
         }
         let _database = crate::Database::in_memory("owner").await.expect("database");
         println!("\n{ROOT_LINE}{}", process_root().expect("root").display());
-        std::thread::sleep(Duration::from_secs(60));
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
 
     /// A process that has a throwaway database open.
