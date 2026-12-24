@@ -20,6 +20,9 @@ use waddle_xmpp_core::waddle_status_preference::{
 };
 
 use crate::pep::NS_PUBSUB;
+use crate::pubsub::{
+    build_pubsub_publish_iq, PubsubAccessModel, PubsubPublishOptions, PubsubSendLastPublishedItem,
+};
 use crate::pubsub_event::{PubsubEvent, PubsubEventPayload};
 
 const NS_CLIENT: &str = "jabber:client";
@@ -42,34 +45,34 @@ pub fn build_status_preference_fetch_iq(iq_id: &str) -> Element {
         .build()
 }
 
+/// The `<publish-options/>` precondition values, equal to the node's
+/// well-known defaults on a Waddle server
+/// (`NodeConfig::waddle_status_preference_defaults`). XEP-0223: the node
+/// holds private data, so a server that would create it with other
+/// defaults (the PEP default is `presence`) must refuse the publish rather
+/// than expose the preference to contacts.
+fn status_preference_publish_options() -> PubsubPublishOptions {
+    PubsubPublishOptions {
+        persist_items: Some(true),
+        access_model: Some(PubsubAccessModel::Whitelist),
+        send_last_published_item: Some(PubsubSendLastPublishedItem::Never),
+        max_items: Some(1),
+    }
+}
+
 /// XEP-0060 §7.1 publish of `preference` over the single `current` item.
 /// A reset is published as Automatic rather than retracted, so it reaches
-/// the account's other resources as a value. No `<publish-options/>`:
-/// the server pins the node owner-only as a well-known node.
+/// the account's other resources as a value.
 #[must_use]
 pub fn build_status_preference_publish_iq(iq_id: &str, preference: &StatusPreference) -> Element {
-    let item = Element::builder("item", NS_PUBSUB)
-        .attr(
-            minidom::rxml::xml_ncname!("id").to_owned(),
-            PEP_ITEM_WADDLE_STATUS_PREFERENCE,
-        )
-        .append(preference.build_element())
-        .build();
-    let publish = Element::builder("publish", NS_PUBSUB)
-        .attr(
-            minidom::rxml::xml_ncname!("node").to_owned(),
-            PEP_NODE_WADDLE_STATUS_PREFERENCE,
-        )
-        .append(item)
-        .build();
-    let pubsub = Element::builder("pubsub", NS_PUBSUB)
-        .append(publish)
-        .build();
-    Element::builder("iq", NS_CLIENT)
-        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
-        .attr(minidom::rxml::xml_ncname!("id").to_owned(), iq_id)
-        .append(pubsub)
-        .build()
+    build_pubsub_publish_iq(
+        iq_id,
+        None,
+        PEP_NODE_WADDLE_STATUS_PREFERENCE,
+        Some(PEP_ITEM_WADDLE_STATUS_PREFERENCE),
+        preference.build_element(),
+        Some(&status_preference_publish_options()),
+    )
 }
 
 /// Whether a fetch result may be trusted: an absent `from` is the

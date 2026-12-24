@@ -243,6 +243,8 @@ export function pepJoinedSpaceStore(xmpp: RawIqClient, ownBareJid: string): Join
         return query !== null
           && childElements(query, "feature", NS_DISCO_INFO).some((feature) => feature.getAttribute("var") === PUBLISH_OPTIONS_FORM);
       } catch {
+        // Not a definite answer: ask again on the next write.
+        honorsPublishOptions = null;
         return false;
       }
     })();

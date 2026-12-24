@@ -2822,11 +2822,18 @@ export class BrowserXmppClient {
 
   private supportsMdsPublishOptions(xmpp: XmppClientInstance): Promise<boolean> {
     if (typeof xmpp.supports_mds_publish_options !== "function") return Promise.resolve(false);
-    this.mdsPublishOptionsSupport ??= xmpp
+    if (this.mdsPublishOptionsSupport) return this.mdsPublishOptionsSupport;
+    // Only a definite answer is kept: a failed check must not refuse private
+    // writes for the rest of the connection.
+    const check = xmpp
       .supports_mds_publish_options()
       .then(Boolean)
-      .catch(() => false);
-    return this.mdsPublishOptionsSupport;
+      .catch(() => {
+        this.mdsPublishOptionsSupport = null;
+        return false;
+      });
+    this.mdsPublishOptionsSupport = check;
+    return check;
   }
 
   /**

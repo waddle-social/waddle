@@ -182,13 +182,18 @@ mod tests {
     }
 
     #[test]
-    fn publish_iq_omits_publish_options() {
-        // The node is server-well-known, so the client does NOT pin its
-        // own config (contrast story-reads). A stray `<publish-options>`
-        // would needlessly risk a precondition mismatch.
+    fn publish_iq_pins_the_private_node_with_publish_options() {
+        // XEP-0223: the node holds private data, so the publish carries the
+        // restrictive options and a server that would not honour them
+        // refuses it.
         let iq = build_status_preference_publish_iq(&StatusPreference::Automatic);
         let pubsub = iq.get_child("pubsub", NS_PUBSUB).expect("pubsub");
-        assert!(pubsub.get_child("publish-options", NS_PUBSUB).is_none());
+        let options = pubsub
+            .get_child("publish-options", NS_PUBSUB)
+            .expect("publish-options");
+        let xml = String::from(options);
+        assert!(xml.contains("pubsub#access_model"), "{xml}");
+        assert!(xml.contains("whitelist"), "{xml}");
     }
 
     #[test]
