@@ -28,7 +28,9 @@
 //! refused or dropped. Presence and messages from a remote occupant
 //! are rebuilt from an allowlist before the room sees them
 //! ([`reduced_presence`], [`reduced_message`]): what is not named there
-//! does not reach the room's pipeline, whose handlers act on payloads.
+//! does not reach the room's pipeline, whose handlers act on payloads. An
+//! occupant of another tenant of this process keeps its call marker, since
+//! it may join the room's call; one a stream brought does not.
 //!
 //! Which rooms a remote principal reaches follows XEP-0045 alone, as for a
 //! local account: every room but a group conversation of this
@@ -63,6 +65,7 @@ use waddle_xmpp::muc::MucRemovalCause;
 use waddle_xmpp::protocol::room::archive::is_archivable;
 use waddle_xmpp::xep::xep0085::NS_CHATSTATES;
 use waddle_xmpp::xep::xep0115::NS_CAPS;
+use waddle_xmpp::xep::xep0272::{Muji, MujiContent, NS_MUJI};
 use waddle_xmpp::xep::xep0308::NS_MESSAGE_CORRECT;
 use waddle_xmpp::xep::xep0333::NS_CHAT_MARKERS;
 use waddle_xmpp::xep::xep0372::{add_reference, extract_references_from_message, has_references};
@@ -74,6 +77,7 @@ use waddle_xmpp::xep::xep0513::{
     extract_explicit_mentions, mentions_exceed_threshold_from_parts, DEFAULT_MENTIONS_COUNT,
 };
 use waddle_xmpp::Stanza;
+use waddle_xmpp_core::presence::MucPresenceErrorKind;
 use waddle_xmpp_core::xmpp_uri::xmpp_uri;
 use xmpp_parsers::disco::{DiscoInfoResult, DiscoItemsQuery, DiscoItemsResult};
 use xmpp_parsers::iq::Iq;
@@ -465,6 +469,39 @@ fn stanza_of(frame: ResponseFrame) -> Option<Stanza> {
     }
 }
 
+/// Most contents a visitor's `<muji/>` may advertise: a call has one audio
+/// and one video content, and a screen share with sound as many again.
+const MAX_VISITOR_MUJI_CONTENTS: usize = 4;
+
+/// The call marker of `presence` as the room takes it from a visitor: what
+/// it is preparing and the name, creator and media kind of each content.
+/// Nothing else of the element is kept, neither the codecs a content lists
+/// (the SFU negotiates them) nor a `room`, which belongs in Jingle only.
+fn carried_muji(presence: &Presence) -> Result<Option<Element>, Box<StanzaError>> {
+    let Some(sent) = presence
+        .payloads
+        .iter()
+        .find(|payload| payload.is("muji", NS_MUJI))
+    else {
+        return Ok(None);
+    };
+    let refused = |text| Box::new(error(ErrorType::Modify, DefinedCondition::BadRequest, text));
+    let muji = Muji::try_from(sent).map_err(|_| refused("Malformed <muji/>."))?;
+    if muji.contents.len() > MAX_VISITOR_MUJI_CONTENTS {
+        return Err(refused("Too many contents in <muji/>."));
+    }
+    let carried = Muji {
+        room: None,
+        preparing: muji.preparing,
+        contents: muji
+            .contents
+            .into_iter()
+            .map(|content| MujiContent::new(content.name.0, content.creator, content.media))
+            .collect(),
+    };
+    Ok(Some(carried.to_element()))
+}
+
 /// A remote occupant's presence as the room sees it: its availability
 /// (`show`, `status`, `priority`), its entity capabilities (XEP-0115) and,
 /// for an attempt to enter, the bare `muc` element. Every other payload is
@@ -476,7 +513,16 @@ fn stanza_of(frame: ResponseFrame) -> Option<Stanza> {
 /// the occupant, author it (§7.2.2), the room strips one from a session's
 /// presence before it adds its own, and the router reads the status codes
 /// of the room's presence to follow a seat.
-fn reduced_presence(presence: &Presence) -> Presence {
+///
+/// An occupant of another tenant of this process also brings its XEP-0272
+/// `<muji/>`, rebuilt ([`carried_muji`]): it may join the room's call
+/// (`handlers::iq::visitor_calls`). `Err` when it sent one the room cannot
+/// take, which must not pass for a presence without one: that is leaving
+/// the call.
+fn reduced_presence(
+    presence: &Presence,
+    evidence: PrincipalEvidence,
+) -> Result<Presence, Box<StanzaError>> {
     let mut reduced = Presence::new(presence.type_.clone());
     reduced.from = presence.from.clone();
     reduced.to = presence.to.clone();
@@ -522,7 +568,11 @@ fn reduced_presence(presence: &Presence) -> Presence {
         }
         reduced.payloads.push(carried.build());
     }
-    reduced
+    let co_hosted = matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted());
+    if co_hosted && presence.type_ == PresenceType::None {
+        reduced.payloads.extend(carried_muji(presence)?);
+    }
+    Ok(reduced)
 }
 
 /// Give the error presences among `replies` the id of the presence they
@@ -1095,7 +1145,10 @@ impl Asked<'_> {
             // (XEP-0045 §17.3).
             return RoomReplies::none();
         };
-        let reduced = reduced_presence(presence);
+        let reduced = match reduced_presence(presence, self.evidence) {
+            Ok(reduced) => reduced,
+            Err(error) => return self.refuse_presence(&room, *error),
+        };
         match presence.type_ {
             PresenceType::None => self.enter_or_update(&room, seat, &occupant, &reduced).await,
             PresenceType::Unavailable if !self.request.joining => {
@@ -1114,6 +1167,19 @@ impl Asked<'_> {
             }
             _ => RoomReplies::none(),
         }
+    }
+
+    /// Refuse a presence the room cannot take, naming the operation it was
+    /// (RFC 6120 §8.3.4), as the room's own handlers do.
+    fn refuse_presence(&self, room: &BareJid, mut error: StanzaError) -> RoomReplies {
+        let operation = if self.request.joining {
+            MucPresenceErrorKind::Join
+        } else {
+            MucPresenceErrorKind::Update
+        };
+        error.by = Some(Jid::from(room.clone()));
+        error.other = Some(operation.into());
+        self.refuse(error)
     }
 
     /// Available presence to an occupant JID: a change of availability or

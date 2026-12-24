@@ -8,6 +8,7 @@ pub(super) mod participant_notices;
 mod shared_sfu_tenant_contracts;
 mod slow_hangup;
 mod viewer_admission;
+mod visitor_room_calls;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -83,6 +84,8 @@ struct CountingAdmin {
     /// What the provider lists; empty unless a test sets it.
     rooms: std::sync::Mutex<Vec<ListedRoom>>,
     live: std::sync::Mutex<std::collections::HashMap<CallId, Vec<waddle_sfu::LiveParticipant>>>,
+    /// What happens while the provider answers its next occupancy probe.
+    during_probe: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl CountingAdmin {
@@ -95,6 +98,10 @@ impl CountingAdmin {
             .lock()
             .expect("live")
             .insert(call.clone(), participants);
+    }
+
+    fn on_next_occupancy_probe(&self, happens: impl FnOnce() + Send + 'static) {
+        *self.during_probe.lock().expect("probe hook") = Some(Box::new(happens));
     }
 
     fn counts(&self) -> [usize; 3] {
@@ -152,6 +159,10 @@ impl LiveKitAdmin for CountingAdmin {
     ) -> AdminFuture<'a, RoomOccupancy> {
         Box::pin(async move {
             self.occupancy_probes.fetch_add(1, Ordering::SeqCst);
+            let happens = self.during_probe.lock().expect("probe hook").take();
+            if let Some(happens) = happens {
+                happens();
+            }
             Ok(RoomOccupancy {
                 waddle: self
                     .live
@@ -699,9 +710,9 @@ async fn direct_call_audits_real_provider_join_and_departure_once_not_token_mint
     );
 }
 
-/// Visitor signaling between distinct account domains is currently gated by
-/// the Jingle handler's single-domain check. Test the real owning-tenant
-/// authority seam independently, with separately served owner and home DBs.
+/// The owning-tenant authority seam on its own, with separately served owner
+/// and home databases. A visitor's whole way into a call, over the
+/// WebSocket, is in `visitor_room_calls`.
 #[tokio::test]
 async fn visitor_lifecycle_is_attributed_to_home_but_written_only_to_call_owner() {
     use waddle_server::audit_trail::ParticipantObservation;

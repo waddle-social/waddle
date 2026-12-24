@@ -325,6 +325,13 @@ class AccountRuntime(
     /** Whether a call is ringing or live on this account. */
     fun hasCall(): Boolean = sessionManager.callStore.state.value.needsStream()
 
+    /** Whether the end of a call here still has to be told on a stream to come. */
+    val owesCallEnding: StateFlow<Boolean> =
+        sessionManager.callStore.owesEnding.stateIn(scope, SharingStarted.Eagerly, false)
+
+    /** Whether a call needs this account's stream: one it has, or the end of one it still owes. */
+    fun needsStreamForCall(): Boolean = hasCall() || owesCallEnding.value
+
     /** Whether a call is live (not merely ringing) on this account. */
     fun inCall(): Boolean = sessionManager.callStore.state.value is CallState.Active
 

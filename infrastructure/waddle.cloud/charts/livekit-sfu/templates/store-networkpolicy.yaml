@@ -1,0 +1,49 @@
+{{- if and .Values.store.enabled .Values.networkPolicy.enabled -}}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ printf "%s-policy" (include "livekit-sfu.store.fullname" .) | quote }}
+  labels:
+    {{- include "livekit-sfu.store.labels" (dict "root" . "component" "store") | nindent 4 }}
+spec:
+  {{- /* The data pods and the sentinels: every store label but the component. */}}
+  {{- $pods := omit (include "livekit-sfu.store.selectorLabels" (dict "root" . "component" "store") | fromYaml) "app.kubernetes.io/component" }}
+  endpointSelector:
+    matchLabels:
+      {{- toYaml $pods | nindent 6 }}
+  # Probes run inside the pods, so kubelet needs no rule.
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- toYaml $pods | nindent 12 }}
+        # The release's SFU (#1535) and recorder (#1564).
+        - matchLabels:
+            {{- include "livekit-sfu.selectorLabels" . | nindent 12 }}
+        - matchLabels:
+            app.kubernetes.io/instance: {{ .Release.Name | quote }}
+            app.kubernetes.io/component: recorder
+      toPorts:
+        - ports:
+            - port: "6379"
+              protocol: TCP
+            - port: "26379"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            {{- toYaml $pods | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "6379"
+              protocol: TCP
+            - port: "26379"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: ANY
+{{- end }}

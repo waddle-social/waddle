@@ -132,6 +132,11 @@ import Observation
     /// Rooms that must get no more group presence from us: one sent to a
     /// room that was deleted would create it again.
     @ObservationIgnored var sealedGroupRooms: Set<BareJID> = []
+    @ObservationIgnored var outageTiming = CallOutageTiming()
+    @ObservationIgnored var outageTask: Task<Void, Never>?
+    /// From the loss of one stream until the next is ready.
+    @ObservationIgnored var isStreamLost = false
+    @ObservationIgnored var owedEndings: [OwedCallEnding] = []
     @ObservationIgnored private var finishedSids: [String] = []
     @ObservationIgnored private var declinedBeforeProposalSids: [String] = []
     @ObservationIgnored private(set) var generation = 0
@@ -184,17 +189,16 @@ import Observation
     /// Reduce arrivals synchronously; only remote-originated effects enter the serial queue.
     public func handle(_ event: CallEvent) {
         elsewhere.apply(event, own: ownBareJID, device: ownJID(), at: Date())
-        if case .propose = event.kind, isFinished(sid: event.sid) {
+        if case .propose(let media) = event.kind, isFinished(sid: event.sid) {
             if let index = declinedBeforeProposalSids.firstIndex(of: event.sid) {
                 declinedBeforeProposalSids.remove(at: index)
                 // Only the stream proposal can supply the reject's destination.
                 if event.from.bare != ownBareJID, event.from.resource != nil {
                     let epoch = generation
                     enqueue { [weak self] in
-                        guard let self else { return }
-                        _ = await self.send(epoch: epoch, error: "call reject failed") {
-                            await self.port.sendCallReject(to: event.from, sid: event.sid, tieBreak: false)
-                        }
+                        guard let self, self.generation == epoch else { return }
+                        await self.answerDeclined(
+                            IncomingCall(from: event.from, sid: event.sid, media: media), epoch: epoch)
                     }
                 }
             }
@@ -300,6 +304,12 @@ import Observation
     /// Proceed is claimed before sending so a second Accept cannot answer twice.
     public func acceptIncoming() async -> Bool {
         guard case .incoming(var target) = state, !target.isAccepting else { return false }
+        guard !isStreamLost else {
+            // The core queues it for a stream that may never come up, and
+            // the ring would go with that attempt.
+            lastError = "call proceed failed"
+            return false
+        }
         target.isAccepting = true
         state = .incoming(target)
         let epoch = generation
@@ -330,7 +340,7 @@ import Observation
         cancelTimers()
         exitCause = .decline
         state = .idle
-        return await answerDeclined(target)
+        return await answerDeclined(target, epoch: generation)
     }
 
     /// Clearing a session fences all suspended sends as well as queued effects.
@@ -341,6 +351,10 @@ import Observation
         sessionTimer = nil
         recentlyAbortedSids.removeAll()
         sealedGroupRooms.removeAll()
+        outageTask?.cancel()
+        outageTask = nil
+        isStreamLost = false
+        owedEndings = []
         acceptInFlight?.outcome.cancel()
         acceptInFlight = nil
         generation += 1
@@ -359,10 +373,7 @@ import Observation
         lastError = nil
     }
 
-    /// The local mixer session may outlive the stream that owns presence.
-    func clearGroupPresenceForStreamLoss() {
-        groupPresence.streamLost()
-    }
+    var isMediaConnected: Bool { mediaSession?.isMediaConnected == true }
 
     func nextGroupSid() -> String { newSid() }
 

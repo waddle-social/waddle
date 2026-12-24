@@ -4,7 +4,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -62,6 +66,18 @@ class MucCallSessionCache(
     private val dataStore: DataStore<Preferences>,
     private val json: Json = Json { ignoreUnknownKeys = true },
 ) {
+    /**
+     * Whether a mixer still has to be told that a call here is over. A
+     * record that cannot be read owes nothing: it cannot be sent either.
+     */
+    val owesTerminate: Flow<Boolean> = dataStore.data
+        .map { prefs ->
+            val nowMillis = System.currentTimeMillis()
+            decode(prefs[KEY_SESSIONS]).any { it.terminatePending && !isStale(it, nowMillis) }
+        }
+        .catch { emit(false) }
+        .distinctUntilChanged()
+
     /** Remember a freshly-accepted session, replacing the room's previous entry. */
     suspend fun remember(
         roomJid: String,

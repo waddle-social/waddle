@@ -1,4 +1,4 @@
-use jid::BareJid;
+use jid::{BareJid, FullJid};
 use waddle_sfu::CallCorrelationId;
 use waddle_xmpp::telemetry::attributes::{
     CallSetupFailureReason, CallSignalEvent, MetricAttribute, SfuDenialReason, TenantLabel,
@@ -73,6 +73,25 @@ pub(crate) fn account_tenant_label(state: &WebSocketState, account_domain: &str)
         .map_or(TenantLabel::UNKNOWN, |tenant| {
             TenantLabel::of(&tenant.tenant_id)
         })
+}
+
+/// The bounded `tenant` label of a room call: the tenant whose MUC service
+/// `room` is at, which owns the call (ADR-0023). A request naming a room no
+/// tenant runs is the requesting account's.
+pub(crate) fn room_call_tenant_label(
+    state: &WebSocketState,
+    room: &BareJid,
+    requester: &FullJid,
+) -> TenantLabel {
+    state
+        .deps
+        .app_state
+        .tenant_resolver
+        .tenant_for_muc_domain(room.domain().as_str())
+        .map_or_else(
+            || account_tenant_label(state, requester.domain().as_str()),
+            |tenant| TenantLabel::of(&tenant.tenant_id),
+        )
 }
 
 pub(crate) fn record_sfu_token_denial(

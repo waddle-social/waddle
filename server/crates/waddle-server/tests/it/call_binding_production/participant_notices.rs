@@ -224,6 +224,19 @@ impl Fixture {
         .expect("authenticate and bind")
     }
 
+    /// A stream of the registered account `localpart` at `domain` that has
+    /// not bound a resource, as one that resumes a session needs.
+    pub(super) async fn authenticated_at(&self, domain: &str, localpart: &str) -> WsXmppClient {
+        let mut client = WsXmppClient::connect_with_host(&self.url, domain)
+            .await
+            .expect("connect");
+        client
+            .authenticate(domain, localpart, PASSWORD)
+            .await
+            .expect("authenticate");
+        client
+    }
+
     pub(super) async fn resource(&self, localpart: &str, resource: &str) -> WsXmppClient {
         WsXmppClient::connect_and_auth_with_host(
             &self.url, DOMAIN, DOMAIN, localpart, PASSWORD, resource,

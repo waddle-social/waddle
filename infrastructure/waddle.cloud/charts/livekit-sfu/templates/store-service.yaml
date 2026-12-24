@@ -1,0 +1,25 @@
+{{- if .Values.store.enabled -}}
+{{- $store := include "livekit-sfu.store.fullname" . -}}
+{{- range $component, $port := dict "store" 6379 "store-sentinel" 26379 }}
+---
+# Gives each pod a DNS name that stays when its address changes. Clients ask
+# the sentinels for the primary, so nothing balances connections here.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ ternary $store (printf "%s-sentinel" $store) (eq $component "store") | quote }}
+  labels:
+    {{- include "livekit-sfu.store.labels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  clusterIP: None
+  # The pods look each other up before any of them can be ready.
+  publishNotReadyAddresses: true
+  ports:
+    - name: {{ ternary "store" "sentinel" (eq $component "store") }}
+      port: {{ $port }}
+      targetPort: {{ $port }}
+      protocol: TCP
+  selector:
+    {{- include "livekit-sfu.store.selectorLabels" (dict "root" $ "component" $component) | nindent 4 }}
+{{- end }}
+{{- end }}

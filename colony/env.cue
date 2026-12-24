@@ -6,6 +6,22 @@ import (
 	wc "github.com/waddle-social/waddle/ci/contributors"
 )
 
+// Execution roots hold declared inputs only, and bun's symlinked node_modules
+// is not one of them, so each task installs its workspace's dependencies in
+// its own root. Scripts stay off: they need the other workspaces' build output.
+let _bunManifests = schema.#ModuleFiles & {paths: [
+	"package.json",
+	"bun.lock",
+	"chat/package.json",
+	"colony/package.json",
+	"design/package.json",
+	// chat, colony and website link @waddle/design from the workspace.
+	"design/src/**",
+	"design/assets/**",
+	"website/package.json",
+	"server/wasm-pkg/waddle-xmpp-client-wasm/package.json",
+]}
+
 schema.#Project & {
 	name: "waddle-colony"
 
@@ -63,14 +79,15 @@ schema.#Project & {
 
 	tasks: {
 		build: schema.#Task & {
-			command: "bun"
-			args: ["run", "build"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter @waddle/colony --filter @waddle/design && bun run build"]
 			inputs: [
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				_bunManifests,
 				"package.json",
 				"astro.config.ts",
 				"panda.config.ts",
 				"tsconfig.json",
+				"worker-configuration.d.ts",
 				"wrangler.jsonc",
 				"drizzle.config.ts",
 				"src/**",

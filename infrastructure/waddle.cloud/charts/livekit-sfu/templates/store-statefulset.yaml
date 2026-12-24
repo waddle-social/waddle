@@ -1,0 +1,142 @@
+{{- if .Values.store.enabled -}}
+{{- $store := include "livekit-sfu.store.fullname" . -}}
+{{- $pods := dict
+  "store" (dict "name" $store "replicas" 2 "command" "serve" "probe" "store" "port" 6379 "resources" .Values.store.resources)
+  "store-sentinel" (dict "name" (printf "%s-sentinel" $store) "replicas" 3 "command" "sentinel" "probe" "sentinel" "port" 26379 "resources" .Values.store.sentinel.resources)
+-}}
+{{- range $component, $pod := $pods }}
+{{- $labels := include "livekit-sfu.store.selectorLabels" (dict "root" $ "component" $component) }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $pod.name | quote }}
+  labels:
+    {{- include "livekit-sfu.store.labels" (dict "root" $ "component" $component) | nindent 4 }}
+spec:
+  replicas: {{ $pod.replicas }}
+  revisionHistoryLimit: {{ $.Values.revisionHistoryLimit }}
+  serviceName: {{ $pod.name | quote }}
+  # After a full stop, any pod may have to wait for any other. An update still
+  # replaces one pod at a time, and waits until it is ready.
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- $labels | nindent 8 }}
+    spec:
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "livekit-sfu.serviceAccountName" $ | quote }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        {{- toYaml $.Values.store.podSecurityContext | nindent 8 }}
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: {{ $pod.probe }}
+          securityContext:
+            {{- toYaml $.Values.store.securityContext | nindent 12 }}
+          image: "{{ $.Values.store.image.repository }}:{{ $.Values.store.image.tag }}"
+          imagePullPolicy: {{ $.Values.store.image.pullPolicy }}
+          command: [sh, /etc/store/store.sh, {{ $pod.command }}]
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: STORE
+              value: {{ $store | quote }}
+            - name: STORE_PRIMARY_NAME
+              value: {{ $.Release.Name | quote }}
+            - name: STORE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.store.auth.existingSecret | quote }}
+                  key: {{ $.Values.store.auth.passwordKey | quote }}
+            - name: STORE_SENTINEL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.store.auth.existingSecret | quote }}
+                  key: {{ $.Values.store.auth.sentinelPasswordKey | quote }}
+            {{- if eq $component "store" }}
+            - name: STORE_MAX_MEMORY
+              value: {{ $.Values.store.maxMemory | quote }}
+            {{- else }}
+            - name: STORE_DOWN_AFTER_MS
+              value: {{ int $.Values.store.sentinel.downAfterMilliseconds | quote }}
+            - name: STORE_FAILOVER_TIMEOUT_MS
+              value: {{ int $.Values.store.sentinel.failoverTimeoutMilliseconds | quote }}
+            {{- end }}
+          ports:
+            - name: {{ $pod.probe }}
+              containerPort: {{ $pod.port }}
+              protocol: TCP
+          startupProbe:
+            exec:
+              command: [sh, /etc/store/store.sh, probe, {{ $pod.probe }}-live]
+            {{- toYaml $.Values.store.probes.startup | nindent 12 }}
+          readinessProbe:
+            exec:
+              command: [sh, /etc/store/store.sh, probe, {{ $pod.probe }}-ready]
+            {{- toYaml $.Values.store.probes.readiness | nindent 12 }}
+          livenessProbe:
+            exec:
+              command: [sh, /etc/store/store.sh, probe, {{ $pod.probe }}-live]
+            {{- toYaml $.Values.store.probes.liveness | nindent 12 }}
+          {{- if eq $component "store" }}
+          lifecycle:
+            preStop:
+              exec:
+                command: [sh, /etc/store/store.sh, step-down]
+          {{- end }}
+          resources:
+            {{- toYaml $pod.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/store
+              readOnly: true
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "livekit-sfu.store.filesName" $ | quote }}
+      topologySpreadConstraints:
+        # Spreads the pods once there is more than one node (#2100).
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- $labels | nindent 14 }}
+      {{- with $.Values.store.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.store.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $.Values.store.persistence.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $.Values.store.persistence.size }}
+{{- end }}
+{{- end }}

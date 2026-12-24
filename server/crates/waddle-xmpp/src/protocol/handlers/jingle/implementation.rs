@@ -2589,7 +2589,7 @@ pub fn forward_to_peer(iq: &Iq, peer: Jid, sender: &jid::FullJid) -> Vec<Outboun
 /// live session (duplicate terminate, terminate glare, long-dead
 /// session). Deliberately NOT `<forbidden/>` (#1131) — nothing was
 /// torn down and repeating the request changes nothing.
-pub fn unknown_session_reply(original: &Iq) -> Vec<OutboundEvent> {
+pub fn unknown_session_error() -> StanzaError {
     let mut error = StanzaError::new(
         ErrorType::Cancel,
         DefinedCondition::ItemNotFound,
@@ -2597,11 +2597,16 @@ pub fn unknown_session_reply(original: &Iq) -> Vec<OutboundEvent> {
         "unknown Jingle session",
     );
     error.other = Some(crate::xep::xep0166::unknown_session_condition());
+    error
+}
+
+/// [`unknown_session_error`] in answer to `original`.
+pub fn unknown_session_reply(original: &Iq) -> Vec<OutboundEvent> {
     let err = Iq::Error {
         from: original.to().cloned(),
         to: original.from().cloned(),
         id: original.id().to_string(),
-        error,
+        error: unknown_session_error(),
         payload: None,
     };
     vec![OutboundEvent::SendStanza(Box::new(Stanza::Iq(Box::new(

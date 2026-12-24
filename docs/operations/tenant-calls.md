@@ -315,7 +315,7 @@ no effect.
 | `captionsEnabled` | `true` | Calls of the tenant may be captioned. | #1524 |
 | `defaultLanguage` | `en` | Language tag (`en`, `nb-NO`) of readable notice text, and the caption language a call starts with. A moderator can change the caption language for a call (#3346). | #3333 (notice text), #1524 (captions) |
 | `guestsEnabled` | `true` | Guests may join the tenant's calls. | #1574 |
-| `visitorsEnabled` | `true` | Accounts of other tenants may be invited to the tenant's meetings, and may join its calls. | enforced now for meeting invitations, see [Visitors](#visitors) (#1571); calls: the cross-tenant join gate (#3277, #3349) |
+| `visitorsEnabled` | `true` | Accounts of other tenants may be invited to the tenant's meetings, and may join its calls. | enforced now for meeting invitations, see [Visitors](#visitors) (#1571), and for joining calls (#3349) |
 | `auditRetentionDays` | 365 | Days the tenant's audit trail is kept. At least 1, never below the deployment's minimum. | enforced now, see [Audit retention](#audit-retention) (#1520, #1569) |
 | `maxGuestInvitationLifetimeSeconds` | 604800 (7 days) | Longest lifetime of an ad hoc guest invitation. At least 60, never above the deployment's value. | #1574 |
 | `maxConcurrentRecordings` | 1 | Most recordings of the tenant running at once. 0 allows none. | #1565 |
@@ -344,11 +344,13 @@ own tenant has no say.
 
 - **On:** an event's organiser can invite visitors to the event's meeting
   room, with at most 32 listed on an event at one time. They can enter it,
-  read and write. They cannot join its call yet (#3349). The Waddle apps do
-  not show them the invitation: the organiser sends them the room's address.
+  read and write, and join its call. The Waddle apps do not show them the
+  invitation: the organiser sends them the room's address.
 - **Off:** the organiser's publish that would add a visitor is refused, and
   the event is left as it was. Nobody can make a visitor a member of a meeting
-  room by hand either. Turning it off removes nobody who was invited before.
+  room by hand either. A visitor cannot join a call in any room of the tenant.
+  Turning it off removes nobody who was invited before, and nobody from a
+  running call; a visitor who drops out of one cannot rejoin.
   To remove someone from a room that has been used, have an owner of the room
   remove them: nothing else does so reliably. Taking them off the event does
   not, and neither does cancelling it. A used room keeps its members, who can
@@ -734,18 +736,22 @@ See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.5.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.6.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.5.0 | Companion ticket |
+| Component | Version in 0.6.0 | Companion ticket |
 | --- | --- | --- |
-| LiveKit SFU | v1.13.11 | included |
+| LiveKit SFU | v1.14.1 | included |
 | coturn | not included | #1447 |
-| SFU store | not included | #1534, #1535 |
+| SFU store (Valkey with Sentinel) | 9.2.2, off by default, not used by the SFU yet | #1534, #1535 |
 | Recorder (LiveKit Egress) | not included | #1564 |
 | Captioning worker | not included | #1524 |
 
-Each companion will get its own `enabled` value when it is added. The chart
+Each companion has its own `enabled` value once it is added. Leave
+`store.enabled` off until the SFU can use the store (#1535). Each SFU has its
+own store, never shared, and it protects against a store restart, not the loss
+of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
+The chart
 does not supply the cluster, DNS, certificates, Gateway/routes or R2 bucket.
 The chart installs a [Cilium policy for each release](../../infrastructure/waddle.cloud/docs/livekit-network-policy.md)
 by default. On a cluster without Cilium, install equivalent isolation before
@@ -759,7 +765,8 @@ name: `tenant-a` for the main Service, Deployment, ConfigMap and ServiceAccount,
 `tenant-a-rtc` for media, `tenant-a-turn` and `tenant-a-turn-udp` for TURN, and
 `tenant-a-api-keys` for the Secret if the chart creates it. The release name
 must start with a letter and be a DNS label of at most 53 characters. It must
-not end in `-rtc`, `-turn` or `-turn-udp`, so the Service names remain distinct.
+not end in `-rtc`, `-turn`, `-turn-udp`, `-store`, `-store-sentinel` or
+`-store-connection`, so the names of two releases remain distinct.
 Do not name a release `default` when creating its ServiceAccount.
 
 Use the following example for `tenant-a-values.yaml`. The chart checks that
@@ -802,7 +809,7 @@ turn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.5.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.6.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
 The [chart README](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md)
@@ -840,7 +847,7 @@ Install the matching secret files in the tenant's server-side secret directory
 or use the operator's `spec.secretRef` as described below. Do not put secret
 contents, the TLS private key, or the SFU's pod mount paths in the manifest.
 
-**Current TURN limit:** 0.5.0 still runs LiveKit's embedded TURN service,
+**Current TURN limit:** 0.6.0 still runs LiveKit's embedded TURN service,
 which cannot authenticate the coturn REST-style credentials Waddle issues
 through XEP-0215. It does not generate a TURN REST shared secret. Until #1447,
 provision a compatible coturn service separately for a complete dedicated

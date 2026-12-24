@@ -203,8 +203,7 @@ import Testing
         #expect(await joining.value)
         port.emit(.presence(activePresence))
         port.emit(.disconnected)
-        port.emit(.authenticationFailed)
-        await eventually { coordinator.connection == .authenticationFailed }
+        await eventually { if case .offline = coordinator.connection { true } else { false } }
         #expect(coordinator.calls.groupPresence.participants.isEmpty)
         #expect(coordinator.calls.groupPresence.media.isEmpty)
         #expect(coordinator.calls.state == .inGroup(GroupCall(room: groupRoom, sid: sid, media: callAudio,

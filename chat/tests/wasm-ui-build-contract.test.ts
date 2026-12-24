@@ -146,7 +146,7 @@ describe("UI WASM build contract", () => {
     );
 
     const buildWasm = taskBlock("buildWasm");
-    expect(buildWasm).toContain('command: "bun"');
+    expect(buildWasm).toContain('command:  "bun"');
     expect(buildWasm).toContain('args: ["run", "wasm:build"]');
     expect(buildWasm).toContain("dependsOn: [wasmPipelineTrigger]");
     expect(buildWasm).toContain("inputs: _WasmBuildInputs");
@@ -169,7 +169,7 @@ describe("UI WASM build contract", () => {
     expect(lint).toContain("dependsOn: [buildWasm, generateTypes, pandaCodegen]");
 
     const pandaCodegen = taskBlock("pandaCodegen");
-    expect(pandaCodegen).toContain('args: ["run", "panda:codegen"]');
+    expect(pandaCodegen).toContain("&& bun run panda:codegen");
     expect(pandaCodegen).toContain('"panda.config.ts"');
     expect(pandaCodegen).toContain('"styled-system/**"');
   });

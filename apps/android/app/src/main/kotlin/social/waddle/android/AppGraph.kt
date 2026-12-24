@@ -332,6 +332,17 @@ class AppGraph(
         }
     }
 
+    /** The accounts that still owe a peer, or a room's mixer, the end of a call. */
+    private val accountsOwingCallEnding: Flow<Set<String>> = _runtimes.flatMapLatest { runtimes ->
+        if (runtimes.isEmpty()) {
+            flowOf(emptySet())
+        } else {
+            combine(runtimes.map { (key, runtime) -> runtime.owesCallEnding.map { owes -> key.takeIf { owes } } }) {
+                it.filterNotNull().toSet()
+            }
+        }
+    }.distinctUntilChanged()
+
     /** Whether an account other than [key]'s has a call ringing or live. */
     fun callOnAnotherAccount(key: String): Flow<Boolean> =
         callStates.map { states -> states.any { (owner, call) -> owner != key && call.needsStream() } }
@@ -491,7 +502,20 @@ class AppGraph(
                 connectionDemand.setInCall(states.values.any { it is CallState.Active })
             }
         }
+        applicationScope.launch { rankOwingAccounts() }
+        applicationScope.launch {
+            connectionDemand.holdWhile(accountsOwingCallEnding.map { it.isNotEmpty() }, OWED_ENDING_HOLD_MILLIS)
+        }
         pushDistributor.refresh()
+    }
+
+    /**
+     * Rank the accounts again whenever one starts or stops owing the end of
+     * a call. What a room's mixer is owed is read from disk, so after a
+     * restart it is known only once the accounts have been ranked.
+     */
+    internal suspend fun rankOwingAccounts() {
+        accountsOwingCallEnding.collect { synchronized(accountsLock) { rebalanceLocked() } }
     }
 
     /** Wire the long-lived collectors and kick off account restore. */
@@ -563,10 +587,14 @@ class AppGraph(
         rebalanceLocked()
     }
 
-    /** The newest [LIVE_ACCOUNT_CAP] accounts stay connected; the rest wait, signed in but paused. */
+    /**
+     * The newest [LIVE_ACCOUNT_CAP] accounts stay connected, and before them
+     * the selected one and any with a call; the rest wait, signed in but paused.
+     */
     private fun rebalanceLocked() {
         val ranked = _runtimes.value.values.sortedWith(
             compareByDescending<AccountRuntime> { it.key == _activeKey.value }
+                .thenByDescending { it.needsStreamForCall() }
                 .thenByDescending { lastUsed[it.key] ?: 0L },
         )
         ranked.forEachIndexed { index, runtime -> runtime.setParked(index >= LIVE_ACCOUNT_CAP) }
@@ -698,6 +726,13 @@ class AppGraph(
     private companion object {
         /** Accounts beyond this many are paused (signed in, stream closed) until selected. */
         const val LIVE_ACCOUNT_CAP = 5
+
+        /**
+         * How long a hang-up no stream could carry keeps the app reconnecting
+         * in the background. After that it waits for the app to connect for
+         * another reason.
+         */
+        const val OWED_ENDING_HOLD_MILLIS = 120_000L
 
         /** Key of the signed-out stand-in runtime; never a real account key (those are 16 hex chars). */
         const val IDLE_KEY = "idle"
