@@ -45,7 +45,7 @@ function extractErrorConditionFromXml(xml: string): string | undefined {
 export function parseCommandIqResult(xml: string): ExtensionCommandResult {
   const condition = extractErrorConditionFromXml(xml);
   if (condition) {
-    const text = xml.match(/<text\b[^>]*>([^<]*)<\/text>/)?.[1];
+    const text = /<text\b[^>]*>([^<]*)<\/text>/.exec(xml)?.[1];
     throw Object.assign(new Error(condition), { condition, ...(text ? { text: decodeXml(text) } : {}) });
   }
   return parseCommandIqResponse(xml);
