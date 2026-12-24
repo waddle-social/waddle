@@ -200,10 +200,15 @@ fn has_non_privacy_config_change(previous: &RoomConfig, next: &RoomConfig) -> bo
 }
 
 /// Build the per-occupant config-change notification message.
+///
+/// XEP-0421 §Business Rules requires an occupant-id on every message a MUC
+/// sends. No occupant caused this notice, so it carries the room's own
+/// identifier ([`generate_room_occupant_id`]).
 pub fn build_config_change_message(
     room_jid: &BareJid,
     to_jid: &FullJid,
     status_codes: &[MucConfigStatusCode],
+    secret: &OccupantIdSecret,
 ) -> Message {
     let mut x = Element::builder("x", NS_MUC_USER);
     for code in status_codes {
@@ -218,6 +223,7 @@ pub fn build_config_change_message(
     message.from = Some(Jid::from(room_jid.clone()));
     message.type_ = MessageType::Groupchat;
     message.payloads.push(x.build());
+    set_occupant_id_on_message(&mut message, &generate_room_occupant_id(room_jid, secret));
     message
 }
 
