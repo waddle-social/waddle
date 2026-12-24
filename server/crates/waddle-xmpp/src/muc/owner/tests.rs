@@ -21,7 +21,7 @@ fn test_build_config_form() {
         },
     );
 
-    let form = build_config_form(&room);
+    let form = build_config_form(&room, None);
 
     assert_eq!(form.name(), "x");
     assert_eq!(form.ns(), DATA_FORMS_NS);
@@ -114,7 +114,7 @@ fn config_form_offers_password_fields_and_never_echoes_the_secret() {
         "channel-456".to_string(),
         RoomConfig::default(),
     );
-    let form = build_config_form(&open);
+    let form = build_config_form(&open, None);
     let protected = field_of(&form, FIELD_PASSWORD_PROTECTED);
     assert_eq!(protected.attr("type"), Some("boolean"));
     assert_eq!(
@@ -134,7 +134,7 @@ fn config_form_offers_password_fields_and_never_echoes_the_secret() {
             ..Default::default()
         },
     );
-    let form = build_config_form(&secured);
+    let form = build_config_form(&secured, None);
     assert_eq!(
         field_of(&form, FIELD_PASSWORD_PROTECTED)
             .get_child("value", DATA_FORMS_NS)

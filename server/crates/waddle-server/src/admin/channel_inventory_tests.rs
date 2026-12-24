@@ -36,6 +36,7 @@ async fn catalog_channel(
             pin_permission: PinPermission::AdminsOnly,
             members_only: !public,
             public_room: public,
+            waiting_room: None,
         },
     )
     .await

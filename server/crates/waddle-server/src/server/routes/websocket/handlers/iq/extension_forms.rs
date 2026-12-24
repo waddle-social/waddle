@@ -44,6 +44,7 @@ impl CommandBoundary {
                 | waddle_xmpp::admin::NS_CALL_REMOVE
                 | waddle_xmpp::admin::NS_CALL_LOCK
                 | waddle_xmpp::admin::NS_CALL_UNLOCK
+                | waddle_xmpp::admin::NS_CALL_WAITING_ROOM
         ) {
             Self::MucRoom
         } else {

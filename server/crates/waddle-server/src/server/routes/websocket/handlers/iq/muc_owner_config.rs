@@ -1,14 +1,16 @@
 use super::permissions::write_channel_tuple_if_absent;
+use super::waiting_room_level::{LevelChange, LevelRefusal};
 use super::{
     chrono, get_room_actor, get_xmpp_channel, response_batch_from_inline_room_effect_frames, warn,
-    BareJid, DbExecute, Element, EnforceMembersOnly, EnforceMembersOnlyAffiliations, FullJid,
-    GetSnapshot, Object, ObjectType, Relation, ResponseBatch, Session, Stanza, Subject, Tuple,
-    UpdateConfig, WebSocketState, DATA_FORMS_NS,
+    BareJid, Element, EnforceMembersOnly, EnforceMembersOnlyAffiliations, FullJid, GetSnapshot,
+    Object, ObjectType, Relation, ResponseBatch, Session, Stanza, Subject, Tuple, UpdateConfig,
+    WebSocketState, DATA_FORMS_NS,
 };
 use crate::admin::channels::{
     acquire_room_config_lock, acquire_room_config_lock_within,
     explicit_channel_affiliations_for_jids, ROOM_CONFIG_LOCK_WAIT,
 };
+use crate::server::xmpp_channels::XmppChannelRecord;
 use waddle_xmpp::muc::room_actor::UnlockRoom;
 use xmpp_parsers::data_forms::DataFormType;
 
@@ -112,6 +114,21 @@ pub(super) async fn managed_channel_type_for_room(
     state: &WebSocketState,
     room_jid: &BareJid,
 ) -> Result<Option<waddle_xmpp::ChannelType>, String> {
+    Ok(managed_channel_for_room(state, room_jid)
+        .await?
+        .as_ref()
+        .and_then(channel_type_of))
+}
+
+fn channel_type_of(channel: &XmppChannelRecord) -> Option<waddle_xmpp::ChannelType> {
+    waddle_xmpp::ChannelType::parse(&channel.channel_type)
+}
+
+/// The catalog row of a managed room, if it has one.
+async fn managed_channel_for_room(
+    state: &WebSocketState,
+    room_jid: &BareJid,
+) -> Result<Option<XmppChannelRecord>, String> {
     let Some(channel_id) = waddle_xmpp::parse_managed_room_jid(room_jid) else {
         return Ok(None);
     };
@@ -124,9 +141,6 @@ pub(super) async fn managed_channel_type_for_room(
     get_xmpp_channel(actor, &catalog, &channel_id)
         .await
         .map_err(|error| format!("channel lookup failed: {error}"))
-        .map(|channel| {
-            channel.and_then(|channel| waddle_xmpp::ChannelType::parse(&channel.channel_type))
-        })
 }
 
 async fn recover_exact_room_after_ambiguous_config_commit(
@@ -630,6 +644,9 @@ pub(super) enum OwnerConfigError {
     /// password, and the room has none (XEP-0045 §10.1.3: a service policy
     /// violation such as a blank password is `<not-acceptable/>`).
     BlankRoomSecret,
+    /// The form names the waiting-room level and cannot set it (XEP-0045
+    /// §10.1.3, `<not-acceptable/>`). Nothing in the form was applied.
+    WaitingRoom(LevelRefusal),
     Failed(String),
 }
 
@@ -647,6 +664,7 @@ impl std::fmt::Display for OwnerConfigError {
             Self::Busy => f.write_str("the room's configuration lock is held"),
             Self::DeclaredRoom => f.write_str(crate::server::declared_rooms::DECLARED_ROOM_REFUSAL),
             Self::BlankRoomSecret => f.write_str(BLANK_ROOM_SECRET_REFUSAL),
+            Self::WaitingRoom(refusal) => refusal.fmt(f),
             Self::Failed(error) => f.write_str(error),
         }
     }
@@ -749,6 +767,8 @@ async fn apply_muc_owner_config_form(
         .map(|occupant| occupant.real_jid.to_bare())
         .collect();
     let mut config = previous_config.clone();
+    let level_change = LevelChange::requested(state, room_jid, iq, initiator)
+        .map_err(OwnerConfigError::WaitingRoom)?;
 
     if let xmpp_parsers::iq::Iq::Set { payload: query, .. } = iq {
         if let Some(form) = query.get_child("x", DATA_FORMS_NS) {
@@ -828,7 +848,8 @@ async fn apply_muc_owner_config_form(
     // MUC service no active tenant runs has none.
     let catalog = state.deps.app_state.tenant_key_for_room(room_jid);
     let channel_id = waddle_xmpp::parse_managed_room_jid(room_jid).filter(|_| catalog.is_some());
-    let existing_channel_type = managed_channel_type_for_room(state, room_jid).await?;
+    let existing_channel = managed_channel_for_room(state, room_jid).await?;
+    let existing_channel_type = existing_channel.as_ref().and_then(channel_type_of);
     if let Some(channel_type) = existing_channel_type {
         project_channel_type_to_config(&mut config, channel_type);
     }
@@ -890,18 +911,24 @@ async fn apply_muc_owner_config_form(
         } else {
             waddle_xmpp::muc::room_actor::ConfigEffectPlan::UnmanagedMembersOnlyPostEnforcement
         }
+    } else if level_change
+        .as_ref()
+        .is_some_and(|change| change.changes(existing_channel.as_ref()))
+    {
+        // The level is saved after this update, on the catalog row. Its
+        // notice goes the way of every other setting's: staged with the
+        // update, and withdrawn if the row cannot be saved.
+        waddle_xmpp::muc::room_actor::ConfigEffectPlan::DirectAudienceWithOutsideChange
     } else {
         waddle_xmpp::muc::room_actor::ConfigEffectPlan::DirectAudience
     };
+    let config_status_codes = effect_plan.status_codes(&previous_config, &config);
     let mut config_reservation = None;
     let mut cancelled_commit_recovery = if !previous_members_only && config.members_only {
         let request = if let Some(affiliations) = managed_enforcement_affiliations.as_ref() {
             PendingMembersOnlyEnforcementRequest::Managed {
                 affiliations: affiliations.clone(),
-                config_status_codes: waddle_xmpp::muc::config_change_status_codes(
-                    &previous_config,
-                    &config,
-                ),
+                config_status_codes: config_status_codes.clone(),
             }
         } else {
             PendingMembersOnlyEnforcementRequest::Unmanaged
@@ -1023,8 +1050,6 @@ async fn apply_muc_owner_config_form(
         }
     };
     cancelled_commit_recovery.disarm();
-    let config_status_codes =
-        waddle_xmpp::muc::config_change_status_codes(&previous_config, &config);
     let mut config_reservation = CommittedConfigReservationGuard::new(state, config_reservation);
     if let Some(affiliations) = managed_enforcement_affiliations.as_ref() {
         config_reservation.defer_to_members_only_enforcement(PendingMembersOnlyEnforcement {
@@ -1105,13 +1130,34 @@ async fn apply_muc_owner_config_form(
     };
 
     let now = chrono::Utc::now().to_rfc3339();
-    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
-        .global_actor()
+    let database = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global()
         .clone();
     let channel_type = existing_channel_type.unwrap_or_else(|| channel_type_from_config(&config));
-    if let Err(error) = actor
-        .ask(DbExecute {
-            sql: r#"
+    let params = crate::db_params![
+        catalog.as_str(),
+        channel_id.clone(),
+        config.name.clone(),
+        config.description.clone(),
+        channel_type.as_str(),
+        config.pin_permission.as_form_value(),
+        config.members_only,
+        config.public_room,
+        config
+            .room_secret
+            .as_ref()
+            .map(|hash| hash.as_stored().to_owned()),
+        now.clone(),
+        now,
+    ];
+    let row_id = channel_id.clone();
+    let stored = database
+        .write(move |tx| {
+            // The waiting-room level is not a column of this statement: the
+            // row holds its only copy, and only a form that names it may
+            // change it.
+            tx.execute(
+                r#"
                 INSERT INTO channels (tenant_id, id, name, description, channel_type, position, is_default, pin_permission, members_only, public_room, room_secret_hash, created_at, updated_at)
                 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(tenant_id, id) DO UPDATE SET
@@ -1123,28 +1169,16 @@ async fn apply_muc_owner_config_form(
                     public_room = excluded.public_room,
                     room_secret_hash = excluded.room_secret_hash,
                     updated_at = excluded.updated_at
-            "#
-            .to_string(),
-            params: vec![
-                catalog.as_str().into(),
-                channel_id.clone().into(),
-                config.name.clone().into(),
-                config.description.clone().into(),
-                channel_type.as_str().into(),
-                config.pin_permission.as_form_value().into(),
-                config.members_only.into(),
-                config.public_room.into(),
-                config
-                    .room_secret
-                    .as_ref()
-                    .map(|hash| hash.as_stored().to_owned())
-                    .into(),
-                now.clone().into(),
-                now.into(),
-            ],
+                "#,
+                params,
+            )?;
+            match level_change {
+                Some(change) => change.store(tx, &catalog, &row_id),
+                None => Ok(()),
+            }
         })
-        .await
-    {
+        .await;
+    if let Err(error) = stored {
         // If we have to compensate the committed config write, invalidate the
         // deferred members-only sweep before awaiting rollback. Otherwise the
         // guard's Drop would still spawn the stale 322 enforcement after the
@@ -1235,12 +1269,13 @@ async fn apply_muc_owner_config_form(
         .ask(GetSnapshot)
         .await
         .map_err(|error| format!("post-config snapshot failed: {error:?}"))?;
+    let broadcast_room = recovered_broadcast_room
+        .as_ref()
+        .unwrap_or(&post_update_snapshot.room);
     let response = drain_or_broadcast_config_change(
         state,
         room_jid,
-        recovered_broadcast_room
-            .as_ref()
-            .unwrap_or(&post_update_snapshot.room),
+        broadcast_room,
         &config_status_codes,
         config_reservation.reservation(),
         initiator,
@@ -1396,6 +1431,7 @@ mod tests {
     use std::time::Duration;
 
     use jid::{BareJid, FullJid};
+    use minidom::Element;
     use std::sync::Arc;
     use tokio::sync::mpsc;
     use tokio::sync::Notify;
@@ -1409,6 +1445,7 @@ mod tests {
         JoinWithAffiliation, UpdateConfig,
     };
     use waddle_xmpp::muc::room_registry_actor::WireClusteringClaims;
+    use waddle_xmpp::muc::waiting_room::{WaitingRoomLevel, FIELD_WAITING_ROOM};
     use waddle_xmpp::muc::{
         MucConfigStatusCode, RoomEffectReservation, RoomLifecycleId, RoomMutationEffects,
         RoomRevision,
@@ -1416,9 +1453,10 @@ mod tests {
     use waddle_xmpp::ownership::{
         ClaimStore, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
     };
+    use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType, ToElement};
 
     use super::{
-        apply_muc_owner_config, rollback_config_or_arm_reservation,
+        apply_muc_owner_config, managed_channel_for_room, rollback_config_or_arm_reservation,
         CommittedConfigReservationGuard, PendingMembersOnlyEnforcement,
         PendingMembersOnlyEnforcementRequest, OWNER_CONFIG_RECOVERY_ASK_TIMEOUT,
     };
@@ -2766,6 +2804,104 @@ mod tests {
         })
         .await
         .expect("the cancelled config recovery must arm the original config row after an interleaved affiliation revision");
+    }
+
+    /// The level is saved on the catalog row after the room's own update.
+    /// Its notice is on record by then.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_waiting_room_change_stages_its_notice_before_the_level_is_saved() {
+        let state = create_test_websocket_state().await;
+        let durable_store =
+            PausableConfigDurableStore::new(Arc::clone(&state.deps.protocol.room_effect_outbox));
+        state
+            .deps
+            .protocol
+            .room_registry
+            .ask(WireClusteringClaims {
+                claim_store: Arc::new(InProcessClaimStore::new()),
+                node_identity: SharedNodeIdentity::new(NodeIdentity::new("node-a", "epoch-a")),
+                durable_store: Some(durable_store.clone()),
+                rollout_backoff: None,
+            })
+            .await
+            .expect("wire durable store");
+        let room = room_jid();
+        get_or_create_room_actor(
+            state.as_ref(),
+            &room,
+            waddle_xmpp::muc::RoomConfig::default(),
+            "waddle".to_owned(),
+            "channel".to_owned(),
+        )
+        .await
+        .expect("create room");
+        // An account of the tenant, so that the change can be recorded.
+        let tenant = state.deps.app_state.tenant_resolver.fallback_tenant();
+        let owner = full_jid(&format!("alice@{}/desktop", tenant.xmpp_domain));
+        let save = |level: &'static str| {
+            let (state, room, owner) = (Arc::clone(&state), room.clone(), owner.clone());
+            let form = DataForm::new(FormType::Submit)
+                .add_field(Field::text_single(FIELD_WAITING_ROOM, level));
+            let query = Element::builder("query", waddle_xmpp::muc::NS_MUC_OWNER)
+                .append(form.to_element())
+                .build();
+            let iq = xmpp_parsers::iq::Iq::Set {
+                from: Some(owner.clone().into()),
+                to: Some(room.clone().into()),
+                id: "level".into(),
+                payload: query,
+            };
+            tokio::spawn(async move {
+                let account = owner.to_bare().to_string();
+                let session = crate::auth::Session::new(&account, "alice", "alice");
+                apply_muc_owner_config(&state, &room, &iq, Some(&session), Some(&owner))
+                    .await
+                    .map(|_| ())
+            })
+        };
+        let stored = || async {
+            managed_channel_for_room(&state, &room)
+                .await
+                .expect("catalog")
+                .map(|channel| channel.waiting_room)
+        };
+        save("outsiders").await.expect("join").expect("first save");
+        assert_eq!(stored().await, Some(WaitingRoomLevel::Outsiders));
+
+        let pause = durable_store.pause_next_commit_reply();
+        let saving = save("everyone");
+        pause.wait_until_reached().await;
+
+        let (lifecycle, revision) = durable_store.coordinates.lock().expect("lock")[&room];
+        let key = RoomEffectKey {
+            lifecycle,
+            revision: RoomRevision::from_stored(revision).expect("revision"),
+            ordinal: waddle_xmpp::muc::RoomEffectOrdinal::first(),
+        };
+        let outbox = &state.deps.protocol.room_effect_outbox;
+        let staged = outbox.find(&key).await.expect("lookup").expect("a notice");
+        assert!(
+            matches!(
+                &staged.effect,
+                waddle_xmpp::muc::RoomEffect::ConfigChanged { status_codes, .. }
+                    if status_codes[..] == [MucConfigStatusCode::NonPrivacyConfigurationChange]
+            ),
+            "{staged:?}"
+        );
+        assert_eq!(stored().await, Some(WaitingRoomLevel::Outsiders));
+        pause.release();
+        saving.await.expect("join").expect("save");
+        assert_eq!(stored().await, Some(WaitingRoomLevel::Everyone));
+
+        // The level it has already is nothing to tell.
+        save("everyone").await.expect("join").expect("same level");
+        let (lifecycle, revision) = durable_store.coordinates.lock().expect("lock")[&room];
+        let key = RoomEffectKey {
+            lifecycle,
+            revision: RoomRevision::from_stored(revision).expect("revision"),
+            ..key
+        };
+        assert!(outbox.find(&key).await.expect("lookup").is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -2148,7 +2148,7 @@ impl RoomActor {
         next: &RoomConfig,
         plan: ConfigEffectPlan,
     ) -> Option<ConfigChangeNotification> {
-        let status_codes = super::super::config_change_status_codes(&self.room.config, next);
+        let status_codes = plan.status_codes(&self.room.config, next);
         if status_codes.is_empty() {
             return None;
         }
@@ -2347,8 +2347,30 @@ impl std::ops::Deref for GroupDmConfigMutationApplied {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigEffectPlan {
     DirectAudience,
+    /// Like [`Self::DirectAudience`], for an update whose caller also changes
+    /// a setting that is not in [`RoomConfig`]. Occupants are told of that
+    /// change too, so its notice is staged with this update, before the
+    /// caller makes the change.
+    DirectAudienceWithOutsideChange,
     ManagedMembersOnlyFallback,
     UnmanagedMembersOnlyPostEnforcement,
+}
+
+impl ConfigEffectPlan {
+    /// The status codes occupants get for an update from `previous` to
+    /// `next` under this plan (XEP-0045 §10.2.1).
+    pub fn status_codes(
+        self,
+        previous: &RoomConfig,
+        next: &RoomConfig,
+    ) -> Vec<super::super::MucConfigStatusCode> {
+        let changed = super::super::MucConfigStatusCode::NonPrivacyConfigurationChange;
+        let mut codes = super::super::config_change_status_codes(previous, next);
+        if self == Self::DirectAudienceWithOutsideChange && !codes.contains(&changed) {
+            codes.push(changed);
+        }
+        codes
+    }
 }
 
 /// Hydrate this actor incarnation's durable-recipient set from the

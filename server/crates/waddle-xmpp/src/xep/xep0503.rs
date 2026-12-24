@@ -34,6 +34,7 @@
 //! of its rooms.
 
 use crate::muc::owner::FIELD_PIN_PERMISSION;
+use crate::muc::waiting_room::{WaitingRoomLevel, FIELD_WAITING_ROOM};
 use minidom::Element;
 use thiserror::Error;
 
@@ -518,15 +519,26 @@ pub fn build_space_parent_form(spaces_service: &str, node: &str) -> Element {
 /// here on disco-info lets non-owner clients render the Pin action
 /// correctly under the `anyone` policy without going through the
 /// owner-config GET (which would require Owner affiliation).
-pub fn build_room_metadata_form(channel_type: &str, pin_permission: &str) -> Element {
-    room_metadata_form(channel_type, pin_permission).to_element()
+///
+/// `waiting_room` is the level a person about to join the room's call meets
+/// (#3336), `None` for a room that keeps none.
+pub fn build_room_metadata_form(
+    channel_type: &str,
+    pin_permission: &str,
+    waiting_room: Option<WaitingRoomLevel>,
+) -> Element {
+    room_metadata_form(channel_type, pin_permission, waiting_room).to_element()
 }
 
 /// [`build_room_metadata_form`] for an event's dedicated room
 /// (`urn:waddle:meeting:0`), which also says whether the room is archived:
 /// closed to new activity. Other rooms carry no such field.
-pub fn build_meeting_room_metadata_form(pin_permission: &str, archived: bool) -> Element {
-    room_metadata_form(ChannelType::Meeting.as_str(), pin_permission)
+pub fn build_meeting_room_metadata_form(
+    pin_permission: &str,
+    waiting_room: Option<WaitingRoomLevel>,
+    archived: bool,
+) -> Element {
+    room_metadata_form(ChannelType::Meeting.as_str(), pin_permission, waiting_room)
         .add_field(Field::boolean(
             waddle_xmpp_core::meeting::ROOMINFO_ARCHIVED_FIELD,
             archived,
@@ -534,11 +546,19 @@ pub fn build_meeting_room_metadata_form(pin_permission: &str, archived: bool) ->
         .to_element()
 }
 
-fn room_metadata_form(channel_type: &str, pin_permission: &str) -> DataForm {
-    DataForm::new(FormType::Result)
+fn room_metadata_form(
+    channel_type: &str,
+    pin_permission: &str,
+    waiting_room: Option<WaitingRoomLevel>,
+) -> DataForm {
+    let form = DataForm::new(FormType::Result)
         .add_field(Field::form_type(NS_WADDLE_ROOM_METADATA))
         .add_field(Field::text_single("waddle#channel_type", channel_type))
-        .add_field(Field::text_single(FIELD_PIN_PERMISSION, pin_permission))
+        .add_field(Field::text_single(FIELD_PIN_PERMISSION, pin_permission));
+    match waiting_room {
+        Some(level) => form.add_field(Field::text_single(FIELD_WAITING_ROOM, level.as_str())),
+        None => form,
+    }
 }
 
 /// Build a simple `pubsub#type` data form indicating a spaces node.
@@ -698,21 +718,21 @@ mod tests {
                 })
                 .map(|field| field.children().next().unwrap().texts().collect())
         };
-        let open = build_meeting_room_metadata_form("anyone", false);
+        let open = build_meeting_room_metadata_form("anyone", None, false);
         assert_eq!(archived_value(&open).as_deref(), Some("0"));
-        let archived = build_meeting_room_metadata_form("anyone", true);
+        let archived = build_meeting_room_metadata_form("anyone", None, true);
         assert_eq!(archived_value(&archived).as_deref(), Some("1"));
         assert_eq!(pin_permission_value(&archived), "anyone");
         // Any other room says nothing about archiving.
         assert_eq!(
-            archived_value(&build_room_metadata_form("text", "anyone")),
+            archived_value(&build_room_metadata_form("text", "anyone", None)),
             None
         );
     }
 
     #[test]
     fn test_build_room_metadata_form_anyone() {
-        let form = build_room_metadata_form("forum", "anyone");
+        let form = build_room_metadata_form("forum", "anyone", None);
         let form_type = form
             .children()
             .find(|field| field.attr("var") == Some("FORM_TYPE"))
@@ -737,7 +757,7 @@ mod tests {
     /// values are tested so a regression in either branch is caught.
     #[test]
     fn test_build_room_metadata_form_admins_only() {
-        let form = build_room_metadata_form("text", "admins-only");
+        let form = build_room_metadata_form("text", "admins-only", None);
         assert_eq!(pin_permission_value(&form), "admins-only");
     }
 

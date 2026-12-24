@@ -379,6 +379,8 @@ CREATE TABLE channels (
     meeting_archive_due_ms INTEGER,
     meeting_cancelled_at_ms INTEGER,
     archived_at_ms INTEGER,
+    -- Who waits for a moderator before entering the room's call (#3336).
+    waiting_room_level TEXT NOT NULL DEFAULT 'outsiders' CHECK (waiting_room_level IN ('off','outsiders','everyone')),
     PRIMARY KEY (tenant_id, id)
 );
 
@@ -2113,6 +2115,8 @@ CREATE TABLE call_sfu_bindings (
     provider_operation_identity TEXT CHECK (provider_operation_identity IS NULL OR length(provider_operation_identity) > 0),
     provider_retry_after_ms INTEGER NOT NULL DEFAULT 0 CHECK (provider_retry_after_ms >= 0),
     provider_operation_attempt INTEGER NOT NULL DEFAULT 0 CHECK (provider_operation_attempt >= 0),
+    -- A moderator's raise of the room's waiting-room level for this call only; NULL when not raised.
+    waiting_room_raise TEXT CHECK (waiting_room_raise IS NULL OR waiting_room_raise IN ('outsiders','everyone')),
     CHECK ((provider_operation_token IS NULL) = (provider_operation_key IS NULL)),
     CHECK (provider_operation_identity IS NULL OR provider_operation_token IS NOT NULL),
     CHECK (provider_operation_key IS NULL OR provider_operation_key <> 'drain' OR provider_operation_identity IS NULL),
