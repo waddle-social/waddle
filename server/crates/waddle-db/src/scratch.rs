@@ -92,7 +92,83 @@ pub(super) fn process_root() -> io::Result<&'static Path> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
     use super::*;
+
+    /// Set for a process that plays the owner of a scratch root.
+    const OWNER: &str = "WADDLE_DB_SCRATCH_OWNER";
+    const ROOT_LINE: &str = "scratch root: ";
+
+    /// Not a test of its own: the process [`Owner::start`] runs. It opens a
+    /// throwaway database, says where its root is, and lives until it is
+    /// killed.
+    #[tokio::test]
+    async fn owner_process() {
+        if std::env::var_os(OWNER).is_none() {
+            return;
+        }
+        let _database = crate::Database::in_memory("owner").await.expect("database");
+        println!("\n{ROOT_LINE}{}", process_root().expect("root").display());
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// A process that has a throwaway database open.
+    struct Owner {
+        process: Child,
+        root: PathBuf,
+    }
+
+    impl Owner {
+        fn start(temp: &Path) -> Self {
+            let mut process = Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", "scratch::tests::owner_process", "--nocapture"])
+                .env(OWNER, "1")
+                .env("TMPDIR", temp)
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("start an owner");
+            let root = BufReader::new(process.stdout.take().expect("stdout"))
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| line.strip_prefix(ROOT_LINE).map(PathBuf::from));
+            let Some(root) = root else {
+                panic!("the owner opened no database: {:?}", process.wait());
+            };
+            Self { process, root }
+        }
+    }
+
+    impl Drop for Owner {
+        /// Ends the process as a timeout does: it drops nothing itself.
+        fn drop(&mut self) {
+            let _ = self.process.kill();
+            let _ = self.process.wait();
+        }
+    }
+
+    #[test]
+    fn a_killed_process_leaves_its_databases_to_the_next_one_to_remove() {
+        let temp = tempfile::tempdir().expect("temp");
+        let killed = Owner::start(temp.path());
+        let killed_root = killed.root.clone();
+        let live = Owner::start(temp.path());
+        assert!(killed_root.is_dir(), "its owner still runs");
+
+        drop(killed);
+        let _next = Owner::start(temp.path());
+
+        // On `/dev/shm`, which every test process shares, another one may be
+        // removing it just now.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while killed_root.exists() {
+            assert!(Instant::now() < deadline, "the dead owner's root stays");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(live.root.is_dir(), "its owner still runs");
+    }
 
     #[test]
     fn sweep_removes_dead_owners_and_keeps_live_and_foreign_dirs() {
