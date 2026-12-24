@@ -151,7 +151,7 @@ describe("public calendar planning association", () => {
     const { eventFromWasm } = await import("../src/lib/xmpp/event-types");
     const { PubsubManager } = await import("../src/lib/xmpp/client-pubsub");
     const publish = mock(async () => ({ id: "e", uid: "e", summary: "London", workspace_room: ROOM }));
-    const manager = new PubsubManager({ sessionJid: () => SELF, requireConnectedXmpp: async () => ({ xcal_publish: publish }) });
+    const manager = new PubsubManager({ supportsPublishOptions: async () => true, sessionJid: () => SELF, requireConnectedXmpp: async () => ({ xcal_publish: publish }) });
     const result = await manager.publishCommunityEvent("community.example.com", { summary: "London", workspaceRoom: ROOM });
     expect(publish).toHaveBeenCalledWith("community.example.com", expect.objectContaining({ workspace_room: ROOM }));
     expect(result.workspaceRoom).toBe(ROOM);

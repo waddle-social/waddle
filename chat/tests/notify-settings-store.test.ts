@@ -352,7 +352,7 @@ describe("createNotifySettingsStore", () => {
     const room = "general@rooms.remote.test";
     const dm = "bob@example.com";
     let failed = "";
-    const client = new PubsubManager({
+    const client = new PubsubManager({ supportsPublishOptions: async () => true,
       sessionJid: () => "alice@example.com",
       requireConnectedXmpp: async () => ({
         fetch_user_bookmarks: async () => {

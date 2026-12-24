@@ -103,7 +103,7 @@ describe("an event's private meeting room across the wasm boundary", () => {
   test("an edit and a cancelled date send the marker, the room and the invitations", async () => {
     const publishItem = async (_jid: string, _id: string, _item: unknown) => ({ id: "e", uid: "e", summary: "Offsite", dedicated_room: true, workspace_room: ROOM });
     const calls: unknown[][] = [];
-    const manager = new PubsubManager({
+    const manager = new PubsubManager({ supportsPublishOptions: async () => true,
       sessionJid: () => "ada@example.com",
       requireConnectedXmpp: async () => ({
         xcal_publish_item: (...args: [string, string, unknown]) => { calls.push(args); return publishItem(...args); },
@@ -144,7 +144,7 @@ describe("an event's private meeting room across the wasm boundary", () => {
     };
     const sentOverrides = async (input: Parameters<PubsubManager["updateCommunityEvent"]>[2]) => {
       const calls: unknown[][] = [];
-      const manager = new PubsubManager({
+      const manager = new PubsubManager({ supportsPublishOptions: async () => true,
         sessionJid: () => "ada@example.com",
         requireConnectedXmpp: async () => ({
           xcal_publish_item: async (...args: [string, string, unknown]) => {

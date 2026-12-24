@@ -5,9 +5,9 @@
 //! (`id = current`) on their own JID per XEP-0223, in the Waddle-custom
 //! `urn:waddle:status-preference:0` namespace. The server pins the
 //! node's privacy (owner-only, `whitelist`) via its well-known-node
-//! defaults — mirroring `urn:waddle:dnd:0` — so no `<publish-options>`
-//! precondition is sent here (contrast `client_story_reads`, whose node
-//! is not well-known and must pin its own config on every publish).
+//! defaults — mirroring `urn:waddle:dnd:0` — and every publish also
+//! carries the same restrictive `<publish-options>` as a precondition, so
+//! a server that cannot honour them refuses rather than exposing the node.
 //!
 //! Live cross-device adoption rides the generic incoming-pubsub-event
 //! path (`on_pubsub_event`): a peer-resource publish arrives as an
@@ -182,13 +182,18 @@ mod tests {
     }
 
     #[test]
-    fn publish_iq_omits_publish_options() {
-        // The node is server-well-known, so the client does NOT pin its
-        // own config (contrast story-reads). A stray `<publish-options>`
-        // would needlessly risk a precondition mismatch.
+    fn publish_iq_pins_the_private_node_with_publish_options() {
+        // XEP-0223: the node holds private data, so the publish carries the
+        // restrictive options and a server that would not honour them
+        // refuses it.
         let iq = build_status_preference_publish_iq(&StatusPreference::Automatic);
         let pubsub = iq.get_child("pubsub", NS_PUBSUB).expect("pubsub");
-        assert!(pubsub.get_child("publish-options", NS_PUBSUB).is_none());
+        let options = pubsub
+            .get_child("publish-options", NS_PUBSUB)
+            .expect("publish-options");
+        let xml = String::from(options);
+        assert!(xml.contains("pubsub#access_model"), "{xml}");
+        assert!(xml.contains("whitelist"), "{xml}");
     }
 
     #[test]

@@ -154,4 +154,22 @@ describe("BrowserXmppClient MDS publish preflight", () => {
     expect(supports).toHaveBeenCalledTimes(1);
     expect(publish).toHaveBeenCalledTimes(2);
   });
+
+  test("private PEP writes through the client follow the connection's publish-options answer", async () => {
+    const storyReads = mock(async () => ({ entries: [] }));
+    const supports = mock(async () => true);
+    supports.mockImplementationOnce(async () => { throw new Error("timeout"); });
+    const client = connectedClient({
+      story_reads_publish: storyReads,
+      supports_mds_publish_options: supports,
+    });
+
+    // A failed check refuses the write and is not remembered.
+    await expect(client.publishStoryReads({ entries: [] })).rejects.toThrow(/publish-options/);
+    expect(storyReads).not.toHaveBeenCalled();
+
+    await client.publishStoryReads({ entries: [] });
+    expect(supports).toHaveBeenCalledTimes(2);
+    expect(storyReads).toHaveBeenCalledTimes(1);
+  });
 });
