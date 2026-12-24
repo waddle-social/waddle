@@ -9,9 +9,11 @@ use super::{
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
+use crate::call_waiting_room::{AdmissionGate, AdmissionRequest};
 use crate::server::routes::interpret::effects::ImmediateSink;
 use crate::server::routes::interpret::DeliveryExecutionContext;
 use crate::server::routes::interpret::Deps;
+use crate::server::routes::websocket::waiting_room_gate::{standing_for_device, stanza_error};
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_sfu::{
     CallBindingId, CallId, CallsDenial, Identity, MediaCapabilities,
@@ -268,6 +270,24 @@ async fn publish_prepared_binding(
             forbidden_iq_error("call participant identity unavailable"),
         ));
     };
+    let gate = if let Some(room) = room.as_ref() {
+        let Some(standing) = standing_for_device(state, room, ctx.full_jid, &starter.subject).await
+        else {
+            return Err(fail_prepared(
+                prepared,
+                CallSetupFailureReason::MembershipCheckFailed,
+                reply,
+                service_unavailable_iq_error("Could not check room standing."),
+            ));
+        };
+        AdmissionGate::Room(standing)
+    } else {
+        AdmissionGate::Direct
+    };
+    let request = AdmissionRequest {
+        identities: &admission_identities,
+        gate,
+    };
     let starter = crate::audit_trail::AuditActor::Participant(starter.subject.clone());
 
     // Once an incumbent was observed, never use fresh admission: if that
@@ -306,6 +326,30 @@ async fn publish_prepared_binding(
             }
             .await;
             if advertised != Some(true) {
+                if let AdmissionGate::Room(standing) = gate {
+                    match manager
+                        .marker_waiting_room(
+                            call_id.clone(),
+                            room.clone(),
+                            ctx.full_jid.to_bare(),
+                            standing,
+                        )
+                        .await
+                    {
+                        Ok(Some(refusal)) => {
+                            return Err(fail_prepared(
+                                prepared,
+                                CallSetupFailureReason::NotAuthorized,
+                                reply,
+                                stanza_error(refusal),
+                            ))
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            warn!(%error, "could not check the waiting room before Muji preparation");
+                        }
+                    }
+                }
                 return Err(fail_prepared(
                     prepared,
                     CallSetupFailureReason::MembershipCheckFailed,
@@ -323,17 +367,12 @@ async fn publish_prepared_binding(
             match existing_id {
                 Some(expected) => {
                     manager
-                        .admit_exact_for_participants(&call_id, expected, &admission_identities)
+                        .admit_exact_for_participants(&call_id, expected, request)
                         .await
                 }
                 None => {
                     manager
-                        .admit_for_participants(
-                            &call_id,
-                            allow_new,
-                            &admission_identities,
-                            &starter,
-                        )
+                        .admit_for_participants(&call_id, allow_new, request, &starter)
                         .await
                 }
             }
@@ -394,6 +433,14 @@ async fn publish_prepared_binding(
                     CallSetupFailureReason::NotAuthorized,
                     reply,
                     forbidden_iq_error("a moderator removed you from this call"),
+                ));
+            }
+            if let Some(refusal) = error.waiting_room_refusal() {
+                return Err(fail_prepared(
+                    prepared,
+                    CallSetupFailureReason::NotAuthorized,
+                    reply,
+                    stanza_error(refusal),
                 ));
             }
             warn!(%error, "durable call admission refused");
@@ -578,10 +625,10 @@ async fn publish_prepared_binding(
     // separately so it survives that rollback.
     let (refusal_tx, mut refusal_rx) = tokio::sync::oneshot::channel();
     let published = manager
-        .publish_for_participants(
+        .publish_admission(
             &call_id,
             binding_id,
-            &admission_identities,
+            request,
             &subjects,
             move |sfu, admitted, notices| {
                 if let Err(denial) = admitted {
@@ -688,10 +735,13 @@ async fn publish_prepared_binding(
         Err(error) if error.participant_removed() => {
             forbidden_iq_error("a moderator removed you from this call")
         }
-        Err(error) => {
-            warn!(%error, "durable call publication refused");
-            service_unavailable_iq_error("could not publish call; please retry")
-        }
+        Err(error) => match error.waiting_room_refusal() {
+            Some(refusal) => stanza_error(refusal),
+            None => {
+                warn!(%error, "durable call publication refused");
+                service_unavailable_iq_error("could not publish call; please retry")
+            }
+        },
     };
     // The held events were discarded. Roll back only this Muji attempt's
     // registration revision.
@@ -725,21 +775,43 @@ async fn confirm_held_muji_binding(
 ) -> Result<(), Box<StanzaError>> {
     let mut refusal = None;
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
-        match manager
-            .admit_exact_for_participants(
-                call_id,
-                binding_id,
-                &[Identity::from_jid(full_jid.clone())],
-            )
-            .await
-        {
+        let identities = [Identity::from_jid(full_jid.clone())];
+        let standing = match manager.audit_subjects(
+            call_id,
+            &identities,
+            None,
+            &state.deps.occupant_id_secret,
+        ) {
+            Ok(subjects) => match subjects.as_slice() {
+                [subject] => standing_for_device(state, room, full_jid, &subject.subject).await,
+                _ => None,
+            },
+            Err(_) => None,
+        };
+        let admitted = match standing {
+            Some(standing) => {
+                manager
+                    .admit_exact_for_participants(
+                        call_id,
+                        binding_id,
+                        AdmissionRequest {
+                            identities: &identities,
+                            gate: AdmissionGate::Room(standing),
+                        },
+                    )
+                    .await
+            }
+            None => Err(crate::call_binding_runtime::CallBindingManagerError::ConfigurationChanged),
+        };
+        match admitted {
             Ok(binding) => {
                 binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
             }
             Err(error) => {
                 refusal = error
                     .call_locked()
-                    .then(|| forbidden_iq_error(LOCKED_JOIN_TEXT));
+                    .then(|| forbidden_iq_error(LOCKED_JOIN_TEXT))
+                    .or_else(|| error.waiting_room_refusal().map(stanza_error));
                 warn!(%error, "held Muji token no longer has an admissible call incarnation");
                 false
             }

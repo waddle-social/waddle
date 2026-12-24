@@ -21,10 +21,12 @@
 
 use crate::audit_trail::{ParticipantLeaveReason, ParticipantObservation};
 use crate::call_binding::CallBinding;
-use crate::call_binding_runtime::CallBindingManagerError;
+use crate::call_binding_runtime::{CallBindingManager, CallBindingManagerError};
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
+use crate::call_waiting_room::AccountStanding;
+use crate::server::routes::websocket::waiting_room_gate::standing_for_device;
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -554,6 +556,46 @@ async fn livekit_webhook_handler(
     }
 }
 
+async fn eject_waiting_participant(
+    state: &WebSocketState,
+    manager: &CallBindingManager,
+    binding: &CallBinding,
+    identity: &waddle_sfu::Identity,
+    observed: &ObservedCallSids,
+) -> Result<bool, CallBindingManagerError> {
+    let Some(waddle_sfu::CallRoomOwner::MucRoom(room)) =
+        waddle_sfu::CallRoomOwner::parse(binding.call_id.as_str())
+    else {
+        return Ok(false);
+    };
+    if observed.binding_id != Some(binding.id) || observed.participant_sid.is_none() {
+        return Ok(false);
+    }
+    let standing = match manager.audit_subjects(
+        &binding.call_id,
+        std::slice::from_ref(identity),
+        None,
+        &state.deps.occupant_id_secret,
+    ) {
+        Ok(subjects) => {
+            let [subject] = subjects.as_slice() else {
+                return Err(CallBindingManagerError::UnknownParticipantTenant);
+            };
+            let Some(standing) =
+                standing_for_device(state, &room, identity.as_jid(), &subject.subject).await
+            else {
+                return Ok(false);
+            };
+            standing
+        }
+        Err(CallBindingManagerError::UnknownParticipantTenant) => AccountStanding::None,
+        Err(error) => return Err(error),
+    };
+    manager
+        .eject_waiting_participant(binding, identity, observed, standing)
+        .await
+}
+
 async fn process_participant_joined(
     state: &WebSocketState,
     call_id: &CallId,
@@ -591,8 +633,18 @@ async fn process_participant_joined(
                 // the definitive provider snapshot resolves it on reconciliation.
             }
             Ok(ParticipantObservation::MissingAdmission) => {
-                // A pre-migration credential has no durable subject. Keep
-                // authorization and cleanup behavior but do not invent one.
+                match eject_waiting_participant(state, manager, binding, &identity, &observed_sids)
+                    .await
+                {
+                    Ok(true) => return WebhookEffectOutcome::Completed,
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(call_id = %binding.call_id, %error, "failed to record waiting-room ejection");
+                        return WebhookEffectOutcome::Retryable(
+                            "call_participant_observation_failed",
+                        );
+                    }
+                }
             }
             Ok(ParticipantObservation::Stale | ParticipantObservation::HistoricalDeparture) => {
                 // Do not repopulate the registry from a durable tombstone,

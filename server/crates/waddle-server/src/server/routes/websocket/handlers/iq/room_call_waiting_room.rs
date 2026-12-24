@@ -22,8 +22,6 @@ use crate::server::routes::websocket::WebSocketState;
 const CALL: &str = "call";
 const LEVEL: &str = "level";
 
-const NOT_ACTIVE: &str = "The waiting room is not active yet, so nobody is held.";
-
 pub(super) async fn register(state: &Arc<WebSocketState>) {
     let weak_state = Arc::downgrade(state);
     state
@@ -32,7 +30,7 @@ pub(super) async fn register(state: &Arc<WebSocketState>) {
         .command_registry
         .register(
             NS_CALL_WAITING_ROOM,
-            "Raise call waiting room (not active yet)",
+            "Raise call waiting room",
             move |ctx| {
                 let state = weak_state.clone();
                 async move {
@@ -97,9 +95,7 @@ async fn execute(state: &WebSocketState, ctx: CommandContext) -> Result<CommandR
         WaitingRoomRaise::Raised | WaitingRoomRaise::AlreadyThere => Ok(CommandResult::Completed {
             session_id: ctx.command.session_id,
             form: None,
-            notes: vec![Note::info(format!(
-                "Level recorded for this call. {NOT_ACTIVE}"
-            ))],
+            notes: vec![Note::info("Waiting-room level recorded for this call.")],
         }),
         WaitingRoomRaise::Below => Err(XmppError::not_acceptable(Some(
             "The level for a call can only be raised.".to_owned(),
@@ -137,9 +133,7 @@ async fn offer(
     Ok(CommandResult::Executing {
         session_id: session_id.unwrap_or_default(),
         form: DataForm::new(FormType::Form)
-            .add_instructions(format!(
-                "Raise the waiting room for this call only. {NOT_ACTIVE}"
-            ))
+            .add_instructions("Raise the waiting room for this call only.")
             .add_field(Field::form_type(NS_CALL_WAITING_ROOM))
             .add_field(Field::hidden(CALL, binding.id.to_string()))
             .add_field(level),

@@ -36,6 +36,7 @@ use crate::call_notices::{active_notices, update_active, ActiveNotice, NoticeSta
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxError, CallTeardownOutboxStore,
 };
+use crate::call_waiting_room::{AccountStanding, AdmissionRequest};
 use crate::db::{write_settled, Database, DatabaseError, Settle, WriteTransaction};
 
 /// Who a token-bearing publication admits, and the most participants the
@@ -457,7 +458,7 @@ impl CallBindingAuthority {
         &self,
         call_id: &CallId,
         now_ms: i64,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
         starter: &AuditActor,
         room_limit: Option<u32>,
     ) -> Result<CallBinding, CallBindingAuthorityError> {
@@ -465,7 +466,12 @@ impl CallBindingAuthority {
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let available: HashSet<ProviderId> = projection.providers.keys().copied().collect();
-        let (call, identities, starter) = (call_id.clone(), identities.to_vec(), starter.clone());
+        let (call, identities, starter) = (
+            call_id.clone(),
+            request.identities.to_vec(),
+            starter.clone(),
+        );
+        let (gate, tenant) = (request.gate, self.account_domain.clone());
         let bound = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
             let new_binding = !CallBindingStore::has_active_binding_in(tx, &call)?;
             let binding = CallBindingStore::bind_for_participants(
@@ -474,6 +480,7 @@ impl CallBindingAuthority {
                 now_ms,
                 &identities,
                 room_limit,
+                Some((gate, &tenant)),
             )?;
             if !available.contains(&binding.provider_id) {
                 return Ok(Settle::Rollback(None));
@@ -517,24 +524,41 @@ impl CallBindingAuthority {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
-        self.admit_existing_for_participants(call_id, now_ms, &[])
-            .await
+        self.admit_existing_inner(call_id, now_ms, &[], None).await
     }
 
     pub async fn admit_existing_for_participants(
         &self,
         call_id: &CallId,
         now_ms: i64,
+        request: AdmissionRequest<'_>,
+    ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        self.admit_existing_inner(call_id, now_ms, request.identities, Some(request.gate))
+            .await
+    }
+
+    async fn admit_existing_inner(
+        &self,
+        call_id: &CallId,
+        now_ms: i64,
         identities: &[Identity],
+        gate: Option<crate::call_waiting_room::AdmissionGate>,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let (call, identities) = (call_id.clone(), identities.to_vec());
+        let tenant = self.account_domain.clone();
         let incumbent = self
             .db
             .write(move |tx| {
-                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)
+                CallBindingStore::admit_existing_for_participants(
+                    tx,
+                    &call,
+                    now_ms,
+                    &identities,
+                    gate.map(|gate| (gate, &tenant)),
+                )
             })
             .await?;
         let Some(binding) = incumbent else {
@@ -558,8 +582,7 @@ impl CallBindingAuthority {
         id: BindingId,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
-        self.admit_exact_for_participants(call_id, id, now_ms, &[])
-            .await
+        self.admit_exact_inner(call_id, id, now_ms, &[], None).await
     }
 
     pub async fn admit_exact_for_participants(
@@ -567,12 +590,25 @@ impl CallBindingAuthority {
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
+        request: AdmissionRequest<'_>,
+    ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
+        self.admit_exact_inner(call_id, id, now_ms, request.identities, Some(request.gate))
+            .await
+    }
+
+    async fn admit_exact_inner(
+        &self,
+        call_id: &CallId,
+        id: BindingId,
+        now_ms: i64,
         identities: &[Identity],
+        gate: Option<crate::call_waiting_room::AdmissionGate>,
     ) -> Result<Option<CallBinding>, CallBindingAuthorityError> {
         self.check_owner(call_id)?;
         let mut projection = self.projection.lock().await;
         projection.ensure_attached()?;
         let (call, identities) = (call_id.clone(), identities.to_vec());
+        let tenant = self.account_domain.clone();
         let admitted = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
             let Some(exact) = CallBindingStore::binding_in(tx, id)? else {
                 return Ok(Settle::Rollback(ExactAdmission::Absent));
@@ -583,8 +619,13 @@ impl CallBindingAuthority {
             if exact.end.is_some() {
                 return Ok(Settle::Rollback(ExactAdmission::Ended(exact)));
             }
-            let incumbent =
-                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)?;
+            let incumbent = CallBindingStore::admit_existing_for_participants(
+                tx,
+                &call,
+                now_ms,
+                &identities,
+                gate.map(|gate| (gate, &tenant)),
+            )?;
             Ok(match incumbent.filter(|binding| binding.id == id) {
                 Some(incumbent) => Settle::Commit(ExactAdmission::Admitted(incumbent)),
                 None => Settle::Rollback(ExactAdmission::Absent),
@@ -629,15 +670,8 @@ impl CallBindingAuthority {
         identities: &[Identity],
         apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
-        self.publish_inner(
-            call_id,
-            id,
-            now_ms,
-            identities,
-            TokenAdmissions::default(),
-            |_, _| apply(),
-        )
-        .await
+        self.publish_inner(call_id, id, now_ms, identities, None, |_, _| apply())
+            .await
     }
 
     /// Persist the typed evidence for each issued media credential with the
@@ -648,7 +682,7 @@ impl CallBindingAuthority {
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
         subjects: &[AuthorizedParticipant],
         apply: impl FnOnce() -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
@@ -656,7 +690,7 @@ impl CallBindingAuthority {
             call_id,
             id,
             now_ms,
-            identities,
+            request,
             TokenAdmissions {
                 subjects,
                 participant_limit: None,
@@ -679,7 +713,7 @@ impl CallBindingAuthority {
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
         admissions: TokenAdmissions<'_>,
         apply: impl FnOnce(Result<(), CallsDenial>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
@@ -687,7 +721,7 @@ impl CallBindingAuthority {
             call_id,
             id,
             now_ms,
-            identities,
+            request,
             admissions,
             move |result, _| apply(result),
         )
@@ -701,12 +735,12 @@ impl CallBindingAuthority {
         call_id: &CallId,
         id: BindingId,
         now_ms: i64,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
         mut admissions: TokenAdmissions<'_>,
         apply: impl FnOnce(Result<(), CallsDenial>, Vec<ActiveNotice>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
         let subjects = admissions.subjects;
-        let fenced: HashSet<_> = identities.iter().collect();
+        let fenced: HashSet<_> = request.identities.iter().collect();
         let attributed: HashSet<_> = subjects.iter().map(|subject| &subject.identity).collect();
         if fenced != attributed || attributed.len() != subjects.len() {
             return Err(AuditTrailError::InvalidRecord.into());
@@ -717,8 +751,15 @@ impl CallBindingAuthority {
         ) {
             admissions.participant_limit = None;
         }
-        self.publish_inner(call_id, id, now_ms, identities, admissions, apply)
-            .await
+        self.publish_inner(
+            call_id,
+            id,
+            now_ms,
+            request.identities,
+            Some((request.gate, admissions)),
+            apply,
+        )
+        .await
     }
 
     /// Admit the participants and run `apply` as one writer command: the
@@ -732,13 +773,17 @@ impl CallBindingAuthority {
         id: BindingId,
         now_ms: i64,
         identities: &[Identity],
-        admissions: TokenAdmissions<'_>,
+        admissions: Option<(crate::call_waiting_room::AdmissionGate, TokenAdmissions<'_>)>,
         apply: impl FnOnce(Result<(), CallsDenial>, Vec<ActiveNotice>) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, CallBindingAuthorityError> {
+        let gate = admissions.map(|(gate, _)| gate);
         let TokenAdmissions {
             subjects,
             participant_limit,
-        } = admissions;
+        } = admissions
+            .map(|(_, admissions)| admissions)
+            .unwrap_or_default();
+        let tenant = self.account_domain.clone();
         self.check_owner(call_id)?;
         let projection = self.projection.lock().await;
         projection.ensure_attached()?;
@@ -749,8 +794,13 @@ impl CallBindingAuthority {
         let (call, identities, subjects) =
             (call_id.clone(), identities.to_vec(), subjects.to_vec());
         write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
-            let Some(binding) =
-                CallBindingStore::admit_existing_for_participants(tx, &call, now_ms, &identities)?
+            let Some(binding) = CallBindingStore::admit_existing_for_participants(
+                tx,
+                &call,
+                now_ms,
+                &identities,
+                None,
+            )?
             else {
                 return Ok(Settle::Rollback(None));
             };
@@ -759,6 +809,9 @@ impl CallBindingAuthority {
             };
             if binding.id != id || !providers.contains(&binding.provider_id) {
                 return Ok(Settle::Rollback(None));
+            }
+            if let Some(gate) = gate {
+                gate.check(tx, &binding, &tenant, &identities, true)?;
             }
             // The seats are counted in the command that takes them, so
             // joins racing on any replica cannot both take the last one.
@@ -805,6 +858,9 @@ impl CallBindingAuthority {
             for (identity, occupant, previous) in prior {
                 let current = provider.session_registration(&call, identity, occupant);
                 if let Some(refreshed) = current.filter(|next| previous.as_ref() != Some(next)) {
+                    if let Some(gate) = gate {
+                        gate.remember(tx, binding.id, identity, now_ms)?;
+                    }
                     CallTeardownOutboxStore::retire_refreshed_hangups(
                         tx,
                         &binding,
@@ -1680,6 +1736,38 @@ impl CallBindingAuthority {
             Ok(Settle::Commit(observation))
         })
         .await
+    }
+
+    pub(crate) async fn eject_waiting_participant(
+        &self,
+        binding: &CallBinding,
+        identity: &Identity,
+        evidence: &ObservedCallSids,
+        standing: AccountStanding,
+    ) -> Result<bool, CallBindingAuthorityError> {
+        self.check_owner(&binding.call_id)?;
+        let id = binding.id;
+        let (identity, evidence, tenant) = (
+            identity.clone(),
+            evidence.clone(),
+            self.account_domain.clone(),
+        );
+        self.db
+            .write(move |tx| {
+                let Some(binding) = CallBindingStore::binding_in(tx, id)? else {
+                    return Ok(false);
+                };
+                Ok(crate::call_revoked_tokens::enqueue_waiting_room_ejection(
+                    tx,
+                    &binding,
+                    &tenant,
+                    &identity,
+                    &evidence,
+                    standing,
+                    crate::time::now_ms(),
+                )?)
+            })
+            .await
     }
 
     /// Accept a departure only for this binding and its exact admitted

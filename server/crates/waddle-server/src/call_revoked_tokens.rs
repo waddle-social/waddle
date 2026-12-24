@@ -1,11 +1,13 @@
 //! Revoked provider credentials in the owning tenant's database.
 
+use jid::DomainPart;
 use waddle_sfu::{
     CallBindingId, Identity, JtiHash, ObservedCallSids, RevokedTokenBatch, RoomOccupancy, RoomSid,
 };
 
 use crate::call_binding::{CallBinding, CallBindingStore};
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
+use crate::call_waiting_room::{admitted, refusal, AccountStanding, WaitingRoomRefusal};
 use crate::db::{Database, DatabaseError, WriteTransaction};
 
 pub(crate) async fn persist(db: &Database, batch: &RevokedTokenBatch) -> Result<(), DatabaseError> {
@@ -146,4 +148,45 @@ pub(crate) fn enqueue_observed(
         )?;
     }
     Ok(())
+}
+
+/// A verified join report for this incarnation had no admitted identity.
+pub(crate) fn enqueue_waiting_room_ejection(
+    tx: &mut WriteTransaction<'_, '_>,
+    binding: &CallBinding,
+    tenant: &DomainPart,
+    identity: &Identity,
+    evidence: &ObservedCallSids,
+    standing: AccountStanding,
+    now_ms: i64,
+) -> Result<bool, CallTeardownOutboxError> {
+    let (Some(room_sid), Some(participant_sid)) = (
+        evidence.room_sid.as_ref(),
+        evidence.participant_sid.as_ref(),
+    ) else {
+        return Ok(false);
+    };
+    if evidence.binding_id != Some(binding.id)
+        || binding.end.is_some()
+        || binding.termination_requested_at_ms.is_some()
+    {
+        return Ok(false);
+    }
+    let account = identity.as_jid().to_bare();
+    let level = CallBindingStore::waiting_room(tx, binding, tenant)?;
+    let Some(reason) = refusal(tx, level, Some(binding.id), &account, standing, true)? else {
+        return Ok(false);
+    };
+    if reason == WaitingRoomRefusal::RoomNotOnRecord && admitted(tx, binding.id, &account)? {
+        return Ok(false);
+    }
+    CallTeardownOutboxStore::append_observed_revocation(
+        tx,
+        binding,
+        identity,
+        room_sid,
+        participant_sid,
+        now_ms,
+    )?;
+    Ok(true)
 }

@@ -23,6 +23,7 @@ use waddle_server::call_binding_authority::{
 use waddle_server::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownLastError, CallTeardownOutboxStore, CallTeardownStatus,
 };
+use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::db::Database;
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, CallRoomOwner, CallTeardownIntentLite,
@@ -345,7 +346,7 @@ impl FixtureBind for CallBindingAuthority {
         self.bind_authorized_with_actor(
             call_id,
             now_ms,
-            identities,
+            fixture_admission(call_id, identities),
             &AuditActor::Service(AuditService::SignalingCleanup),
             None,
         )
@@ -422,12 +423,24 @@ async fn a_bound_call_records_its_starter_and_exact_end_once_in_the_owners_trail
     let starter = visitor_starter();
     let identity = Identity::from_jid("bob@visitor.test/device".parse().expect("jid"));
     let binding = authority
-        .bind_authorized_with_actor(&room, 11, std::slice::from_ref(&identity), &starter, None)
+        .bind_authorized_with_actor(
+            &room,
+            11,
+            fixture_admission(&room, std::slice::from_ref(&identity)),
+            &starter,
+            None,
+        )
         .await
         .expect("start");
     assert_eq!(
         authority
-            .bind_authorized_with_actor(&room, 12, &[identity], &starter, None)
+            .bind_authorized_with_actor(
+                &room,
+                12,
+                fixture_admission(&room, &[identity]),
+                &starter,
+                None
+            )
             .await
             .expect("same incumbent")
             .id,
@@ -499,7 +512,13 @@ async fn audit_append_failure_rolls_back_binding_admission_and_terminal_cas() {
         )
         .await.expect("failure trigger");
     assert!(authority
-        .bind_authorized_with_actor(&room, 11, std::slice::from_ref(&identity), &starter, None)
+        .bind_authorized_with_actor(
+            &room,
+            11,
+            fixture_admission(&room, std::slice::from_ref(&identity)),
+            &starter,
+            None
+        )
         .await
         .is_err());
     assert!(authority
@@ -515,7 +534,13 @@ async fn audit_append_failure_rolls_back_binding_admission_and_terminal_cas() {
         .await
         .expect("restore audit");
     let binding = authority
-        .bind_authorized_with_actor(&room, 12, &[identity], &starter, None)
+        .bind_authorized_with_actor(
+            &room,
+            12,
+            fixture_admission(&room, &[identity]),
+            &starter,
+            None,
+        )
         .await
         .expect("successful retry");
 
@@ -605,7 +630,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &starter,
             None,
         )
@@ -619,7 +644,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &[invalid],
             || -> Option<()> {
                 panic!("invalid audit admission must not mutate the registry");
@@ -632,7 +657,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || None::<()>,
         )
@@ -644,7 +669,7 @@ async fn reconciliation_recovers_missed_participant_events_from_the_exact_provid
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -743,7 +768,7 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &AuditActor::Participant(admission.subject.clone()),
             None,
         )
@@ -754,7 +779,7 @@ async fn accepted_leave_only_proves_the_room_and_cross_replica_join_fences_termi
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -885,7 +910,7 @@ async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &AuditActor::Participant(admission.subject.clone()),
             None,
         )
@@ -896,7 +921,7 @@ async fn a_confirmed_voice_grant_is_recorded_when_its_operation_settles() {
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -1058,7 +1083,7 @@ async fn missing_audit_sid_does_not_gate_bound_removal_or_add_provider_reads() {
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &AuditActor::Participant(admission.subject.clone()),
             None,
         )
@@ -1069,7 +1094,7 @@ async fn missing_audit_sid_does_not_gate_bound_removal_or_add_provider_reads() {
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -1168,7 +1193,7 @@ async fn optional_audit_finish_failure_does_not_quarantine_confirmed_provider_op
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &AuditActor::Participant(admission.subject.clone()),
             None,
         )
@@ -1179,7 +1204,7 @@ async fn optional_audit_finish_failure_does_not_quarantine_confirmed_provider_op
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -1297,7 +1322,7 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &starter,
             None,
         )
@@ -1308,7 +1333,7 @@ async fn confirmed_displacement_records_removed_and_a_replayed_departure_cannot_
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -1424,7 +1449,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
         .bind_authorized_with_actor(
             &room,
             11,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             &AuditActor::Participant(admission.subject.clone()),
             None,
         )
@@ -1435,7 +1460,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
             &room,
             binding.id,
             12,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             std::slice::from_ref(&admission),
             || Some(()),
         )
@@ -1541,7 +1566,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
                 &room,
                 binding.id,
                 14,
-                std::slice::from_ref(&admission.identity),
+                fixture_admission(&room, std::slice::from_ref(&admission.identity)),
             )
             .await,
         Err(CallBindingAuthorityError::Store(
@@ -1567,7 +1592,7 @@ async fn terminal_queue_job_retains_uncertain_exact_removal_until_bounded_settle
             &room,
             binding.id,
             15,
-            std::slice::from_ref(&admission.identity),
+            fixture_admission(&room, std::slice::from_ref(&admission.identity)),
         )
         .await
         .expect("admission restored")
@@ -2854,7 +2879,12 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
     tokio::time::timeout(Duration::from_secs(2), async {
         assert_eq!(
             replica
-                .admit_exact_for_participants(&room, binding.id, 12, std::slice::from_ref(&bob))
+                .admit_exact_for_participants(
+                    &room,
+                    binding.id,
+                    12,
+                    fixture_admission(&room, std::slice::from_ref(&bob))
+                )
                 .await
                 .expect("Bob not fenced")
                 .expect("incumbent")
@@ -2876,7 +2906,12 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
         );
         assert!(matches!(
             replica
-                .admit_exact_for_participants(&room, binding.id, 14, std::slice::from_ref(&alice))
+                .admit_exact_for_participants(
+                    &room,
+                    binding.id,
+                    14,
+                    fixture_admission(&room, std::slice::from_ref(&alice))
+                )
                 .await,
             Err(CallBindingAuthorityError::Store(
                 CallBindingError::TerminationInProgress
@@ -2918,7 +2953,11 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
     ));
     assert_eq!(
         replica
-            .admit_existing_for_participants(&room, 17, std::slice::from_ref(&bob))
+            .admit_existing_for_participants(
+                &room,
+                17,
+                fixture_admission(&room, std::slice::from_ref(&bob))
+            )
             .await
             .expect("Bob admitted during quarantine")
             .expect("binding")
@@ -2943,7 +2982,12 @@ async fn uncertain_participant_removal_fences_only_its_subject_across_authoritie
         .expect("settled exact operation"));
     assert_eq!(
         replica
-            .admit_exact_for_participants(&room, binding.id, 18, std::slice::from_ref(&alice))
+            .admit_exact_for_participants(
+                &room,
+                binding.id,
+                18,
+                fixture_admission(&room, std::slice::from_ref(&alice))
+            )
             .await
             .expect("Alice reopens")
             .expect("binding")
@@ -3250,7 +3294,13 @@ async fn simultaneous_starts_on_two_replicas_cannot_exceed_the_room_limit() {
         let (replica, room, starter) = (&replicas[replica], call(room), &starter);
         async move {
             replica
-                .bind_authorized_with_actor(&room, now_ms, &[], starter, Some(2))
+                .bind_authorized_with_actor(
+                    &room,
+                    now_ms,
+                    fixture_admission(&room, &[]),
+                    starter,
+                    Some(2),
+                )
                 .await
         }
     };
@@ -3324,7 +3374,7 @@ async fn take_seat(
             &binding.call_id,
             binding.id,
             now_ms,
-            &identities,
+            fixture_admission(&binding.call_id, &identities),
             TokenAdmissions {
                 subjects: admissions,
                 participant_limit,
@@ -3684,4 +3734,12 @@ async fn direct_identity_cannot_be_reused_while_its_unfenced_ejection_is_outstan
         .bind_authorized_for_participants(&direct, 14, identities)
         .await
         .expect("settled");
+}
+
+fn fixture_admission<'a>(call: &CallId, identities: &'a [Identity]) -> AdmissionRequest<'a> {
+    let gate = match CallRoomOwner::parse(call.as_str()) {
+        Some(CallRoomOwner::MucRoom(_)) => AdmissionGate::Room(AccountStanding::Moderator),
+        _ => AdmissionGate::Direct,
+    };
+    AdmissionRequest { identities, gate }
 }

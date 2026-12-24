@@ -17,6 +17,7 @@ pub mod call_binding_runtime;
 pub mod call_notices;
 mod call_revoked_tokens;
 pub mod call_teardown_outbox;
+pub mod call_waiting_room;
 pub mod channel_space_links;
 pub mod config;
 pub mod credential_iq;

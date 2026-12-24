@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use dashmap::DashMap;
-use jid::DomainPart;
+use jid::{BareJid, DomainPart};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
@@ -45,6 +45,9 @@ use crate::call_binding_authority::{
 use crate::call_notices::ActiveNotice;
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
+};
+use crate::call_waiting_room::{
+    AccountStanding, AdmissionGate, AdmissionRequest, WaitingRoomRefusal,
 };
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_routing::{
@@ -109,6 +112,16 @@ impl CallBindingManagerError {
                 CallBindingError::CallLocked
             )) | Self::Store(CallBindingError::CallLocked)
         )
+    }
+
+    pub(crate) fn waiting_room_refusal(&self) -> Option<WaitingRoomRefusal> {
+        match self {
+            Self::Authority(CallBindingAuthorityError::Store(CallBindingError::WaitingRoom(
+                refusal,
+            )))
+            | Self::Store(CallBindingError::WaitingRoom(refusal)) => Some(*refusal),
+            _ => None,
+        }
     }
 
     /// The tenant's room limit, when it is why a new call was refused.
@@ -987,7 +1000,7 @@ impl CallBindingManager {
         self.admit_for_participants(
             call_id,
             allow_new,
-            &[],
+            AdmissionRequest::fixture(call_id, &[]),
             &AuditActor::Service(crate::audit_trail::AuditService::SignalingCleanup),
         )
         .await
@@ -997,7 +1010,7 @@ impl CallBindingManager {
         &self,
         call_id: &CallId,
         allow_new: bool,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
         starter: &AuditActor,
     ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
@@ -1020,13 +1033,13 @@ impl CallBindingManager {
             if allow_new {
                 entry
                     .authority
-                    .bind_authorized_with_actor(call_id, now, identities, starter, room_limit)
+                    .bind_authorized_with_actor(call_id, now, request, starter, room_limit)
                     .await
                     .map(Some)
             } else {
                 entry
                     .authority
-                    .admit_existing_for_participants(call_id, now, identities)
+                    .admit_existing_for_participants(call_id, now, request)
                     .await
             }
         };
@@ -1043,20 +1056,25 @@ impl CallBindingManager {
 
     /// Continue an already observed binding without ever creating or
     /// refreshing a different incarnation if it ended during authorization.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn admit_exact(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
     ) -> Result<CallBinding, CallBindingManagerError> {
-        self.admit_exact_for_participants(call_id, binding_id, &[])
-            .await
+        self.admit_exact_for_participants(
+            call_id,
+            binding_id,
+            AdmissionRequest::fixture(call_id, &[]),
+        )
+        .await
     }
 
     pub(crate) async fn admit_exact_for_participants(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
     ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
@@ -1072,7 +1090,7 @@ impl CallBindingManager {
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
-                identities,
+                request,
             )
         };
         let binding = match admit().await {
@@ -1086,15 +1104,42 @@ impl CallBindingManager {
         binding.ok_or(CallBindingManagerError::NoBinding)
     }
 
-    /// Final authorized token publication must remain within the exact
-    /// tenant database transaction, not only a process-local router lock.
-    /// An end/rebind on another replica cannot overtake these events before
-    /// they are committed and returned to signaling.
     pub(crate) async fn publish_for_participants<T: Send + 'static>(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
         identities: &[Identity],
+        subjects: &[AuthorizedParticipant],
+        apply: impl FnOnce(
+                Arc<dyn waddle_sfu::SfuService>,
+                Result<(), CallsDenial>,
+                Vec<ActiveNotice>,
+            ) -> Option<T>
+            + Send
+            + 'static,
+    ) -> Result<Option<T>, CallBindingManagerError> {
+        self.publish_admission(
+            call_id,
+            binding_id,
+            AdmissionRequest {
+                identities,
+                gate: AdmissionGate::Direct,
+            },
+            subjects,
+            apply,
+        )
+        .await
+    }
+
+    /// Final authorized token publication must remain within the exact
+    /// tenant database transaction, not only a process-local router lock.
+    /// An end/rebind on another replica cannot overtake these events before
+    /// they are committed and returned to signaling.
+    pub(crate) async fn publish_admission<T: Send + 'static>(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+        request: AdmissionRequest<'_>,
         subjects: &[AuthorizedParticipant],
         apply: impl FnOnce(
                 Arc<dyn waddle_sfu::SfuService>,
@@ -1119,7 +1164,7 @@ impl CallBindingManager {
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
-                identities,
+                request,
                 TokenAdmissions {
                     subjects,
                     participant_limit,
@@ -1185,6 +1230,21 @@ impl CallBindingManager {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         Ok(entry.authority.waiting_room(binding).await?)
+    }
+
+    pub(crate) async fn marker_waiting_room(
+        &self,
+        call: CallId,
+        room: BareJid,
+        account: BareJid,
+        standing: AccountStanding,
+    ) -> Result<Option<WaitingRoomRefusal>, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &call)?;
+        Ok(entry
+            .store
+            .marker_waiting_room(call, room, entry.account_domain.clone(), account, standing)
+            .await?)
     }
 
     pub(crate) async fn raise_waiting_room(
@@ -1411,6 +1471,21 @@ impl CallBindingManager {
                 jti_hash,
                 crate::time::now_ms(),
             )
+            .await?)
+    }
+
+    pub(crate) async fn eject_waiting_participant(
+        &self,
+        binding: &CallBinding,
+        identity: &Identity,
+        evidence: &ObservedCallSids,
+        standing: AccountStanding,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry
+            .authority
+            .eject_waiting_participant(binding, identity, evidence, standing)
             .await?)
     }
 

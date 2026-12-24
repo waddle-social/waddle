@@ -19,6 +19,7 @@ use waddle_server::call_binding::{CallBindingStore, ProviderDescriptor};
 use waddle_server::call_binding_authority::CallBindingAuthority;
 use waddle_server::call_binding_runtime::CallBindingManager;
 use waddle_server::call_teardown_outbox::CallTeardownOutboxStore;
+use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::config::MultiTenantConfig;
 use waddle_server::db::Database;
 use waddle_server::server::tenancy_bootstrap::{TenantManifestSpec, TenantSfuSpec};
@@ -1044,7 +1045,10 @@ async fn end_all_is_tenant_scoped_and_uses_each_calls_provider() {
         .bind_authorized_with_actor(
             &room_call,
             now,
-            &[],
+            AdmissionRequest {
+                identities: &[],
+                gate: AdmissionGate::Room(AccountStanding::Moderator),
+            },
             &AuditActor::Service(AuditService::SignalingCleanup),
             None,
         )

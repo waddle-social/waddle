@@ -10,6 +10,7 @@ mod slow_hangup;
 mod viewer_admission;
 mod visitor_hosts;
 mod visitor_room_calls;
+mod waiting_room_gate;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -82,6 +83,7 @@ struct CountingAdmin {
     room_lists: AtomicUsize,
     room_lookups: AtomicUsize,
     occupancy_probes: AtomicUsize,
+    removed: std::sync::Mutex<Vec<Identity>>,
     /// What the provider lists; empty unless a test sets it.
     rooms: std::sync::Mutex<Vec<ListedRoom>>,
     live: std::sync::Mutex<std::collections::HashMap<CallId, Vec<waddle_sfu::LiveParticipant>>>,
@@ -125,15 +127,51 @@ impl LiveKitAdmin for CountingAdmin {
     fn lookup_room<'a>(
         &'a self,
         _site: AdminCallSite,
-        _: &'a CallId,
+        call: &'a CallId,
     ) -> AdminFuture<'a, Option<ListedRoom>> {
-        Box::pin(async {
+        Box::pin(async move {
             self.room_lookups.fetch_add(1, Ordering::SeqCst);
-            Ok(None)
+            Ok(self
+                .rooms
+                .lock()
+                .expect("rooms")
+                .iter()
+                .find(|room| room.name.as_waddle() == Some(call))
+                .cloned())
         })
     }
 
-    accept_admin_mutations!();
+    fn remove_participant<'a>(
+        &'a self,
+        _: AdminCallSite,
+        call: &'a CallId,
+        identity: &'a Identity,
+    ) -> AdminFuture<'a, ()> {
+        Box::pin(async move {
+            self.removed
+                .lock()
+                .expect("removals")
+                .push(identity.clone());
+            if let Some(participants) = self.live.lock().expect("live").get_mut(call) {
+                participants.retain(|participant| &participant.identity != identity);
+            }
+            Ok(())
+        })
+    }
+
+    fn delete_room<'a>(&'a self, _: AdminCallSite, _: &'a CallId) -> AdminFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn update_participant<'a>(
+        &'a self,
+        _: AdminCallSite,
+        _: &'a CallId,
+        _: &'a Identity,
+        _: waddle_sfu::MediaCapabilities,
+    ) -> AdminFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
 
     fn room_publications<'a>(
         &'a self,

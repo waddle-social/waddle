@@ -1,0 +1,151 @@
+//! The waiting-room gate and the accounts admitted for one call.
+
+use jid::{BareJid, DomainPart};
+use waddle_sfu::{CallRoomOwner, Identity};
+use waddle_xmpp::muc::WaitingRoomLevel;
+
+use crate::call_binding::{
+    BindingId, CallBinding, CallBindingError, CallBindingStore, CallWaitingRoom,
+};
+use crate::db::WriteTransaction;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountStanding {
+    Moderator,
+    OwnTenant,
+    LastingRole,
+    None,
+}
+
+/// A room request carries its account standing. A direct call has no room
+/// or standing.
+#[derive(Debug, Clone, Copy)]
+pub enum AdmissionGate {
+    Direct,
+    Room(AccountStanding),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct AdmissionRequest<'a> {
+    pub identities: &'a [Identity],
+    pub gate: AdmissionGate,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl<'a> AdmissionRequest<'a> {
+    pub(crate) fn fixture(call: &waddle_sfu::CallId, identities: &'a [Identity]) -> Self {
+        let gate = match CallRoomOwner::parse(call.as_str()) {
+            Some(CallRoomOwner::MucRoom(_)) => AdmissionGate::Room(AccountStanding::Moderator),
+            _ => AdmissionGate::Direct,
+        };
+        Self { identities, gate }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum WaitingRoomRefusal {
+    #[error("You need a moderator to admit you.")]
+    KnockRequired,
+    #[error("The waiting room prevents you from starting this call.")]
+    HeldBeforeStart,
+    #[error("Only room moderators can join this call.")]
+    RoomNotOnRecord,
+}
+
+impl AdmissionGate {
+    pub(crate) fn check(
+        self,
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        tenant: &DomainPart,
+        identities: &[Identity],
+        live: bool,
+    ) -> Result<(), CallBindingError> {
+        match (self, CallRoomOwner::parse(binding.call_id.as_str())) {
+            (Self::Direct, Some(CallRoomOwner::Initiator(_))) => Ok(()),
+            (Self::Room(standing), Some(CallRoomOwner::MucRoom(_))) => {
+                let level = CallBindingStore::waiting_room(tx, binding, tenant)?;
+                for identity in identities {
+                    if let Some(refusal) = refusal(
+                        tx,
+                        level,
+                        Some(binding.id),
+                        &identity.as_jid().to_bare(),
+                        standing,
+                        live && binding.termination_requested_at_ms.is_none(),
+                    )? {
+                        return Err(refusal.into());
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(CallBindingError::InvalidRecord),
+        }
+    }
+
+    /// Record the account after a room credential updates its registration.
+    pub(crate) fn remember(
+        self,
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+        identity: &Identity,
+        now_ms: i64,
+    ) -> Result<(), CallBindingError> {
+        if matches!(self, Self::Room(_)) {
+            let account = identity.as_jid().to_bare();
+            tx.execute(
+                "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms) \
+                 VALUES (?, ?, 'admitted', ?) ON CONFLICT (binding_id, account) DO NOTHING",
+                crate::db_params![binding.to_string(), account.as_str(), now_ms],
+            )?;
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn refusal(
+    tx: &mut WriteTransaction<'_, '_>,
+    level: CallWaitingRoom,
+    binding: Option<BindingId>,
+    account: &BareJid,
+    standing: AccountStanding,
+    live: bool,
+) -> Result<Option<WaitingRoomRefusal>, CallBindingError> {
+    let held = match (level, standing) {
+        (CallWaitingRoom::NotARoomCall, _) => return Ok(None),
+        (_, AccountStanding::Moderator) => return Ok(None),
+        (CallWaitingRoom::RoomNotOnRecord, _) => {
+            return Ok(Some(WaitingRoomRefusal::RoomNotOnRecord));
+        }
+        (CallWaitingRoom::Level(WaitingRoomLevel::Off), _) => false,
+        (CallWaitingRoom::Level(WaitingRoomLevel::Outsiders), standing) => {
+            standing == AccountStanding::None
+        }
+        (CallWaitingRoom::Level(WaitingRoomLevel::Everyone), _) => true,
+    };
+    if !held {
+        return Ok(None);
+    }
+    if let Some(binding) = binding {
+        if admitted(tx, binding, account)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(if live {
+        WaitingRoomRefusal::KnockRequired
+    } else {
+        WaitingRoomRefusal::HeldBeforeStart
+    }))
+}
+
+pub(crate) fn admitted(
+    tx: &mut WriteTransaction<'_, '_>,
+    binding: BindingId,
+    account: &BareJid,
+) -> Result<bool, CallBindingError> {
+    let mut rows = tx.query(
+        "SELECT 1 FROM call_waiting_room WHERE binding_id=? AND account=? AND state='admitted'",
+        crate::db_params![binding.to_string(), account.as_str()],
+    )?;
+    Ok(rows.next_row().is_some())
+}

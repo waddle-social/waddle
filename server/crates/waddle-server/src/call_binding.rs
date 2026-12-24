@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use jid::{DomainPart, FullJid};
+use jid::{BareJid, DomainPart, FullJid};
 use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
 use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid, WebsocketUrl};
@@ -13,6 +13,7 @@ use waddle_xmpp::muc::WaitingRoomLevel;
 
 use crate::audit_trail::{AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin};
 use crate::call_teardown_outbox::CallTeardownIntentId;
+use crate::call_waiting_room::{refusal, AccountStanding, AdmissionGate, WaitingRoomRefusal};
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction, WriteTransaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_sfu::{validate_dedicated_sfu_spec, validate_sfu_endpoint};
@@ -292,6 +293,8 @@ pub enum WaitingRoomRaise {
 #[derive(Debug, thiserror::Error)]
 pub enum CallBindingError {
     #[error(transparent)]
+    WaitingRoom(#[from] WaitingRoomRefusal),
+    #[error(transparent)]
     Database(#[from] DatabaseError),
     #[error("invalid SFU generation descriptor")]
     InvalidDescriptor,
@@ -457,7 +460,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<CallBinding, CallBindingError> {
-        Self::bind_for_participants(tx, call_id, now_ms, &[], None)
+        Self::bind_for_participants(tx, call_id, now_ms, &[], None, None)
     }
 
     /// `room_limit` is the most calls the owning tenant may have in progress
@@ -471,9 +474,10 @@ impl CallBindingStore {
         now_ms: i64,
         identities: &[Identity],
         room_limit: Option<u32>,
+        gate: Option<(AdmissionGate, &DomainPart)>,
     ) -> Result<CallBinding, CallBindingError> {
         if let Some(existing) =
-            Self::admit_existing_for_participants(tx, call_id, now_ms, identities)?
+            Self::admit_existing_for_participants(tx, call_id, now_ms, identities, gate)?
         {
             return Ok(existing);
         }
@@ -511,7 +515,7 @@ impl CallBindingStore {
             "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES (?, ?, ?, ?, ?)",
             crate::db_params![id.to_string(), call_id.as_str(), provider.id.to_string(), now_ms, now_ms],
         )?;
-        Ok(CallBinding {
+        let binding = CallBinding {
             id,
             call_id: call_id.clone(),
             provider_id: provider.id,
@@ -520,7 +524,11 @@ impl CallBindingStore {
             termination_requested_at_ms: None,
             observed_room_sid: None,
             last_admitted_at_ms: now_ms,
-        })
+        };
+        if let Some((gate, tenant)) = gate {
+            gate.check(tx, &binding, tenant, identities, false)?;
+        }
+        Ok(binding)
     }
 
     /// Admit only an existing incumbent in this write transaction. This
@@ -531,7 +539,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingError> {
-        Self::admit_existing_for_participants(tx, call_id, now_ms, &[])
+        Self::admit_existing_for_participants(tx, call_id, now_ms, &[], None)
     }
 
     /// Resource changes, stream resumption and provider restarts do not
@@ -570,6 +578,42 @@ impl CallBindingStore {
             return Ok(CallWaitingRoom::NotARoomCall);
         };
         decode_waiting_room(tx.query(WAITING_ROOM_SQL, params)?)
+    }
+
+    pub(crate) async fn marker_waiting_room(
+        &self,
+        call: CallId,
+        room: BareJid,
+        tenant: DomainPart,
+        account: BareJid,
+        standing: AccountStanding,
+    ) -> Result<Option<WaitingRoomRefusal>, CallBindingError> {
+        self.db
+            .write(move |tx| {
+                let binding = first_binding(
+                    tx.query(&active_binding_sql(), crate::db_params![call.as_str()])?,
+                )?
+                .filter(|binding| binding.termination_requested_at_ms.is_none());
+                let level = match &binding {
+                    Some(binding) => Self::waiting_room(tx, binding, &tenant)?,
+                    None => {
+                        let params = crate::db_params![
+                            tenant.as_str(),
+                            waddle_xmpp::parse_managed_room_jid(&room),
+                        ];
+                        decode_waiting_room(tx.query(ROOM_WAITING_ROOM_SQL, params)?)?
+                    }
+                };
+                refusal(
+                    tx,
+                    level,
+                    binding.as_ref().map(|binding| binding.id),
+                    &account,
+                    standing,
+                    binding.is_some(),
+                )
+            })
+            .await
     }
 
     /// [`Self::waiting_room`] outside a transaction.
@@ -689,6 +733,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
         identities: &[Identity],
+        gate: Option<(AdmissionGate, &DomainPart)>,
     ) -> Result<Option<CallBinding>, CallBindingError> {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
@@ -710,6 +755,9 @@ impl CallBindingStore {
             if Self::locked_out(tx, existing.id, identity)? {
                 return Err(CallBindingError::CallLocked);
             }
+        }
+        if let Some((gate, tenant)) = gate {
+            gate.check(tx, &existing, tenant, identities, true)?;
         }
         let blocked = operation_blocks_admission(
             tx.query(
@@ -1236,6 +1284,8 @@ fn provider_by_id_sql() -> String {
     format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?")
 }
 
+const ROOM_WAITING_ROOM_SQL: &str =
+    "SELECT NULL, (SELECT waiting_room_level FROM channels WHERE tenant_id=? AND id=?)";
 const WAITING_ROOM_SQL: &str = "SELECT call.waiting_room_raise, room.waiting_room_level \
      FROM call_sfu_bindings AS call \
      LEFT JOIN channels AS room ON room.tenant_id=? AND room.id=? WHERE call.binding_id=?";

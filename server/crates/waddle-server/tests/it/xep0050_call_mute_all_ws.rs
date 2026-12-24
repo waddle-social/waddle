@@ -4,6 +4,7 @@
 use jid::Jid;
 use minidom::Element;
 use waddle_server::audit_trail::AuditActor;
+use waddle_server::call_waiting_room::{AdmissionGate, AdmissionRequest};
 use waddle_sfu::{CallId, Identity};
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
@@ -82,10 +83,13 @@ async fn mute_all_is_offered_only_to_live_room_moderators() {
         .bind_authorized_with_actor(
             &direct_call,
             waddle_server::time::now_ms(),
-            &[
-                Identity::from_jid(alice_jid.clone()),
-                Identity::from_jid(full_jid(&bob)),
-            ],
+            AdmissionRequest {
+                identities: &[
+                    Identity::from_jid(alice_jid.clone()),
+                    Identity::from_jid(full_jid(&bob)),
+                ],
+                gate: AdmissionGate::Direct,
+            },
             &AuditActor::Participant(member(&alice_jid, None)),
             None,
         )

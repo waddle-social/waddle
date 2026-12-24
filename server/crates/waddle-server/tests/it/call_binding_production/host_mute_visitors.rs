@@ -85,7 +85,7 @@ async fn co_hosted_tenant_owner_cannot_execute_another_tenants_room_command() {
 #[tokio::test]
 async fn co_hosted_visitor_is_muted_notified_and_audited_by_the_owning_tenant() {
     let (fixture, visitor_db, provider) = setup().await;
-    let mut alice = fixture.creator().await;
+    let mut alice = fixture.creator_with_waiting_room_off().await;
     join_call(&mut alice, "co-hosted-visitor-mute-all").await;
     let mut visitor = Client(fixture.client_at(VISITOR_TENANT, "bob").await);
     let room = room();

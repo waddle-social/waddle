@@ -1,8 +1,11 @@
 # Waiting-room level
 
-Who waits for a moderator before entering a room's call (#3336). This server
-stores, shows and raises the level. Nothing holds anyone yet: the gate that
-applies it is #1561.
+Who waits for a moderator before entering a room's call (#3336).
+
+Status: The server stores, shows, and raises the level. The waiting-room gate
+applies it to room-call admission, preparing and active Muji presence, and SFU
+join reports for unadmitted participants. Admission lasts for the call binding
+and remains subject to removal and locking.
 
 | Level | Who waits |
 | --- | --- |

@@ -35,7 +35,7 @@ use crate::visitor_standings::changes::{home_lineage, room_principals};
 use crate::visitor_standings::{BoundRoom, BoundStanding, StandingBinding, VisitorStandingStore};
 
 /// Longest a room actor takes to say how it seats an occupant.
-const ROOM_ASK_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const ROOM_ASK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What an account's stored standing in a room comes to.
 #[derive(Clone, Debug, PartialEq, Eq)]

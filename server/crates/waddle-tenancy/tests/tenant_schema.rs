@@ -31,6 +31,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "call_sfu_bindings",
     "call_sfu_providers",
     "call_teardown_outbox",
+    "call_waiting_room",
     "channel_space_links",
     "channels",
     "clustering_muc_admin_receipts",
@@ -2368,4 +2369,67 @@ async fn a_version_nineteen_database_gains_the_bindings_of_visitors_standings() 
         );
     }
     db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn v21_keeps_exact_waiting_room_accounts_until_the_binding_ends() {
+    let dir = TempDir::new().expect("temporary directory");
+    let path = dir.path().join("v20.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let old = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(20),
+    )
+    .await
+    .expect("open v20");
+    for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
+        old.execute(sql, tenant_params![]).await.expect("seed v20");
+    }
+    old.close().await.expect("close v20");
+
+    let opts = || TenantDbOptions::default().with_expected_schema_version(21);
+    let db = TenantDb::open(&path, opts()).await.expect("migrate to v21");
+    let (fresh, _) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&db).await, schema_shape(&fresh).await);
+
+    const INSERT: &str =
+        "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms) VALUES (?, ?, ?, ?)";
+    for account in ["alice@example", "Alice@example"] {
+        db.execute(INSERT, tenant_params!["binding", account, "admitted", 30])
+            .await
+            .expect("admit exact account");
+    }
+    for (binding, account, state, time) in [
+        ("binding", "alice@example", "admitted", 30),
+        ("binding", "alice@example/web", "admitted", 30),
+        ("binding", "", "admitted", 30),
+        ("binding", "bob@example", "unknown", 30),
+        ("binding", "bob@example", "admitted", -1),
+        ("missing", "bob@example", "admitted", 30),
+    ] {
+        assert!(db
+            .execute(INSERT, tenant_params![binding, account, state, time])
+            .await
+            .is_err());
+    }
+
+    db.close().await.expect("close");
+    let db = TenantDb::open(&path, opts()).await.expect("reopen v21");
+    assert_eq!(count(&db, "call_waiting_room").await, 2);
+    db.execute(
+        "UPDATE call_sfu_bindings SET ended_at_ms=31, end_reason='completed' WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("end call");
+    assert_eq!(count(&db, "call_waiting_room").await, 0);
+    assert!(db
+        .execute(
+            INSERT,
+            tenant_params!["binding", "alice@example", "admitted", 32]
+        )
+        .await
+        .is_err());
 }

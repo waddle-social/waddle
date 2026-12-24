@@ -924,7 +924,7 @@ async fn an_administrator_taken_off_the_manifest_leaves_a_members_only_room_and_
     let mut administered = owner_trusting(&[HOME]);
     administered.admins = vec![BOB.to_owned()];
     let visit = Visit::start(&administered).await;
-    let mut alice = Client(visit.fixture.creator().await);
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
     store_owner(&visit, BOB).await;
     let configured = alice.iq("set", ROOM, "private", members_only_form()).await;
     assert_eq!(configured.attr("type"), Some("result"), "{configured:?}");

@@ -6,6 +6,7 @@ use std::time::Duration;
 use waddle_server::audit_trail::{AuthorizedParticipant, RoomOccupant};
 use waddle_server::call_binding::{BindingEndReason, CallBinding, CallBindingError};
 use waddle_server::call_binding_authority::CallBindingAuthorityError;
+use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::db::Database;
 use waddle_server::test_support::{
     drain_bound_call_teardown_at, drain_terminal_muji_at_admission,
@@ -86,7 +87,15 @@ async fn lock_and_reconnect_eligibility_survive_reopening_the_database() {
     );
     let newcomer = Identity::from_jid("bob@example.com/web".parse().expect("new account"));
     assert!(authority
-        .admit_exact_for_participants(&call, binding.id, now_ms(), &[returning])
+        .admit_exact_for_participants(
+            &call,
+            binding.id,
+            now_ms(),
+            AdmissionRequest {
+                identities: &[returning],
+                gate: AdmissionGate::Room(AccountStanding::Moderator)
+            }
+        )
         .await
         .expect("returning account can reconnect from another device")
         .is_some());
@@ -96,7 +105,10 @@ async fn lock_and_reconnect_eligibility_survive_reopening_the_database() {
                 &call,
                 binding.id,
                 now_ms(),
-                std::slice::from_ref(&newcomer)
+                AdmissionRequest {
+                    identities: std::slice::from_ref(&newcomer),
+                    gate: AdmissionGate::Room(AccountStanding::Moderator)
+                }
             )
             .await,
         Err(CallBindingAuthorityError::Store(
@@ -129,7 +141,15 @@ async fn a_locked_call_ends_without_locking_the_next_call_in_the_room() {
         .expect("subsequent call");
     assert_ne!(successor.id, binding.id);
     assert!(authority
-        .admit_exact_for_participants(&call, successor.id, now_ms(), &[newcomer])
+        .admit_exact_for_participants(
+            &call,
+            successor.id,
+            now_ms(),
+            AdmissionRequest {
+                identities: &[newcomer],
+                gate: AdmissionGate::Room(AccountStanding::Moderator)
+            }
+        )
         .await
         .expect("lock ended with call")
         .is_some());
@@ -159,7 +179,15 @@ async fn a_lock_that_wins_after_initial_admission_prevents_token_publication() {
         .await
         .expect("restore audit");
     assert!(authority
-        .admit_exact_for_participants(call, binding.id, now_ms(), people)
+        .admit_exact_for_participants(
+            call,
+            binding.id,
+            now_ms(),
+            AdmissionRequest {
+                identities: people,
+                gate: AdmissionGate::Room(AccountStanding::Moderator)
+            }
+        )
         .await
         .expect("failed lock did not take effect")
         .is_some());
@@ -182,7 +210,10 @@ async fn a_lock_that_wins_after_initial_admission_prevents_token_publication() {
             call,
             binding.id,
             now_ms(),
-            people,
+            AdmissionRequest {
+                identities: people,
+                gate: AdmissionGate::Room(AccountStanding::Moderator),
+            },
             &[subject],
             || -> Option<()> { panic!("the token mint must never run") },
         )
@@ -287,7 +318,15 @@ async fn a_room_moderator_outside_a_locked_call_can_still_join_it() {
         .expect("binding");
     let phone = Identity::from_jid("bob@example.com/phone".parse().expect("device"));
     assert!(authority
-        .admit_exact_for_participants(&call, binding.id, now_ms(), &[phone])
+        .admit_exact_for_participants(
+            &call,
+            binding.id,
+            now_ms(),
+            AdmissionRequest {
+                identities: &[phone],
+                gate: AdmissionGate::Room(AccountStanding::Moderator)
+            }
+        )
         .await
         .expect("moderator's other device")
         .is_some());
