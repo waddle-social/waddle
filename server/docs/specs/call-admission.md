@@ -67,8 +67,11 @@ An IQ `get` with `<knock/>` reads the state without knocking: `waiting`,
 Knocking again while waiting, from the same or another device, moves the wait to
 that device: the answer goes there. The expiry stays.
 
+The first row that applies decides:
+
 | Situation | Answer |
 | --- | --- |
+| Too many requests | `<policy-violation/>`, type `wait` |
 | Could not enter the room (banned, members-only, void standing, visitors off) | The error a join would get; no moderator is told |
 | No live call, or a room without a catalog row | `<item-not-found/>` |
 | The call is locked, or a moderator removed the account from it | `<forbidden/>` with the text a join gets |
@@ -76,10 +79,9 @@ that device: the answer goes there. The expiry stays.
 | Denied 3 times in this call | `<not-allowed/>` |
 | Started to wait 3 times in the last 15 minutes of this call | `<policy-violation/>`, type `wait` |
 | 50 people already wait | `<resource-constraint/>`, type `wait` |
-| Too many requests | `<policy-violation/>`, type `wait` |
 
-Whether the account may enter is decided first, so that somebody who may not
-learns nothing about the call.
+The rate limit is charged before anything is read. Whether the account may enter
+is decided next, so that somebody who may not learns nothing about the call.
 
 A Jingle `session-initiate` of a held person is refused with `<forbidden/>`. While
 the call is live it carries the application condition
