@@ -209,6 +209,13 @@ async fn xep_0045_visitor_voice_request_reaches_moderators_as_an_approval_form()
         message.attr("to"),
         Some(format!("{ADMIN}@{DOMAIN}/voice-admin").as_str())
     );
+    // XEP-0421 §Business Rules: a message the room sends carries an occupant-id.
+    assert!(
+        message
+            .children()
+            .any(|child| child.name() == "occupant-id" && child.ns() == "urn:xmpp:occupant-id:0"),
+        "the approval form carries the room's occupant-id: {message:?}"
+    );
     assert_ne!(message.attr("type"), Some("error"));
     let form = message
         .children()
