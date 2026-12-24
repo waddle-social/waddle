@@ -96,13 +96,15 @@ extension SessionCoordinator {
         var submission = stage
         if let choice {
             guard stage.removalChoices.contains(choice) else { throw PortError.invalidRequest }
-            guard await roomHostCommands(for: call).contains(.remove) else {
+            do {
+                guard try await offeredHostCommands(for: call).contains(.remove) else { throw PortError.rejected }
+            } catch {
                 if !Task.isCancelled, calls.state == .inGroup(call) {
                     _ = try? await submitExtensionCommand(
                         RoomHostCommand.remove.command(in: call.room), continuing: stage, action: .cancel, room: nil
                     )
                 }
-                throw PortError.rejected
+                throw error
             }
             submission.form = stage.form?.setting([choice.value], for: "participant")
         }
