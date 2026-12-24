@@ -27,8 +27,9 @@ Guests do not exist yet (#1574). They are held at every level (#1578).
 - **A held person starts no call.** With no live call there is nobody to ask, so
   the request is refused and nothing is started. The same goes for the call
   marker: a preparing or active `<muji/>` in the presence of a held person is
-  refused, unless that device is in the call. Clearing the marker is always
-  accepted.
+  refused, unless that device is in the call. The presence error is the one the
+  Jingle request would get, `<knock-required/>` included, because XEP-0272 sends
+  the marker first. Clearing the marker is always accepted.
 - **Where the standing comes from.** The affiliation the room stores for the
   account, as `room_standing` counts it, for occupants and knockers alike. It is
   read for the request, just before the admission transaction. An account whose
@@ -70,6 +71,7 @@ that device: the answer goes there. The expiry stays.
 | The call is locked, or a moderator removed the account from it | `<forbidden/>` with the text a join gets |
 | Already waiting | `waiting` with the same `expires`; nobody is told again |
 | Denied 3 times in this call | `<not-allowed/>` |
+| Started to wait 3 times in the last 15 minutes of this call | `<policy-violation/>`, type `wait` |
 | 50 people already wait | `<resource-constraint/>`, type `wait` |
 | Too many requests | `<policy-violation/>`, type `wait` |
 
@@ -88,15 +90,16 @@ its disco#info, to visitors only while the tenant lets them into its calls.
 
 A knock, a withdrawal and a read by an account of another tenant of this process
 go to the room's tenant, beside the host commands
-(`visitor_host_commands::answer`): offered only while that tenant lets visitors
-into its calls, stamped with the bound address, and charged to the visitor before
-they cost the owner a read. `admit` and `deny` join the commands a visiting
+(`visitor_host_commands::answer`), stamped with the bound address and charged to
+the visitor before they cost the owner a read. While that tenant keeps visitors
+out of its calls, each is answered with the `<forbidden/>` a visitor's call request
+gets. `admit` and `deny` join the commands a visiting
 moderator may run. The visitor's own tenant is not asked. A stream from another
 server reaches none of this.
 
-A replica that does not hold the room answers as it does for the other room
-commands: they are not offered there. A knock is answered `<service-unavailable/>`,
-type `wait`.
+A deployment is one process (`server/charts/waddle-server/README.md`), so nothing
+here is relayed between replicas. If the process does not hold the room, a knock
+is answered `<service-unavailable/>`, type `wait`.
 
 ## Answering
 
@@ -129,14 +132,20 @@ Personal notices (`urn:waddle:call-notice:0`), sent from the room's bare JID.
 A moderator who enters the room while somebody waits is told as well. The body of
 `admission-unanswered` says that nobody was available. If the person is no longer
 held when the knock times out, because the level or its role changed, it gets
-`admission-granted` instead.
+`admission-granted` instead. The same two notices, `admission-granted` and
+`knock-closed`, are owed when the account passes the gate from another device
+while it waits.
+
+An owed notice is tried until it is delivered or 5 minutes have passed.
 
 ## Limits
 
 - A knock waits for 5 minutes.
 - An account has one waiting knock per call, whatever its devices. After 3
-  denials in one call it may not knock again in it. A knock nobody answered
-  counts for nothing: a moderator may arrive later.
+  denials in one call it may not knock again in it.
+- An account may start to wait 3 times in 15 minutes, however the earlier waits
+  ended, so that knocking and withdrawing cannot flood the moderators. Nobody is
+  locked out for the rest of the call by waits that went unanswered.
 - 50 people may wait for one call.
 - Every knock is charged to the rate limiter that room-call requests use, before
   it costs a read.
@@ -145,8 +154,8 @@ held when the knock times out, because the level or its role changed, it gets
 
 `call_waiting_room`, in the owning tenant's database (tenant schema v21), one row
 per call and account, compared exactly: the device that waits, `waiting`,
-`admitted`, `denied`, `expired` or `withdrawn`, the count of denials, the expiry,
-and whether its last notice is still owed. An account that passes the gate without
+`admitted`, `denied`, `expired` or `withdrawn`, the count of denials, the
+starts of its last waits, the expiry, and the notices still owed. An account that passes the gate without
 knocking gets an `admitted` row in the transaction that commits its admission. It
 is a table of its own because `call_admission` holds one decision per account, and
 an unlock deletes its `admitted` rows.
@@ -154,7 +163,7 @@ an unlock deletes its `admitted` rows.
 It survives a restart and is shared by every replica. The expiry is read with the
 row, so a late timer admits nobody. A pass of the call maintenance expires waits
 and sends owed notices. When the call ends, everybody who still waits is owed
-`admission-call-ended`; the rows go once that is sent.
+`admission-call-ended`; the rows go once that is sent or given up.
 
 The gate is part of the admission transaction that lock and removal are read in.
 A caller says what the account is (moderator, own tenant, lasting role or none)
