@@ -64,7 +64,7 @@ fn command_result_to_stanza(
             next_cursor,
             notes,
         } => {
-            let mut command = Command::new(node.to_owned());
+            let mut command = Command::new(node.to_owned()).with_lang(RESPONSE_LANG);
             command.status = Some(CommandStatus::Completed);
             command.session_id = response_session_id.or(session_id);
             command.form = Some(form);
@@ -359,4 +359,47 @@ fn exact_bare_muc_room_target(
         let bare = jid.to_bare();
         (jid.resource().is_none() && bare.domain().as_str() == muc_domain).then_some(bare)
     })
+}
+
+#[cfg(test)]
+mod lang_tests {
+    use super::*;
+    use waddle_xmpp::xep::xep0004::{DataForm, FormType};
+
+    /// XEP-0050 §2.4: responder-authored command text names its language,
+    /// whichever status the result carries.
+    #[test]
+    fn a_paged_completed_result_names_its_language() {
+        let request = xmpp_parsers::iq::Iq::Set {
+            from: Some("alice@example.com/web".parse().expect("jid")),
+            to: Some("example.com".parse().expect("jid")),
+            id: "cmd-1".to_string(),
+            payload: minidom::Element::bare("command", "http://jabber.org/protocol/commands"),
+        };
+        let stanza = command_result_to_stanza(
+            &request,
+            "node",
+            None,
+            CommandResult::CompletedPage {
+                session_id: None,
+                form: DataForm::new(FormType::Result),
+                next_cursor: None,
+                notes: Vec::new(),
+            },
+        );
+        let Stanza::Iq(iq) = stanza else {
+            panic!("an iq result");
+        };
+        let xmpp_parsers::iq::Iq::Result {
+            payload: Some(command),
+            ..
+        } = *iq
+        else {
+            panic!("a result with a command payload");
+        };
+        assert_eq!(
+            command.attr_ns(&minidom::rxml::Namespace::XML, "lang"),
+            Some(RESPONSE_LANG)
+        );
+    }
 }
