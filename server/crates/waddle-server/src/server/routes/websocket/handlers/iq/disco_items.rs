@@ -982,7 +982,9 @@ fn page_disco_items<'a>(
             .map(|index| index as usize),
     );
     let page = &items[start..end];
-    if request.is_none() && page.len() == total && complete {
+    if (request.is_none() && page.len() == total && complete) || (total == 0 && complete) {
+        // XEP-0059 §2.2: no items whatsoever in the full result set is an
+        // empty wrapper element, not a `<set/>`.
         return (page, None);
     }
     let mut response = RsmResponse::new();
@@ -1047,7 +1049,9 @@ pub(crate) fn page_listing(
     );
     let partial = end - start < total || !complete;
     let page: Vec<Item> = items.into_iter().skip(start).take(end - start).collect();
-    if rsm.is_none() && !partial {
+    if (rsm.is_none() && !partial) || (total == 0 && complete) {
+        // XEP-0059 §2.2: no items whatsoever in the full result set is an
+        // empty wrapper element, not a `<set/>`.
         return (page, None);
     }
     let set = SetResult {
@@ -1892,5 +1896,48 @@ impl ChannelBackedRooms {
         }
         candidates.retain(|room_jid| !backed.contains(room_jid));
         true
+    }
+}
+
+#[cfg(test)]
+mod empty_set_tests {
+    use super::*;
+
+    fn paging_request() -> SetQuery {
+        SetQuery {
+            max: Some(10),
+            after: None,
+            before: None,
+            index: None,
+        }
+    }
+
+    /// XEP-0059 §2.2: nothing in the full result set is an empty wrapper,
+    /// whatever the request asked.
+    #[test]
+    fn a_complete_empty_listing_carries_no_set() {
+        let (page, set) = page_listing(Vec::new(), Some(&paging_request()), 50, true, |item| {
+            item.jid.as_str()
+        });
+        assert!(page.is_empty());
+        assert!(set.is_none(), "{set:?}");
+    }
+
+    /// A listing that may have left items out still says so.
+    #[test]
+    fn an_incomplete_empty_listing_keeps_its_set() {
+        let (_, set) = page_listing(Vec::new(), Some(&paging_request()), 50, false, |item| {
+            item.jid.as_str()
+        });
+        assert!(set.is_some());
+    }
+
+    #[test]
+    fn a_complete_empty_disco_list_carries_no_set() {
+        let (page, set) = page_disco_items(&[], Some(&RsmRequest::default()), 50, true, |item| {
+            item.jid.as_str()
+        });
+        assert!(page.is_empty());
+        assert!(set.is_none(), "{set:?}");
     }
 }
