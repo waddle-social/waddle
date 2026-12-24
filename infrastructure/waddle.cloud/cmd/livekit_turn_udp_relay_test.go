@@ -111,11 +111,16 @@ var livekitBaselineArgs = []string{"-f", livekitBaselinePath, "--set", "apiKeys.
 // renderLivekitRelease runs Helm with only the caller's values and flags.
 func renderLivekitRelease(t *testing.T, release string, args ...string) (string, error) {
 	t.Helper()
+	return renderLivekitReleaseOf(t, livekitChartPath, release, args...)
+}
+
+func renderLivekitReleaseOf(t *testing.T, chart, release string, args ...string) (string, error) {
+	t.Helper()
 	helm, err := exec.LookPath("helm")
 	if err != nil {
 		t.Skip("helm not on PATH; skipping chart-render test")
 	}
-	cmd := append([]string{"template", release, livekitChartPath, "--namespace", livekitTestNamespace}, args...)
+	cmd := append([]string{"template", release, chart, "--namespace", livekitTestNamespace}, args...)
 	out, err := exec.Command(helm, cmd...).CombinedOutput()
 	return string(out), err
 }

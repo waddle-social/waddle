@@ -442,6 +442,14 @@ JIDs. Both issues must be resolved before remote grants can be used.
   remote senders is its own reviewed change that updates the inventory and
   adds tests. Within an enabled service, host policy (D5) and D8 still decide
   each protected operation.
+- An account of another tenant of the same process is not a remote sender in
+  one respect: it can take part in the tenant's calls (ADR-0023, #3349). The
+  tenant's call mixer is offered to it while the tenant offers calls and lets
+  visitors in (`calls.visitorsEnabled`). Its presence in a room carries the
+  XEP-0272 call marker as a local member's does, whether or not the tenant
+  offers calls; with visitors off, the room refuses a new marker from it. No
+  S2S stream carries such a sender, so the enabled set above is unchanged for
+  other servers.
 - Within MUC and the Spaces service, what a remote sender sees and reaches
   follows the standard XMPP rules, with no per-room or per-Space opt-in for
   other servers (owner decision of 2026-12-06, which removed the earlier
@@ -494,6 +502,20 @@ JIDs. Both issues must be resolved before remote grants can be used.
   the member-level permissions, such as `read` and `send_message`, that the
   schema would otherwise derive from it; only a separate member-level grant
   gives that principal member-level access.
+- **Visitors** (#3349). An account of another tenant on the same server
+  process has no stream, so condition (b) has nothing to ask about: this
+  process authenticated the account, stamps its address, and refuses a real
+  stream that claims it. For a **room** of the tenant it visits, condition (b)
+  is replaced. A stored owner or admin standing counts when its home is a
+  trusted home of the owning tenant (condition (a)), and when the standing is
+  *bound* to that home: the owning tenant recorded, with the grant, the
+  lineage UUID of the home's own database. A tenant created later under the
+  same domain has another lineage and inherits nothing; the same tenant,
+  returning with its data, has its grants again. A moderator role is not
+  stored and has no binding; it needs condition (a) when it is given and each
+  time it is used. Nothing changes for real streams, except that a bound
+  standing never counts on one. Space roles of visitors are still not
+  honoured.
 - Remote administration between deployments is therefore possible: an
   operator lists another Waddle deployment as a trusted home, and that
   deployment's accounts can then hold owner, admin or manager grants and
@@ -512,7 +534,9 @@ JIDs. Both issues must be resolved before remote grants can be used.
   is an accepted, recorded limitation.
 - A trusted home is trusted for non-reuse. If it does reassign a JID, or its
   domain changes hands, the new holder may also inherit privileged grants and
-  room moderation; an operator who lists a home accepts that risk.
+  room moderation; an operator who lists a home accepts that risk. The binding
+  of a visitor's room standing covers a domain that changes hands between
+  tenants of one process, not a JID its home reassigns.
 - Waddle does not detect reassignment. When a reassignment is reported, a host
   administrator revokes the JID's grants through the revocation fence. Access
   for the new holder is a new grant, issued only after the administrator has

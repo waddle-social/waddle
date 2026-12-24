@@ -14,6 +14,8 @@ let _rustInputs = [
 	"rust-toolchain.toml",
 	"src/**",
 	"data/**",
+	// [patch.crates-io] livekit-net path dependency.
+	"vendor/**",
 	schema.#ModuleFiles & {paths: [
 		"flake.nix",
 		"flake.lock",
@@ -84,8 +86,11 @@ schema.#Project & {
 	}
 
 	tasks: {
+		// Evaluates the whole CUE module and compares the committed workflows, so it
+		// runs in the checkout: an execution root of declared inputs has no cue.mod.
 		checkCiDrift: schema.#Task & {
-			command: "cuenv"
+			hermetic: false
+			command:  "cuenv"
 			args: ["sync", "ci", "--check", "-p", "."]
 			inputs: ["env.cue", schema.#ModuleFiles & {paths: [".github/workflows/waddle-linux-default.yml", ".github/workflows/waddle-linux-pullrequest.yml", ".github/workflows/waddle-linux-queuechecks.yml"]}]
 		}

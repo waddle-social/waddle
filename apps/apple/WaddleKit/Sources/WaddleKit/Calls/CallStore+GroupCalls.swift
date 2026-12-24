@@ -280,9 +280,8 @@ extension CallStore {
             reportError("muji session terminate failed: no call service", epoch: epoch)
             return
         }
-        _ = await send(epoch: epoch, error: "muji session terminate failed") {
-            await port.sendGroupCallSessionTerminate(in: room, mixer: mixer, sid: sid)
-        }
+        let sent = await port.sendGroupCallSessionTerminate(in: room, mixer: mixer, sid: sid)
+        if !sent { owe(.room(room, sid: sid), error: "muji session terminate failed", epoch: epoch) }
     }
 
     /// The caller has already claimed the slot. The leave and the terminate

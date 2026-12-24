@@ -32,15 +32,16 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
+use crate::visitor_standings::changes::BindingChange;
 use jid::{BareJid, FullJid};
 use kameo::actor::ActorRef;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use waddle_xmpp::commands::{CommandContext, CommandResult};
 use waddle_xmpp::muc::affiliation::FederatedAffiliationConfig;
 use waddle_xmpp::muc::room_actor::{
-    ApplyAdminItems, ApplyAffiliationChange, ChangeAffiliation, EnforceMembersOnlyAffiliations,
-    GetAffiliation, GetConfig, GetSnapshot, LeaveByRealJid, ListAffiliations, ListOccupants,
-    RoomActor, UpdateConfig,
+    takes_last_owner, ApplyAdminItems, ApplyAffiliationChange, ChangeAffiliation,
+    EnforceMembersOnlyAffiliations, GetAffiliation, GetConfig, GetSnapshot, LeaveByRealJid,
+    ListAffiliations, ListOccupants, RoomActor, UpdateConfig,
 };
 use waddle_xmpp::muc::room_registry_actor::{
     CreateRoom, CreateRoomWithInitialAffiliations, DestroyRoom, DestroyRoomOutcome,
@@ -572,31 +573,6 @@ fn caller_scope(ctx: &CommandContext, state: &AppState) -> Result<TenantScope, A
         })
 }
 
-/// Refuse an account of another tenant of this server than `scope`'s as the
-/// target of a channel affiliation change. A channel affiliation is kept as a
-/// tuple whose subject is the account, which the authorization store of the
-/// account's own tenant holds: a change for an account of another tenant
-/// would rewrite that tenant's grants on its own channel of the same id.
-/// Accounts of other servers are not tenants of this one and stay
-/// admissible.
-fn affiliation_target_in_scope(
-    state: &AppState,
-    scope: &TenantScope,
-    target: &BareJid,
-) -> Result<(), AdminErr> {
-    match state
-        .tenant_resolver
-        .tenant_for_account_domain(target.domain().as_str())
-    {
-        Some(tenant) if state.tenant_resolver.tenant_key(&tenant) != scope.tenant => {
-            Err(bad_request(format!(
-                "{target} is an account of another community on this server"
-            )))
-        }
-        _ => Ok(()),
-    }
-}
-
 /// Refuse a room at another tenant's MUC service than `scope`'s as a room
 /// that does not exist: a tenant's commands neither reach nor reveal another
 /// tenant's rooms.
@@ -1038,9 +1014,7 @@ async fn handle_set_affiliation(
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    if let Err(refused) = room_in_scope(&scope, &args.channel_jid)
-        .and_then(|()| affiliation_target_in_scope(&state, &scope, &args.member_jid))
-    {
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
         return *refused;
     }
     match run_set_affiliation(
@@ -1095,9 +1069,7 @@ async fn handle_kick(
         Ok(args) => args,
         Err(error) => return *bad_request(error),
     };
-    if let Err(refused) = room_in_scope(&scope, &args.channel_jid)
-        .and_then(|()| affiliation_target_in_scope(&state, &scope, &args.occupant_jid))
-    {
+    if let Err(refused) = room_in_scope(&scope, &args.channel_jid) {
         return *refused;
     }
     match run_kick(
@@ -2195,6 +2167,7 @@ async fn upsert_channel_catalog(
         pin_permission: config.pin_permission,
         members_only: config.members_only,
         public_room: config.public_room,
+        waiting_room: None,
     };
     upsert_xmpp_channel(db_actor.clone(), &scope.tenant, &record)
         .await
@@ -2228,6 +2201,7 @@ async fn upsert_group_dm_catalog(
         pin_permission: config.pin_permission,
         members_only: config.members_only,
         public_room: config.public_room,
+        waiting_room: None,
     };
     upsert_xmpp_channel(runtime.db.global_actor().clone(), catalog, &record)
         .await
@@ -2254,6 +2228,7 @@ pub(super) async fn restore_channel_catalog_record(
         pin_permission: record.pin_permission,
         members_only: record.members_only,
         public_room: record.public_room,
+        waiting_room: Some(record.waiting_room),
     };
     let restored = match upsert_xmpp_channel(db_actor.clone(), tenant, &upsert).await {
         Ok(()) => {
@@ -4000,7 +3975,7 @@ async fn broadcast_presence_updates(
     }
 }
 
-async fn deliver_admin_affiliation_updates(
+pub(crate) async fn deliver_admin_affiliation_updates(
     websocket_state: Option<&WebSocketState>,
     connections: &ConnectionRegistry,
     room_jid: &BareJid,
@@ -5843,9 +5818,10 @@ async fn run_set_affiliation(
     // at the effect either. A fixture that runs the command without a
     // WebSocket state has no snapshot to ask, and the rule is not applied
     // to it.
-    if matches!(next_affiliation, Affiliation::Owner | Affiliation::Admin)
-        && websocket_state.is_some_and(|websocket_state| {
-            !crate::server::routes::websocket::handlers::iq::muc_admin_host_grant::privileged_standing_may_be_issued(
+    if let Some(refusal) = websocket_state
+        .filter(|_| matches!(next_affiliation, Affiliation::Owner | Affiliation::Admin))
+        .and_then(|websocket_state| {
+            crate::server::routes::websocket::handlers::iq::muc_admin_host_grant::room_privilege_refusal(
                 websocket_state,
                 &args.channel_jid,
                 &args.member_jid,
@@ -5853,9 +5829,7 @@ async fn run_set_affiliation(
         })
     {
         return Err(Box::new(CommandResult::Error(XmppError::not_allowed(Some(
-            "owner and admin standing is granted to accounts of this deployment and of its \
-             trusted servers only"
-                .to_string(),
+            refusal,
         )))));
     }
     // The room makes every occupant of an owner or admin a moderator. A
@@ -5893,14 +5867,20 @@ async fn run_set_affiliation(
             }
         }
     }
+    let home = state.room_account_domain(&args.channel_jid);
     if next_affiliation != Affiliation::Owner && previous_affiliation == Affiliation::Owner {
-        let owners = actor
+        let owners: BTreeMap<BareJid, Affiliation> = actor
             .ask(ListAffiliations {
                 filter: Some(Affiliation::Owner),
             })
             .await
-            .map_err(send_err("room actor ListAffiliations"))?;
-        if owners.len() == 1 && owners[0].jid == args.member_jid {
+            .map_err(send_err("room actor ListAffiliations"))?
+            .into_iter()
+            .map(|entry| (entry.jid, entry.affiliation))
+            .collect();
+        let mut remaining = owners.clone();
+        remaining.remove(&args.member_jid);
+        if takes_last_owner(home.as_ref(), &owners, &remaining) {
             return Err(Box::new(CommandResult::Error(XmppError::conflict(Some(
                 "cannot remove the last owner from a room".to_string(),
             )))));
@@ -5914,16 +5894,39 @@ async fn run_set_affiliation(
             .next()
             .map(|(_, affiliation)| affiliation)
             .unwrap_or(Affiliation::None);
-    persist_channel_affiliation_or_restore(
+    if crate::meeting_rooms::refuses_visitor(
+        &state.tenant_resolver,
+        &args.channel_jid,
+        &args.member_jid,
+        durable_previous_affiliation,
+        next_affiliation,
+    ) {
+        return Err(Box::new(CommandResult::Error(XmppError::not_allowed(
+            Some(
+                "this community does not let accounts of other communities into its meeting rooms"
+                    .to_string(),
+            ),
+        ))));
+    }
+    let binding =
+        BindingChange::prepare(state, &args.channel_jid, &args.member_jid, next_affiliation)
+            .await
+            .map_err(|error| internal_err(error.to_string()))?;
+    if let Err(error) = persist_channel_affiliation_or_restore(
         state,
         &args.channel_jid,
         &args.member_jid,
         durable_previous_affiliation,
         next_affiliation,
     )
-    .await?;
+    .await
+    {
+        binding.undo().await;
+        return Err(error);
+    }
     let applied = match actor
         .ask(ApplyAffiliationChange {
+            home,
             actor: Some(caller_bare.clone()),
             jid: args.member_jid.clone(),
             affiliation: next_affiliation,
@@ -5941,6 +5944,7 @@ async fn run_set_affiliation(
                 durable_previous_affiliation,
             )
             .await;
+            binding.undo().await;
             return Err(Box::new(CommandResult::Error(XmppError::conflict(Some(
                 "cannot remove the last owner from a room".to_string(),
             )))));
@@ -5953,9 +5957,11 @@ async fn run_set_affiliation(
                 durable_previous_affiliation,
             )
             .await;
+            binding.undo().await;
             return Err(send_err("room actor ApplyAffiliationChange")(error));
         }
     };
+    binding.finish().await;
     crate::server::routes::websocket::handlers::iq::prune_inbox_rows_of_removed_members(
         state,
         &args.channel_jid,
@@ -6024,6 +6030,7 @@ async fn sync_private_kick_affiliation_revocation(
     } = revocation;
     match actor
         .ask(ApplyAffiliationChange {
+            home: None,
             actor: Some(caller_bare.clone()),
             jid: occupant_jid.clone(),
             affiliation: Affiliation::None,
@@ -6173,6 +6180,7 @@ async fn run_kick(
     }];
     let applied = match actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: waddle_xmpp::muc::AdminMutationId::generate(),
             sender_jid: caller_full.clone(),
             // Community-owner admin V2 callers are not necessarily
@@ -6823,6 +6831,7 @@ mod tests {
             pin_permission: PinPermission::Anyone,
             members_only: false,
             public_room: true,
+            waiting_room: Default::default(),
             created_at: "2026-06-21T00:00:00Z".to_string(),
             updated_at: None,
         };

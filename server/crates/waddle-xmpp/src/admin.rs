@@ -137,6 +137,10 @@ pub const NS_CALL_REMOVE: &str = "urn:waddle:call:remove:0";
 pub const NS_CALL_LOCK: &str = "urn:waddle:call:lock:0";
 pub const NS_CALL_UNLOCK: &str = "urn:waddle:call:unlock:0";
 
+/// XEP-0050 node by which a moderator raises the waiting-room level of a
+/// room's live call.
+pub const NS_CALL_WAITING_ROOM: &str = "urn:waddle:call:waiting-room:0";
+
 /// Disco feature advertised by group-DM rooms so clients can classify them
 /// into the DM surface instead of the channel surface.
 pub const NS_GROUP_DM_FEATURE: &str = "urn:waddle:group-dm:0";

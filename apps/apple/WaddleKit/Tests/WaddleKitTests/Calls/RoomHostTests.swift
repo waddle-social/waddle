@@ -18,6 +18,20 @@ struct RoomHostTests {
         #expect(await session.roomHostCommands(for: call) == [])
     }
 
+    @Test func aRefusalTheRoomExplainsReachesTheHost() async throws {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        session.calls.transition(.inGroup(call))
+        let refusal = RoomHostRefusal(reason: "Your standing in this room is not in force.")
+        port.roomCommandRefusal = refusal
+        #expect(await session.roomHostCommands(for: call) == [])
+        await #expect(throws: refusal) {
+            _ = try await session.startRoomHostCommand(.lock, in: call)
+        }
+        #expect(port.invocations.isEmpty)
+    }
+
     @Test func lockAndUnlockOnlyRunWhenTheRoomOffersThatAction() async throws {
         let port = FakePort()
         let session = SessionCoordinator(account: me, port: port)
@@ -108,11 +122,17 @@ struct RoomHostTests {
             _ = try await session.finishRemoval(in: call, stage: removal, choice: option)
         }
         #expect(port.submissions.map(\.action) == [.complete, .cancel])
+        let refusal = RoomHostRefusal(reason: "Your standing in this room is not in force.")
+        port.roomCommandRefusal = refusal
+        await #expect(throws: refusal) {
+            _ = try await session.finishRemoval(in: call, stage: removal, choice: option)
+        }
+        #expect(port.submissions.map(\.action) == [.complete, .cancel, .cancel])
         session.calls.transition(.idle)
         await #expect(throws: PortError.self) {
             _ = try await session.finishRemoval(in: call, stage: removal, choice: option)
         }
-        #expect(port.submissions.count == 2)
+        #expect(port.submissions.count == 3)
     }
 
     @Test func lateRoomNoticesNeverCreateAConversationAndDoNotHidePeerMessages() {

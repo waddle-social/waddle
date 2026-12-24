@@ -11,11 +11,36 @@ use super::super::event_planning_access::is_private_event_room;
 use super::super::managed_channel_standing;
 use super::super::room_commands::{
     offered_room_commands, room_command_eligibility, RoomCommandEligibility, RoomCommandError,
+    RoomCommandStep,
 };
+use super::super::waiting_room_level;
 use crate::server::xmpp_channels::XmppChannelRecord;
-use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_GROUP_DM_RENAME};
+use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_CALL_WAITING_ROOM, NS_GROUP_DM_RENAME};
 use waddle_xmpp::muc::roominfo::MucRoomInfo;
+use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep0503::build_meeting_room_metadata_form;
+
+/// Whether the requester owns the room `room` by a standing that counts.
+async fn owns_room(
+    state: &WebSocketState,
+    req: &DiscoInfoRequest<'_>,
+    room: &BareJid,
+    snapshot: &waddle_xmpp::muc::MucRoom,
+) -> bool {
+    let Some(requester) = req.requester else {
+        return false;
+    };
+    let account = requester.to_bare();
+    let standing = crate::server::routes::websocket::room_standing::room_standing(
+        state,
+        room,
+        &account,
+        &crate::permissions::host_grant::PrincipalEvidence::NoStream,
+        Some(snapshot.affiliation(&account)),
+    )
+    .await;
+    standing.affiliation() == Some(Affiliation::Owner)
+}
 
 /// Private event titles require the current owner's membership decision.
 async fn private_event_discovery_denial<'a>(
@@ -35,12 +60,21 @@ async fn private_event_discovery_denial<'a>(
         let Some(actor) = get_room_actor(state, room).await else {
             return Ok(false);
         };
-        super::super::event_planning_access::local_event_planning_access(&actor, requester)
-            .await
-            .map(|access| {
-                access.affiliation >= Affiliation::Member
-                    && access.generation.0 == expected_generation
-            })
+        let access =
+            super::super::event_planning_access::local_event_planning_access(&actor, requester)
+                .await?;
+        let standing = crate::server::routes::websocket::room_standing::room_standing(
+            state,
+            room,
+            &requester.to_bare(),
+            &crate::permissions::host_grant::PrincipalEvidence::NoStream,
+            Some(access.affiliation),
+        )
+        .await;
+        Ok(standing
+            .affiliation()
+            .is_some_and(|affiliation| affiliation >= Affiliation::Member)
+            && access.generation.0 == expected_generation)
     }
     .await;
     match access {
@@ -94,11 +128,16 @@ async fn meeting_room_discovery_denial<'a>(
 }
 
 /// The Waddle room metadata form of a room of `channel_type`.
-fn room_metadata_form(channel_type: &str, pin_permission: &str, archived: bool) -> Element {
+fn room_metadata_form(
+    channel_type: &str,
+    pin_permission: &str,
+    waiting_room: Option<WaitingRoomLevel>,
+    archived: bool,
+) -> Element {
     if channel_type == waddle_xmpp::ChannelType::Meeting.as_str() {
-        build_meeting_room_metadata_form(pin_permission, archived)
+        build_meeting_room_metadata_form(pin_permission, waiting_room, archived)
     } else {
-        build_room_metadata_form(channel_type, pin_permission)
+        build_room_metadata_form(channel_type, pin_permission, waiting_room)
     }
 }
 
@@ -165,9 +204,15 @@ async fn advertise_room_commands(
         .to()
         .is_some_and(|jid| jid.resource().is_none())
         && if group_dm {
-            room_command_eligibility(state, room, req.requester, NS_GROUP_DM_RENAME)
-                .await
-                .is_ok_and(|eligibility| eligibility == RoomCommandEligibility::Offered(()))
+            room_command_eligibility(
+                state,
+                room,
+                req.requester,
+                NS_GROUP_DM_RENAME,
+                RoomCommandStep::Offer,
+            )
+            .await
+            .is_ok_and(|eligibility| eligibility == RoomCommandEligibility::Offered(()))
         } else {
             state.deps.app_state.call_binding_manager().is_some()
         }
@@ -423,11 +468,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         let snapshot = snapshot.room;
         // XEP-0045 §10.1.1: a locked room does not (yet) exist for anyone
         // but its owner.
-        if snapshot.is_locked()
-            && !req.requester.is_some_and(|requester| {
-                snapshot.affiliation(&requester.to_bare()) == Affiliation::Owner
-            })
-        {
+        if snapshot.is_locked() && !owns_room(state, req, &room_jid, &snapshot).await {
             return Some(DiscoInfoResponse::error(
                 req.id,
                 req.response_from,
@@ -497,6 +538,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 channel_type,
                 snapshot.config.pin_permission.as_form_value(),
+                waiting_room_level::of_room(state, &room_jid, managed_channel.as_ref()),
                 // The catalog knows before an actor loaded on another node
                 // is told.
                 snapshot.config.archived
@@ -592,6 +634,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 &channel.channel_type,
                 channel.pin_permission.as_form_value(),
+                waiting_room_level::of_room(state, &room_jid, Some(&channel)),
                 channel.archived,
             ),
         );
@@ -616,7 +659,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
     ))
 }
 
-async fn room_command_info<'a>(
+pub(super) async fn room_command_info<'a>(
     state: &WebSocketState,
     req: &DiscoInfoRequest<'a>,
     room: &BareJid,
@@ -641,7 +684,7 @@ async fn room_command_info<'a>(
             return Ok(Identity::command_list(Some(name)));
         }
 
-        room_command_eligibility(state, room, req.requester, node)
+        room_command_eligibility(state, room, req.requester, node, RoomCommandStep::Offer)
             .await?
             .require_offered()?;
         let commands = state.deps.protocol.command_registry.list_commands().await;
@@ -655,7 +698,9 @@ async fn room_command_info<'a>(
             let mut features = vec![Feature::disco_info(), Feature::commands()];
             match node {
                 NODE_COMMANDS => features.push(Feature::disco_items()),
-                NS_GROUP_DM_RENAME | NS_CALL_REMOVE => features.push(Feature::new(DATA_FORMS_NS)),
+                NS_GROUP_DM_RENAME | NS_CALL_REMOVE | NS_CALL_WAITING_ROOM => {
+                    features.push(Feature::new(DATA_FORMS_NS));
+                }
                 _ => {}
             }
             DiscoInfoResponse::iq(build_disco_info_response(

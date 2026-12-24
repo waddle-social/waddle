@@ -33,6 +33,9 @@ final class FakePort: XmppPort {
     var callSends: [CallSend] = []
     var completedCallSends: [CallSend] = []
     var callResults: [String: Bool] = [:]
+    /// The call sends a stream that is still being opened has taken, with
+    /// who waits for the server's answer; nil while no stream is opening.
+    var openingCallSends: [(send: CallSend, answer: CheckedContinuation<Bool, Never>?)]?
     var callTerminateOutcome: CallTerminateOutcome = .ok
     var heldCallVerbs: Set<String> = []
     var heldCallSends: [CheckedContinuation<Void, Never>] = []
@@ -195,6 +198,11 @@ final class FakePort: XmppPort {
     }
 
     func emit(_ event: XmppEvent) {
+        switch event {
+        case .connected: settleOpeningStream(isUp: true)
+        case .disconnected: settleOpeningStream(isUp: false)
+        default: break
+        }
         continuation.yield(event)
     }
 
@@ -573,9 +581,11 @@ final class FakePort: XmppPort {
 
     var roomCommandNodes: [String] = []
     var roomCommandFailures: [PortError] = []
+    var roomCommandRefusal: RoomHostRefusal?
     private(set) var roomCommandQueries = 0
     func roomCallCommands(_ room: BareJID) async throws -> [String] {
         roomCommandQueries += 1
+        if let roomCommandRefusal { throw roomCommandRefusal }
         if !roomCommandFailures.isEmpty { throw roomCommandFailures.removeFirst() }
         return roomCommandNodes
     }

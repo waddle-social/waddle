@@ -22,7 +22,7 @@ use waddle_xmpp::xep::xep_waddle_call_notice::{
     NoticeCode, NoticePayload, NoticeValue, NoticeValueName, NoticeValueText,
 };
 use waddle_xmpp::XmppError;
-use waddle_xmpp_core::types::{Affiliation, Role};
+use waddle_xmpp_core::types::Affiliation;
 
 use super::event_planning_access::is_private_event_room;
 use super::room_commands::{
@@ -31,6 +31,8 @@ use super::room_commands::{
 use crate::call_binding::CallBinding;
 use crate::call_binding_runtime::CallBindingManager;
 use crate::call_notices::{CallNotice, CallNotices, NoticeTexts};
+use crate::permissions::host_grant::PrincipalEvidence;
+use crate::server::routes::websocket::room_standing::{occupant_moderates, room_standing};
 use crate::server::routes::websocket::WebSocketState;
 
 const MUTE_CONCURRENCY: usize = 8;
@@ -38,6 +40,7 @@ const MUTE_CONCURRENCY: usize = 8;
 pub(crate) async fn register_room_host_controls(state: &Arc<WebSocketState>) {
     super::room_call_remove::register(state).await;
     super::room_call_lock::register(state).await;
+    super::room_call_waiting_room::register(state).await;
     let weak_state = Arc::downgrade(state);
     state
         .deps
@@ -98,7 +101,14 @@ pub(super) async fn authorize(
         return Ok(RoomCommandEligibility::Hidden);
     };
     // Check room visibility before consulting its call binding.
-    if !room_visible(&room_snapshot(&room_actor, room).await?, room, requester) {
+    if !room_visible(
+        state,
+        &room_snapshot(&room_actor, room).await?,
+        room,
+        requester,
+    )
+    .await
+    {
         return Ok(RoomCommandEligibility::Hidden);
     }
     let Some(binding) = manager
@@ -118,12 +128,28 @@ pub(super) async fn authorize(
 
     // Use the same live roster for authorizing the host and exempting moderators.
     let snapshot = room_snapshot(&room_actor, room).await?;
-    if !room_visible(&snapshot, room, requester) {
+    if !room_visible(state, &snapshot, room, requester).await {
         return Ok(RoomCommandEligibility::Hidden);
+    }
+    // A moderator is one whose standing counts, for the host and for whom
+    // the host may not touch: a visitor's is decided again here.
+    let mut moderating: HashSet<&str> = HashSet::new();
+    for occupant in snapshot.occupants.values() {
+        if occupant_moderates(
+            state,
+            room,
+            &occupant.real_jid.to_bare(),
+            occupant.affiliation,
+            occupant.role,
+        )
+        .await
+        {
+            moderating.insert(occupant.nick.as_str());
+        }
     }
     let Some(moderator) = snapshot
         .find_occupant_by_real_jid(requester)
-        .filter(|occupant| occupant.role == Role::Moderator)
+        .filter(|occupant| moderating.contains(occupant.nick.as_str()))
     else {
         return Ok(RoomCommandEligibility::Forbidden);
     };
@@ -131,13 +157,13 @@ pub(super) async fn authorize(
     let moderators: HashSet<_> = snapshot
         .occupants
         .values()
-        .filter(|occupant| occupant.role == Role::Moderator)
+        .filter(|occupant| moderating.contains(occupant.nick.as_str()))
         .flat_map(|occupant| snapshot.occupant_sessions(&occupant.nick))
         .collect();
     let mut participants: HashMap<_, _> = snapshot
         .occupants
         .values()
-        .filter(|occupant| occupant.role != Role::Moderator)
+        .filter(|occupant| !moderating.contains(occupant.nick.as_str()))
         .map(|occupant| (occupant.real_jid.to_bare(), occupant.nick.clone()))
         .collect();
     // Removal affects the entire account. A second nick with a lesser
@@ -169,8 +195,22 @@ async fn room_snapshot(
         })
 }
 
-fn room_visible(snapshot: &MucRoom, room: &BareJid, requester: &FullJid) -> bool {
-    let affiliation = snapshot.affiliation(&requester.to_bare());
+async fn room_visible(
+    state: &WebSocketState,
+    snapshot: &MucRoom,
+    room: &BareJid,
+    requester: &FullJid,
+) -> bool {
+    let account = requester.to_bare();
+    let standing = room_standing(
+        state,
+        room,
+        &account,
+        &PrincipalEvidence::NoStream,
+        Some(snapshot.affiliation(&account)),
+    )
+    .await;
+    let affiliation = standing.affiliation().unwrap_or(Affiliation::None);
     if snapshot.config.group_dm
         || affiliation == Affiliation::Outcast
         || (snapshot.is_locked() && affiliation != Affiliation::Owner)

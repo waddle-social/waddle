@@ -18,6 +18,15 @@ enum CallSend: Hashable {
     case accept(JID, JID, String, CallMedia)
     case terminate(JID, String, JingleReason?)
 
+    /// Sent as an IQ: its result is the server's answer.
+    var isAnswered: Bool {
+        switch self {
+        case .groupInitiate, .groupTerminate, .initiate, .accept, .terminate: true
+        case .groupPresence, .propose, .ringing, .reaction, .proceed, .reject, .retract, .retractTieBreak, .finish,
+            .migrated: false
+        }
+    }
+
     var verb: String {
         switch self {
         case .groupPresence: "groupPresence"
@@ -93,7 +102,31 @@ extension FakePort {
         for continuation in held { continuation.resume() }
     }
 
+    /// From here to the next `.connected` or `.disconnected` a stream is
+    /// being opened. As the core does, the port takes call sends for it: a
+    /// stanza nobody answers counts as sent at once, and an IQ waits for its
+    /// answer. They go out when the stream comes up, and are lost otherwise.
+    func openStream() {
+        openingCallSends = []
+    }
+
+    func settleOpeningStream(isUp: Bool) {
+        let taken = openingCallSends ?? []
+        openingCallSends = nil
+        for (send, answer) in taken {
+            if isUp { callSends.append(send) }
+            answer?.resume(returning: isUp && callResults[send.verb] ?? true)
+        }
+    }
+
     private func recordCall(_ send: CallSend) async -> Bool {
+        if openingCallSends != nil {
+            guard send.isAnswered else {
+                openingCallSends?.append((send, nil))
+                return true
+            }
+            return await withCheckedContinuation { openingCallSends?.append((send, $0)) }
+        }
         callSends.append(send)
         let result = callResults[send.verb] ?? true
         if heldCallVerbs.contains(send.verb) {

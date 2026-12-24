@@ -224,7 +224,9 @@ async fn wipe_destroyed_room_durable_state(
     lifecycle: Option<waddle_xmpp::muc::RoomLifecycleId>,
     members: &[BareJid],
 ) -> Result<bool, ()> {
-    let db_actor = state.deps.app_state.db_pool.global_actor().clone();
+    let db_actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     if !destroyed_lifecycle_is_current(state, room_jid, lifecycle).await? {
         return Ok(false);
     }
@@ -1719,7 +1721,9 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         }
 
         if matches!(iq, xmpp_parsers::iq::Iq::Get { .. }) {
-            match build_muc_owner_config_response(state, &room_jid, id, response_to).await {
+            match build_muc_owner_config_response(state, &room_jid, id, response_to, requester.jid)
+                .await
+            {
                 Ok(response) => return vec![response].into(),
                 Err(error) => {
                     warn!(
@@ -1766,6 +1770,15 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
                     super::errors::not_acceptable_iq_error(
                         super::muc_owner_config::BLANK_ROOM_SECRET_REFUSAL,
                     ),
+                )]
+                .into();
+            }
+            Err(super::muc_owner_config::OwnerConfigError::WaitingRoom(refusal)) => {
+                return vec![build_iq_error_xml_typed(
+                    id,
+                    response_from,
+                    response_to,
+                    super::errors::not_acceptable_iq_error(&refusal.to_string()),
                 )]
                 .into();
             }
@@ -1876,32 +1889,34 @@ pub(super) async fn handle_muc_owner_and_moderation_iq_as(
         // canonical grants' `moderate` alone: the role the room actor holds
         // for the sender, like its affiliation list, is a mirror that may
         // still name a revoked moderator.
-        let moderates =
-            {
-                use crate::permissions::host_grant::RoomGate;
-                match state.deps.app_state.host_grants.room(&room_jid).await {
-                    // The role a room no scope manages holds for a remote
-                    // principal counts only as the effect boundary honours
-                    // room moderation for its stream (ADR-0020 D8).
-                    RoomGate::Unmanaged => matches!(context.role, waddle_xmpp::Role::Moderator)
-                        && crate::server::routes::websocket::handlers::presence::principal_witness(
+        let moderates = {
+            use crate::permissions::host_grant::RoomGate;
+            match state.deps.app_state.host_grants.room(&room_jid).await {
+                // The role a room no scope manages holds for a remote
+                // principal counts only as the effect boundary honours
+                // room moderation for its stream (ADR-0020 D8).
+                RoomGate::Unmanaged => {
+                    matches!(context.role, waddle_xmpp::Role::Moderator)
+                        && crate::server::routes::websocket::room_standing::privilege_counts(
                             state,
                             &room_jid,
                             &sender_jid.to_bare(),
                             evidence,
+                            context.affiliation,
                         )
-                        .is_some_and(|witness| witness.privilege_honoured()),
-                    RoomGate::Unavailable => {
-                        return vec![build_iq_error_xml_typed(
-                            id,
-                            response_from,
-                            response_to,
-                            internal_server_error_iq_error("Internal server error."),
-                        )]
-                        .into();
-                    }
+                        .await
                 }
-            };
+                RoomGate::Unavailable => {
+                    return vec![build_iq_error_xml_typed(
+                        id,
+                        response_from,
+                        response_to,
+                        internal_server_error_iq_error("Internal server error."),
+                    )]
+                    .into();
+                }
+            }
+        };
         if !moderates {
             return vec![build_iq_error_xml_typed(
                 id,

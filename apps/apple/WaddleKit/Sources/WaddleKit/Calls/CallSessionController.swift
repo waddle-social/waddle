@@ -9,6 +9,8 @@
     private let hangUp: @MainActor (String, JingleReason, Bool) async -> Void
     private var targetSid: String?
     private var connectedSid: String?
+    /// Media flows: not while it is still connecting, nor while it reconnects.
+    private(set) var isMediaConnected = false
     private var revision = 0
     private var connectionTask: Task<Void, Never>?
     private var disconnectTask: Task<Void, Never>?
@@ -35,6 +37,7 @@
         if let active, targetSid == active.sid { return }
 
         revision += 1
+        isMediaConnected = false
         let expectedRevision = revision
         targetSid = active?.sid
         let previousConnection = connectionTask
@@ -66,7 +69,9 @@
             media.onPhaseChange = { [weak self] phase in
                 guard let self, self.revision == expectedRevision else { return }
                 switch phase {
-                case .reconnecting, .connected: self.phaseChanged(call.sid, phase)
+                case .reconnecting, .connected:
+                    self.isMediaConnected = phase == .connected
+                    self.phaseChanged(call.sid, phase)
                 case .idle, .connecting: break
                 }
             }
@@ -79,6 +84,7 @@
                 if revision != expectedRevision || Task.isCancelled {
                     await media.disconnect()
                 } else {
+                    isMediaConnected = true
                     mediaConnected(call.sid)
                 }
             } catch {

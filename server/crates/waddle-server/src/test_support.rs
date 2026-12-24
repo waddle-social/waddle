@@ -291,6 +291,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
         SharedNodeIdentity::new(NodeIdentity::local()),
     )
     .expect("tenant baseline services");
+    services.note_lineage(crate::db::lineage::LineageUuid::new());
     let binding_database = services.db.global().clone();
     app_state
         .serve_tenant_services(&tenant_id, services, &|address| {
@@ -305,6 +306,7 @@ pub async fn websocket_state_with_durable_calls_across_tenants(
             SharedNodeIdentity::new(NodeIdentity::local()),
         )
         .expect("tenant baseline services");
+        services.note_lineage(crate::db::lineage::LineageUuid::new());
         app_state
             .serve_tenant_services(&tenant_id, services, &|address| {
                 app_state.served_tenant_of(address)
@@ -609,6 +611,115 @@ pub async fn websocket_state_with_sm_persistence(
 pub async fn run_ingress_custody_sweep(state: &WebSocketState) -> bool {
     let mut cursor = None;
     crate::server::session_janitors::run_ingress_custody_sweep(state, &mut cursor).await
+}
+
+/// Remove `tenant_id` from the tenants `state` serves and leave `remaining`,
+/// as a reload that finds its manifest gone does: the routing table first,
+/// then the tenant's services.
+///
+/// # Panics
+/// Panics if the tenant's id or a manifest is invalid.
+#[cfg(feature = "test-support")]
+pub async fn remove_tenant(
+    state: &WebSocketState,
+    tenant_id: &str,
+    remaining: &[crate::server::tenancy_bootstrap::TenantManifestSpec],
+) {
+    reload_tenants(state, remaining);
+    let tenant_id = waddle_broker_core::identity::TenantId::parse(tenant_id).expect("tenant id");
+    crate::server::tenant_storage::release_tenant(&state.deps.app_state, &tenant_id).await;
+}
+
+/// Store `affiliation` for `account` in the managed room `room` and nothing
+/// else: the loaded room does not list it, and nothing binds it to a home.
+///
+/// # Panics
+/// Panics if it cannot be stored.
+#[cfg(feature = "test-support")]
+pub async fn store_room_standing(
+    state: &WebSocketState,
+    room: &jid::BareJid,
+    account: &jid::BareJid,
+    affiliation: waddle_xmpp::Affiliation,
+) {
+    let app_state = &state.deps.app_state;
+    if crate::admin::channels::persist_channel_affiliation(app_state, room, account, affiliation)
+        .await
+        .is_err()
+    {
+        panic!("the standing of {account} in {room} could not be stored");
+    }
+}
+
+/// Run one pass of the sweep that takes the seats of visitors whose standing
+/// no longer counts and deletes grants bound to no home, after one that saw
+/// the tenants `state` serves now while `change` had not happened yet.
+/// Whether the pass after `change` was complete.
+#[cfg(feature = "test-support")]
+pub async fn sweep_visitor_hosts_after<F>(state: &WebSocketState, change: F) -> bool
+where
+    F: std::future::Future<Output = ()>,
+{
+    let mut sweep = crate::server::visitor_host_sweep::VisitorHostSweep::default();
+    sweep.pass(state).await;
+    change.await;
+    sweep.pass(state).await
+}
+
+/// Serve `tenant_id` on `state` from `database`, whose lineage is `lineage`,
+/// as a declared tenant whose storage was opened is. `None` is a database
+/// that has none. The routing table must name the tenant already.
+///
+/// # Panics
+/// Panics if the tenant's id is invalid or its services cannot be served.
+#[cfg(feature = "test-support")]
+pub async fn serve_tenant(
+    state: &WebSocketState,
+    tenant_id: &str,
+    database: crate::db::Database,
+    lineage: Option<crate::db::lineage::LineageUuid>,
+) {
+    use waddle_xmpp::ownership::{NodeIdentity, SharedNodeIdentity};
+    let app_state = &state.deps.app_state;
+    let tenant_id = waddle_broker_core::identity::TenantId::parse(tenant_id).expect("tenant id");
+    let services = crate::server::tenant_services::TenantServices::from_database(
+        database,
+        SharedNodeIdentity::new(NodeIdentity::local()),
+    )
+    .expect("tenant services");
+    if let Some(lineage) = lineage {
+        services.note_lineage(lineage);
+    }
+    app_state
+        .serve_tenant_services(&tenant_id, services, &|address| {
+            app_state.served_tenant_of(address)
+        })
+        .await
+        .expect("serve tenant");
+}
+
+/// The lineage of the database `tenant_id` is served from on `state`.
+///
+/// # Panics
+/// Panics if the tenant's id is invalid.
+#[cfg(feature = "test-support")]
+pub fn tenant_lineage(
+    state: &WebSocketState,
+    tenant_id: &str,
+) -> Option<crate::db::lineage::LineageUuid> {
+    let tenant_id = waddle_broker_core::identity::TenantId::parse(tenant_id).expect("tenant id");
+    state
+        .deps
+        .app_state
+        .tenant_runtime(&tenant_id)
+        .and_then(|runtime| runtime.lineage())
+}
+
+/// One pass of the session janitor: every detached session whose resume
+/// window elapsed ends, as it would at the janitor's next minute.
+#[cfg(feature = "test-support")]
+pub async fn run_session_expiry_sweep(state: &WebSocketState) {
+    crate::server::routes::websocket::run_durable_sm_sweep(state).await;
 }
 
 /// The default in-memory WebSocket state of a replica that runs the S2S

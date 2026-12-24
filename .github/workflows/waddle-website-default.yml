@@ -11,8 +11,12 @@ on:
     - .github/workflows/waddle-website-default.yml
     - bun.lock
     - bun.lock/**
+    - chat/package.json
+    - chat/package.json/**
     - ci/*.cue
     - ci/contributors/*.cue
+    - colony/package.json
+    - colony/package.json/**
     - cue.mod/**
     - design/**
     - design/assets/**
@@ -21,6 +25,8 @@ on:
     - design/src/**
     - package.json
     - package.json/**
+    - server/wasm-pkg/waddle-xmpp-client-wasm/package.json
+    - server/wasm-pkg/waddle-xmpp-client-wasm/package.json/**
     - website/**
     - website/*.cue
     - website/astro.config.ts

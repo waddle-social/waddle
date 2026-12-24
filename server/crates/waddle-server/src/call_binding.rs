@@ -4,10 +4,12 @@
 
 use std::fmt;
 
-use jid::FullJid;
+use jid::{DomainPart, FullJid};
 use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
 use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid, WebsocketUrl};
+
+use waddle_xmpp::muc::WaitingRoomLevel;
 
 use crate::audit_trail::{AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin};
 use crate::call_teardown_outbox::CallTeardownIntentId;
@@ -255,6 +257,36 @@ pub struct CallBinding {
     /// share the same wall-clock millisecond. Fences a late absence probe
     /// against a newer admission of the same durable incarnation.
     pub last_admitted_at_ms: i64,
+}
+
+/// Who waits for a moderator before entering a call (#3336).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallWaitingRoom {
+    /// A 1:1 call belongs to no room, so it has no level.
+    NotARoomCall,
+    /// The call's room has no catalog row, so nobody has set or been given a
+    /// level: its creator has not configured it yet (XEP-0045 §10.1.1), so
+    /// nobody else may enter, or it was destroyed. An admission gate lets
+    /// only the room's moderators in.
+    RoomNotOnRecord,
+    /// The room's level, or a moderator's raise of it for this call when
+    /// that is higher.
+    Level(WaitingRoomLevel),
+}
+
+/// What became of a moderator's raise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingRoomRaise {
+    Raised,
+    /// The call is at that level already; nothing was written.
+    AlreadyThere,
+    /// The level is below the one in force; nothing was written.
+    Below,
+    /// The call ended, or is ending.
+    CallEnded,
+    /// The call's room has no level to raise
+    /// ([`CallWaitingRoom::RoomNotOnRecord`]).
+    RoomNotOnRecord,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -524,6 +556,53 @@ impl CallBindingStore {
             .query(LOCKED_SQL, crate::db_params![binding.to_string()])
             .await?;
         Ok(rows.next_row().is_some())
+    }
+
+    /// The waiting-room level in force for `binding`, a call of the tenant
+    /// at `tenant`, as the admission transaction `tx` sees it. A level
+    /// that cannot be read is an error, never a lower one.
+    pub fn waiting_room(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        tenant: &DomainPart,
+    ) -> Result<CallWaitingRoom, CallBindingError> {
+        let Some(params) = waiting_room_params(binding, tenant) else {
+            return Ok(CallWaitingRoom::NotARoomCall);
+        };
+        decode_waiting_room(tx.query(WAITING_ROOM_SQL, params)?)
+    }
+
+    /// [`Self::waiting_room`] outside a transaction.
+    pub(crate) async fn read_waiting_room(
+        &self,
+        binding: &CallBinding,
+        tenant: &DomainPart,
+    ) -> Result<CallWaitingRoom, CallBindingError> {
+        let Some(params) = waiting_room_params(binding, tenant) else {
+            return Ok(CallWaitingRoom::NotARoomCall);
+        };
+        decode_waiting_room(
+            self.db
+                .guard()
+                .await?
+                .query(WAITING_ROOM_SQL, params)
+                .await?,
+        )
+    }
+
+    /// Store `level` as the raise of a live call. Returns whether it was
+    /// stored: an ended or ending call and a higher raise are left alone.
+    pub(crate) fn store_waiting_room_raise(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+        level: WaitingRoomLevel,
+    ) -> Result<bool, DatabaseError> {
+        Ok(tx.execute(
+            "UPDATE call_sfu_bindings SET waiting_room_raise=? WHERE binding_id=? \
+             AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL \
+             AND (waiting_room_raise IS NULL OR waiting_room_raise <> 'everyone')",
+            crate::db_params![level.as_str(), binding.to_string()],
+        )? == 1)
     }
 
     /// A locked call admits only the accounts on its reconnect list.
@@ -1155,6 +1234,43 @@ fn binding_by_id_sql() -> String {
 
 fn provider_by_id_sql() -> String {
     format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?")
+}
+
+const WAITING_ROOM_SQL: &str = "SELECT call.waiting_room_raise, room.waiting_room_level \
+     FROM call_sfu_bindings AS call \
+     LEFT JOIN channels AS room ON room.tenant_id=? AND room.id=? WHERE call.binding_id=?";
+
+/// The parameters of [`WAITING_ROOM_SQL`], `None` for a 1:1 call.
+fn waiting_room_params(
+    binding: &CallBinding,
+    tenant: &DomainPart,
+) -> Option<Vec<crate::db::Value>> {
+    let CallRoomOwner::MucRoom(room) = CallRoomOwner::parse(binding.call_id.as_str())? else {
+        return None;
+    };
+    Some(crate::db_params![
+        tenant.as_str(),
+        // A room whose address names no channel matches no row.
+        waddle_xmpp::parse_managed_room_jid(&room),
+        binding.id.to_string(),
+    ])
+}
+
+fn decode_waiting_room(mut rows: Rows) -> Result<CallWaitingRoom, CallBindingError> {
+    let row = rows.next_row().ok_or(CallBindingError::InvalidRecord)?;
+    let level = |column| -> Result<Option<WaitingRoomLevel>, CallBindingError> {
+        row.get::<Option<String>>(column)?
+            .map(|stored| stored.parse())
+            .transpose()
+            .map_err(|_| CallBindingError::InvalidRecord)
+    };
+    let raise = level(0)?;
+    let Some(room) = level(1)? else {
+        return Ok(CallWaitingRoom::RoomNotOnRecord);
+    };
+    Ok(CallWaitingRoom::Level(
+        raise.map_or(room, |raise| raise.max(room)),
+    ))
 }
 
 const LOCKED_SQL: &str =

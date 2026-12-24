@@ -58,8 +58,8 @@ pub(crate) async fn open_verified(
     tenant_id: &TenantId,
 ) -> anyhow::Result<(TenantServices, Option<LineageUuid>)> {
     let (services, matched) = open_and_bootstrap(factory, lineage_config, tenant_id).await?;
-    match lineage::verify_tenant(services.db.global(), lineage_config).await {
-        Ok(_) => {}
+    let attested = match lineage::verify_tenant(services.db.global(), lineage_config).await {
+        Ok(attested) => attested,
         Err(DatabaseError::Lineage(LineageError::MissingRow))
             if lineage::enroll_if_never_activated(services.db.global(), lineage_config)
                 .await
@@ -68,13 +68,14 @@ pub(crate) async fn open_verified(
             info!(tenant_id = %tenant_id, "enrolled the lineage of a tenant database that has never served");
             lineage::verify_tenant(services.db.global(), lineage_config)
                 .await
-                .with_context(|| format!("verify the lineage of tenant '{tenant_id}'"))?;
+                .with_context(|| format!("verify the lineage of tenant '{tenant_id}'"))?
         }
         Err(error) => {
             return Err(anyhow::Error::new(error)
                 .context(format!("verify the lineage of tenant '{tenant_id}'")));
         }
-    }
+    };
+    services.note_lineage(attested.lineage_uuid);
     // The tenant's accounts are on its own database (ADR-0022): every
     // provisioning, session creation and offline-store write of the tenant
     // reads its ledger of retired JIDs, so an unreadable one disables the
@@ -158,7 +159,7 @@ impl TenantStorage {
         let (services, adopt_matched) =
             open_and_bootstrap(&factory, lineage_config, default_tenant).await?;
         match lineage::verify_tenant(services.db.global(), lineage_config).await {
-            Ok(_) => {}
+            Ok(attested) => services.note_lineage(attested.lineage_uuid),
             Err(DatabaseError::Lineage(LineageError::MissingRow)) => {
                 info!(
                     tenant_id = %default_tenant,
@@ -292,6 +293,19 @@ pub(crate) async fn drain_tenant_ingress(tenant_id: &TenantId, services: &Tenant
     }
 }
 
+/// Stop serving `tenant_id`, which the routing table no longer names, from
+/// its services. Its data stays.
+pub(crate) async fn release_tenant(state: &AppState, tenant_id: &TenantId) {
+    if let Some(manager) = state.call_binding_manager() {
+        manager.detach_tenant(tenant_id).await;
+    }
+    let held = state.take_tenant_services(tenant_id);
+    state.reconcile_tenant_runtimes();
+    if let Some(services) = held {
+        drain_tenant_ingress(tenant_id, &services).await;
+    }
+}
+
 /// Opens a tenant's database into the running server state.
 struct TenantServicesProvisioner {
     state: Arc<AppState>,
@@ -329,14 +343,7 @@ impl TenantStorageProvisioner for TenantServicesProvisioner {
 
     async fn evict_tenant(&self, tenant_id: &TenantId) -> anyhow::Result<()> {
         if *tenant_id != self.default_tenant {
-            if let Some(manager) = self.state.call_binding_manager() {
-                manager.detach_tenant(tenant_id).await;
-            }
-            let held = self.state.take_tenant_services(tenant_id);
-            self.state.reconcile_tenant_runtimes();
-            if let Some(services) = held {
-                drain_tenant_ingress(tenant_id, &services).await;
-            }
+            release_tenant(&self.state, tenant_id).await;
         }
         Ok(())
     }

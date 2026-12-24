@@ -1,6 +1,6 @@
 import { atom } from "nanostores";
 import { toast } from "@/ui/toaster";
-import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
+import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
 import { bareJidKey, barePeerJid, fullJidIdentityKey } from "@/lib/xmpp/jid";
 import { parseExtensionCommandForm } from "@/lib/xmpp/extension-commands/form-fields";
 import { requireRawIq } from "@/lib/xmpp/extension-commands/transport";
@@ -102,7 +102,7 @@ export async function runRoomCallRemoval(selection: RemovalSelection, value: str
     void selection.cancel().catch(() => { /* Abandoned sessions expire. */ });
     if (!attached() || !selection.current()) return;
     const condition = stanzaErrorContext(error).condition;
-    const title = condition === "forbidden" ? "Only a moderator can remove someone from this call."
+    const title = condition === "forbidden" ? stanzaErrorText(error) ?? "Only a moderator can remove someone from this call."
       : condition === "item-not-found" ? "The call or participant is no longer available."
       : "Could not confirm removal. Check the participant list before trying again.";
     toast({ title, tone: "danger" });

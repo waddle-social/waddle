@@ -27,7 +27,7 @@ use super::{audit_records, deliver_audit_webhook, manifest, SECRET};
 
 /// Make the room moderated, so an occupant without an affiliation joins as
 /// a visitor without voice (XEP-0045 §7.1.1).
-async fn moderate(owner: &mut WsXmppClient) {
+pub(super) async fn moderate(owner: &mut WsXmppClient) {
     let form = DataForm::new(FormType::Submit)
         .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
         .add_field(Field::boolean("muc#roomconfig_moderatedroom", true));

@@ -44,7 +44,10 @@ function extractErrorConditionFromXml(xml: string): string | undefined {
 /** Raw IQ transports may return an error stanza instead of rejecting. */
 export function parseCommandIqResult(xml: string): ExtensionCommandResult {
   const condition = extractErrorConditionFromXml(xml);
-  if (condition) throw Object.assign(new Error(condition), { condition });
+  if (condition) {
+    const text = /<text\b[^>]*>([^<]*)<\/text>/.exec(xml)?.[1];
+    throw Object.assign(new Error(condition), { condition, ...(text ? { text: decodeXml(text) } : {}) });
+  }
   return parseCommandIqResponse(xml);
 }
 

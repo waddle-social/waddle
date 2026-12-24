@@ -94,6 +94,7 @@ async fn rolled_back_unacknowledged_invite_fences_regrant_join_and_mutation_unti
     assert!(matches!(
         actor
             .ask(ApplyAffiliationChange {
+                home: None,
                 actor: Some(inviter.to_bare()),
                 jid: invitee.clone(),
                 affiliation: Affiliation::Admin,
@@ -332,6 +333,7 @@ async fn successor_owner_promotion_survives_original_owner_demotion_and_stale_ro
 
     actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: crate::muc::AdminMutationId::generate(),
             sender_jid: inviter.clone(),
             sender_affiliation: Affiliation::Owner,
@@ -410,6 +412,7 @@ async fn prepared_rollback_blocks_guarded_and_batched_affiliation_paths() {
     assert!(matches!(
         actor
             .ask(ApplyAffiliationChange {
+                home: None,
                 actor: Some(inviter.to_bare()),
                 jid: invitee.clone(),
                 affiliation: Affiliation::Admin,
@@ -422,6 +425,7 @@ async fn prepared_rollback_blocks_guarded_and_batched_affiliation_paths() {
     assert!(matches!(
         actor
             .ask(ApplyAdminItems {
+                home: None,
                 attempt: crate::muc::AdminMutationId::generate(),
                 sender_jid: inviter,
                 sender_affiliation: Affiliation::Admin,
@@ -493,6 +497,7 @@ async fn a_batch_targeting_a_reserved_invitee_is_rejected_before_any_item_applie
     assert!(matches!(
         actor
             .ask(ApplyAdminItems {
+                home: None,
                 attempt: crate::muc::AdminMutationId::generate(),
                 sender_jid: inviter,
                 sender_affiliation: Affiliation::Admin,

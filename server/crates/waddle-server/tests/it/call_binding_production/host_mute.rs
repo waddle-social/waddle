@@ -1,8 +1,9 @@
 //! Production routing, audit and device delivery for the room mute command.
 
 mod locking;
-mod races;
+pub(super) mod races;
 mod removal;
+mod waiting_room;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};

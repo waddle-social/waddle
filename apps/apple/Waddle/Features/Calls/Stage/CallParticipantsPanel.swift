@@ -359,7 +359,8 @@ private struct RoomHostActions: View {
                 }
             } catch {
                 offered = await session.roomHostCommands(for: call)
-                feedback = "Couldn’t complete that action. Check your connection and moderator access."
+                feedback = (error as? RoomHostRefusal)?.reason
+                    ?? "Couldn’t complete that action. Check your connection and moderator access."
             }
         }
     }

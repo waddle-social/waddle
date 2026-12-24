@@ -502,6 +502,14 @@ export class WaddleClient {
      */
     publish_vcard4(vcard_json: any): Promise<any>;
     /**
+     * `urn:waddle:call-token:0` (#3721): ask the user's own server for a fresh
+     * LiveKit join token for the live 1:1 session `sid_str` with
+     * `peer_full_jid`. The server revokes a token once its holder leaves
+     * LiveKit, so a reloaded page fetches a new one before it rejoins.
+     * Resolves to the join details; rejects when the call has ended.
+     */
+    refresh_call_token(peer_full_jid: string, sid_str: string): Promise<any>;
+    /**
      * XEP-0050 `register-device` ad-hoc command on `push.<domain>`.
      * Drives the multi-step dance and resolves to the assigned
      * XEP-0357 node id. Polymorphic over Web Push / APNs / FCM via
@@ -648,7 +656,7 @@ export class WaddleClient {
     send_call_session_initiate(peer_full_jid: string, initiator_full_jid: string, sid_str: string, audio: boolean, video: boolean): Promise<any>;
     /**
      * Terminate a DM Jingle session; rejects unknown reason tokens, invalid full JIDs,
-     * or failed IQs.
+     * or failed IQs. A session the server no longer holds is a successful terminate.
      */
     send_call_session_terminate(peer_full_jid: string, sid_str: string, reason?: string | null): Promise<any>;
     /**
@@ -1032,6 +1040,11 @@ export class WaddleClient {
      * Publish a new calendar event, optionally with an RRULE for
      * recurrence. SUMMARY is required (per RFC 5545); DTSTART is
      * required for the event to be useful on a timeline.
+     *
+     * Resolves with the event as it was sent, not as the server stored
+     * it. The server writes the organiser and, for an event that asks for
+     * a dedicated room, the room: after such a publish `workspace_room`
+     * is only known from `xcal_items`.
      */
     xcal_publish(community_jid: string, input: any): Promise<any>;
     /**
@@ -1042,6 +1055,11 @@ export class WaddleClient {
      * "cancel this occurrence") after fetching current state via
      * `xcal_items`. Passing an existing item id overwrites that
      * item atomically; passing a new id creates a new item.
+     *
+     * Resolves with the master as it was sent, not as the server stored
+     * it: when the publish newly asks for a dedicated room, the server
+     * replaces `workspace_room`, and the new one is only known from
+     * `xcal_items`.
      */
     xcal_publish_item(community_jid: string, item_id: string, input: any): Promise<any>;
     /**

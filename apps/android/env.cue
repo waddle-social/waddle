@@ -182,9 +182,15 @@ schema.#Project & {
 		// Provisions the pinned SDK packages (cmdline-tools, platforms,
 		// build-tools, NDK) and writes local.properties. Idempotent.
 		setupSdk: schema.#Task & {
-			command: "bash"
+			// Provisions the host SDK (several GB under ~/.android-sdk, or an existing
+			// ANDROID_HOME), which an execution root's throwaway HOME would download
+			// again for every task, so it runs on the host. local.properties is its
+			// declared output, which the Gradle tasks read.
+			hermetic: false
+			command:  "bash"
 			args: ["../../scripts/setup-android-sdk.sh"]
 			inputs: [schema.#ModuleFiles & {paths: ["scripts/setup-android-sdk.sh"]}]
+			outputs: ["local.properties"]
 		}
 
 		// Cross-compiles libwaddle_xmpp_client_ffi.so for arm64-v8a and
@@ -192,6 +198,9 @@ schema.#Project & {
 		// PR builds and emulator suites only prove the cross-compile and
 		// the bindings; nothing built from it is ever distributed.
 		buildRustJni: schema.#Task & {
+			// cargo loads every member manifest of the server workspace, which the narrow
+			// FFI inputs deliberately do not copy, so it runs in the checkout.
+			hermetic: false
 			command: "bash"
 			args: ["-c", "../../scripts/build-android-rust.sh --debug --skip-bindings"]
 			dependsOn: [setupSdk]
@@ -203,6 +212,9 @@ schema.#Project & {
 		// Same outputs as buildRustJni; the publish task depends on this
 		// one so the shipped APK never carries an opt-level-0 library.
 		buildRustJniMobile: schema.#Task & {
+			// cargo loads every member manifest of the server workspace, which the narrow
+			// FFI inputs deliberately do not copy, so it runs in the checkout.
+			hermetic: false
 			command: "bash"
 			args: ["-c", "../../scripts/build-android-rust.sh --skip-bindings"]
 			dependsOn: [setupSdk]
@@ -212,14 +224,20 @@ schema.#Project & {
 
 		// Fails when the committed Kotlin UniFFI bindings drift from the
 		// Rust FFI crate (host-only, no SDK needed).
+		// cargo loads every member manifest of the server workspace, which the
+		// narrow trigger inputs deliberately do not copy, so it runs in the checkout.
 		checkBindingsDrift: schema.#Task & {
-			command: "bash"
+			hermetic: false
+			command:  "bash"
 			args: ["../../scripts/check-android-ffi-bindings.sh"]
 			inputs: list.Concat([_ffiInputs, ["core/client/src/main/kotlin/social/waddle/client/ffi/**"]])
 		}
 
+		// Evaluates the whole CUE module and compares the committed workflows, so it
+		// runs in the checkout: an execution root of declared inputs has no cue.mod.
 		checkCiDrift: schema.#Task & {
-			command: "cuenv"
+			hermetic: false
+			command:  "cuenv"
 			args: ["sync", "ci", "--check", "-p", "."]
 			inputs: ["env.cue", schema.#ModuleFiles & {paths: [
 				".github/workflows/waddle-android-default.yml",
@@ -252,7 +270,7 @@ schema.#Project & {
 			command: "bash"
 			args: ["../../scripts/android-ci-gradle.sh", ":app:assembleFossDebug", ":app:assemblePlayDebug", ":app:minifyPlayReleaseWithR8", "-PWADDLE_FIREBASE_PROJECT_ID=ci-placeholder", "-PWADDLE_FIREBASE_APP_ID=1:0:android:0", "-PWADDLE_FIREBASE_API_KEY=ci-placeholder", "-PWADDLE_FIREBASE_SENDER_ID=0"]
 			dependsOn: [setupSdk, buildRustJni]
-			inputs: _gradleInputs
+			inputs: [for input in _gradleInputs {input}, setupSdk.outputFiles, buildRustJni.outputFiles]
 			outputs: [
 				"app/build/outputs/apk/foss/debug/app-foss-debug.apk",
 				"app/build/outputs/apk/play/debug/app-play-debug.apk",
@@ -268,7 +286,7 @@ schema.#Project & {
 			command: "bash"
 			args: ["../../scripts/android-ci-gradle.sh", ":core:client:testDebugUnitTest", ":app:testFossDebugUnitTest", ":app:testPlayDebugUnitTest", "-Proborazzi.test.verify=true"]
 			dependsOn: [setupSdk]
-			inputs: _gradleInputs
+			inputs: [for input in _gradleInputs {input}, setupSdk.outputFiles]
 		}
 
 		// Static analysis: detekt (default rules + formatting, no
@@ -282,13 +300,16 @@ schema.#Project & {
 			command: "bash"
 			args: ["../../scripts/android-ci-gradle.sh", "detekt", ":app:lintFossDebug", ":app:lintPlayDebug", ":app:verifyFossRuntimeClasspath", ":app:verifyPlayRuntimeClasspath"]
 			dependsOn: [setupSdk]
-			inputs: _gradleInputs
+			inputs: [for input in _gradleInputs {input}, setupSdk.outputFiles]
 		}
 
 		// Exercise evaluated CI entrypoints without an SDK or Gradle build.
 		// Resource-policy edits must select the real lint/test/build tasks too.
+		// The contract script evaluates `cuenv task` over the whole CUE module, so it
+		// runs in the checkout; its declared inputs still decide when it is selected.
 		ciGradleContract: schema.#Task & {
-			command: "python3"
+			hermetic: false
+			command:  "python3"
 			args: ["../../scripts/test_android_ci_gradle.py"]
 			inputs: ["env.cue", schema.#ModuleFiles & {paths: ["scripts/android-ci-gradle.sh", "scripts/test_android_ci_gradle.py", ".github/workflows/waddle-android-default.yml", ".github/workflows/waddle-android-devicetests.yml", ".github/workflows/waddle-android-pullrequest.yml", ".github/workflows/waddle-android-queuechecks.yml"]}]
 		}
@@ -317,7 +338,7 @@ schema.#Project & {
 				"""#]
 			dependsOn: [setupSdk, buildRustJni]
 			// Include this definition so GMD-only changes are selected by affectedness.
-			inputs: _gradleInputs
+			inputs: [for input in _gradleInputs {input}, setupSdk.outputFiles, buildRustJni.outputFiles]
 		}
 
 		// Install-in-place artifact: every merge to main builds the FOSS
@@ -390,7 +411,7 @@ schema.#Project & {
 			// cuenv's incremental engine reports "no affected tasks" for
 			// a script-only fix and the rolling release is never
 			// rebuilt.
-			inputs: _gradleInputs
+			inputs: [for input in _gradleInputs {input}, setupSdk.outputFiles, buildRustJniMobile.outputFiles]
 			outputs: ["app/build/outputs/apk/foss/preview/app-foss-preview.apk"]
 		}
 	}

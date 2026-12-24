@@ -1,9 +1,11 @@
 use jid::BareJid;
 use tracing::warn;
 use waddle_xmpp::roster::{RosterItem, Subscription};
+use waddle_xmpp::{Affiliation, Role};
 
 use crate::db::blocking::DatabaseBlockingStorage;
 use crate::permissions::Permission;
+use crate::server::routes::websocket::room_standing::occupant_moderates;
 
 use super::conversions::{
     host_muc_affiliation, host_muc_role, host_presence_show, host_presence_show_str,
@@ -130,11 +132,30 @@ impl ExtensionHostAdapter {
         let snapshot = self.room_snapshot(room).await?;
         let mut members = Vec::new();
         for occupant in snapshot.room.occupants.values() {
+            // An extension may act on what it is told here: a standing that
+            // does not count is shown as none.
+            let account = occupant.real_jid.to_bare();
+            let hosts = occupant_moderates(
+                &self.state,
+                room,
+                &account,
+                occupant.affiliation,
+                Role::Moderator,
+            )
+            .await;
+            let role = match occupant.role {
+                Role::Moderator if !hosts => Role::Participant,
+                role => role,
+            };
+            let affiliation = match occupant.affiliation {
+                Affiliation::Owner | Affiliation::Admin if !hosts => Affiliation::None,
+                affiliation => affiliation,
+            };
             members.push(HostMucMember {
                 occupant_jid: occupant_jid(room, &occupant.nick)?,
                 nick: occupant.nick.clone(),
-                role: host_muc_role(occupant.role),
-                affiliation: host_muc_affiliation(occupant.affiliation),
+                role: host_muc_role(role),
+                affiliation: host_muc_affiliation(affiliation),
             });
         }
         Ok(members)

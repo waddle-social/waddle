@@ -580,15 +580,15 @@ async fn muc_owner_authorized(
         .await
         .map_err(|error| XmppError::internal(format!("snapshot failed: {error:?}")))?;
     let account = sender_jid.to_bare();
-    let honoured =
-        crate::server::routes::websocket::handlers::presence::honoured_legacy_affiliation(
-            state,
-            room_jid,
-            &account,
-            evidence,
-            Some(snapshot.room.affiliation(&account)),
-        );
-    Ok(honoured == Some(Affiliation::Owner))
+    let standing = crate::server::routes::websocket::room_standing::room_standing(
+        state,
+        room_jid,
+        &account,
+        evidence,
+        Some(snapshot.room.affiliation(&account)),
+    )
+    .await;
+    Ok(standing.affiliation() == Some(Affiliation::Owner))
 }
 
 pub(super) async fn build_muc_owner_config_response(
@@ -596,6 +596,7 @@ pub(super) async fn build_muc_owner_config_response(
     room_jid: &BareJid,
     id: &str,
     response_to: Option<&str>,
+    requester: Option<&FullJid>,
 ) -> Result<String, XmppError> {
     let room_actor = get_room_actor_result(state, room_jid)
         .await
@@ -613,7 +614,12 @@ pub(super) async fn build_muc_owner_config_response(
     {
         super::muc_owner_config::project_channel_type_to_config(&mut room.config, channel_type);
     }
-    let form = build_config_form(&room);
+    let channel = super::super::presence::get_managed_channel_for_room(state, room_jid)
+        .await
+        .map_err(XmppError::internal)?;
+    let waiting_room = super::waiting_room_level::of_room(state, room_jid, channel.as_ref())
+        .filter(|_| super::waiting_room_level::settable_by(state, room_jid, requester));
+    let form = build_config_form(&room, waiting_room);
     let query = Element::builder("query", waddle_xmpp::muc::NS_MUC_OWNER)
         .append(form)
         .build();

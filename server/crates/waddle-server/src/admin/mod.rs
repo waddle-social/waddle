@@ -153,8 +153,12 @@ fn host_grant_store_unavailable() -> Box<waddle_xmpp::commands::CommandResult> {
 /// commands MUST call this (or `caller_or_forbidden` in the per-handler
 /// modules, which wraps it) before performing any work.
 pub async fn is_community_owner(state: &AppState, jid: &BareJid) -> bool {
-    if state.default_tenant_scope().admits_admin(jid) {
+    let scope = state.default_tenant_scope();
+    if scope.admits_admin(jid) {
         return true;
+    }
+    if !is_own_account(state, &scope, jid) {
+        return false;
     }
     match dynamic_owner_signal(state, jid).await {
         Ok(is_owner) => is_owner,
@@ -189,6 +193,9 @@ pub(crate) async fn is_tenant_community_owner(
     if scope.admits_admin(jid) {
         return true;
     }
+    if !is_own_account(state, scope, jid) {
+        return false;
+    }
     let Some(runtime) = state.tenant_runtime_for_scope(scope) else {
         warn!(
             jid = %jid,
@@ -215,6 +222,17 @@ pub(crate) async fn is_tenant_community_owner(
             false
         }
     }
+}
+
+/// Whether `jid` is an account of the tenant `scope` names. Owning one of
+/// its Spaces makes only such an account an administrator of the whole
+/// tenant (#3349): an account of another tenant or server that owns a Space
+/// administers that Space, and the tenant only when its configuration names
+/// the account.
+fn is_own_account(state: &AppState, scope: &TenantScope, jid: &BareJid) -> bool {
+    state
+        .tenant_scope_for_account(jid)
+        .is_some_and(|home| home.tenant == scope.tenant)
 }
 
 /// Query the dynamic community-owner signal: does `jid` hold an explicit

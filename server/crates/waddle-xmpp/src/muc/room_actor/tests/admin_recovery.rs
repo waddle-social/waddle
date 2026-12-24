@@ -561,6 +561,7 @@ async fn later_durable_batch_does_not_displace_an_unconsumed_verdict() {
     let later_attempt = AdminMutationId::generate();
     actor
         .ask(ApplyAdminItems {
+            home: None,
             attempt: later_attempt,
             sender_jid: alice,
             sender_affiliation: Affiliation::Owner,
@@ -661,6 +662,7 @@ async fn ambiguous_admin_batch_keeps_noop_removal_for_pending_leave() {
     let attempt = AdminMutationId::generate();
     let result = predecessor
         .ask(ApplyAdminItems {
+            home: None,
             attempt,
             sender_jid: test_full_jid("alice"),
             sender_affiliation: Affiliation::Owner,

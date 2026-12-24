@@ -672,7 +672,8 @@ async fn a_tenant_is_granted_tokens_only_for_the_calls_it_owns() {
 }
 
 /// The other tenant's requesters: a stranger, and an account that shares the
-/// member's localpart and resource.
+/// member's localpart and resource. No room of the owner seats them; a seated
+/// visitor is let in, which `visitor_room_calls` covers.
 const OTHER_TENANT_REQUESTERS: [&str; 2] = ["mallory@other.example/web", "alice@other.example/web"];
 /// The requester's own mixer and the owning tenant's.
 const MIXERS: [&str; 2] = ["calls.other.example", "calls.example.com"];

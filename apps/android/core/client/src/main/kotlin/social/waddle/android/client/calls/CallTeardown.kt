@@ -1,9 +1,14 @@
 package social.waddle.android.client.calls
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import social.waddle.android.client.bareJid
 import social.waddle.client.ffi.WaddleCallSessionTerminateOutcome
 import social.waddle.client.ffi.WaddleJingleReason
+
+/** Reported when a `<reject/>` did not leave this device. */
+internal const val CALL_REJECT_FAILED = "call reject failed"
 
 /**
  * Owns the call-slot transition and wire effects for local teardown.
@@ -35,10 +40,70 @@ internal class CallTeardown(
         }
     }
 
+    /**
+     * The stream died under a call that was still being set up: nothing is
+     * left to carry its signalling, so it ends. A ring nobody answered has
+     * none under way; it stays, to be answered on the next stream.
+     */
+    fun claimSetup(): CallTeardownRequest? {
+        val sender = signaling.captureActiveConnection() ?: return null
+        return synchronized(stateLock) {
+            val claimed = state.value
+            val isSetup = claimed is CallState.Outgoing || claimed is CallState.MucPending ||
+                (claimed is CallState.Incoming && claimed.accepting)
+            val sid = claimed.sidOrNull
+            if (!isSetup || sid == null) return@synchronized null
+            callbacks.cancelTimers()
+            state.value = CallState.Ended(sid, CallEndReason.Error)
+            CallTeardownRequest(claimed, sender, ownFullJid(), WaddleJingleReason.GONE)
+        }
+    }
+
     /** Send the bounded teardown only while the connection attempt remains current. */
     suspend fun sendClaimedHangUp(request: CallTeardownRequest) {
         if (!request.sender.applyIfCurrent {}) return
-        sendCurrentTeardown(request.claimed, request.sender, request.ownJid, request.reason)
+        sendCurrentTeardown(request)
+    }
+
+    private val _owesEnding = MutableStateFlow(false)
+
+    /** Whether a peer still has to be told, on a stream to come, that its call is over. */
+    val owesEnding: StateFlow<Boolean> = _owesEnding.asStateFlow()
+
+    /**
+     * The 1:1 teardowns no stream could carry, owed to the peer until one
+     * can (web `$pendingDmCallTerminate`). A room call owes its mixer
+     * instead, through [MucCallSessionCache]. Guarded by [stateLock].
+     */
+    private var owed: List<CallTeardownRequest> = emptyList()
+        set(value) {
+            field = value
+            _owesEnding.value = value.isNotEmpty()
+        }
+
+    private fun owe(request: CallTeardownRequest, error: String) {
+        synchronized(stateLock) { owed = owed + request }
+        callbacks.reportError(error)
+    }
+
+    /**
+     * A fresh stream is ready: tell the peers what the last one could not.
+     * Each ending is owed until its send is over, so that [owesEnding] holds
+     * this stream meanwhile. If the stream dies halfway, the next one tries
+     * again. A terminate it repeats is for a session the server no longer
+     * knows, which counts as ended.
+     */
+    suspend fun sendOwed() {
+        for (request in synchronized(stateLock) { owed }) {
+            // One that fails is owed anew by the send, behind this entry.
+            sendClaimedHangUp(request)
+            synchronized(stateLock) { owed = owed - request }
+        }
+    }
+
+    /** The session is over; its debts go with it. */
+    fun clear() {
+        synchronized(stateLock) { owed = emptyList() }
     }
 
     /** Logout-only: the retired transport is intentionally not a [CallConnection]. */
@@ -66,39 +131,42 @@ internal class CallTeardown(
                     callbacks.reportError("call finish failed")
                 }
             } else if (!sender.rejectForLogout(claimed.from, claimed.sid)) {
-                callbacks.reportError("call reject failed")
+                callbacks.reportError(CALL_REJECT_FAILED)
             }
             else -> Unit
         }
     }
 
-    private suspend fun sendCurrentTeardown(
-        claimed: CallState,
-        sender: CallConnection,
-        ownJid: String?,
-        reason: WaddleJingleReason,
-    ) {
-        when (claimed) {
+    private suspend fun sendCurrentTeardown(request: CallTeardownRequest) {
+        val sender = request.sender
+        when (val claimed = request.claimed) {
             is CallState.Active -> if (claimed.kind == CallKind.MUC) {
-                muc.teardownActiveWithCurrent(claimed, sender, ownJid)
+                muc.teardownActiveWithCurrent(claimed, sender, request.ownJid)
             } else {
-                terminateActive(claimed, reason, sender)
+                terminateActive(claimed, request)
             }
             is CallState.MucPending -> muc.teardownPendingWithCurrent(claimed, sender)
             is CallState.Outgoing -> {
-                if (!sender.retract(bareJid(claimed.to), claimed.sid)) {
-                    callbacks.reportError("call retract failed")
-                }
+                if (!sender.retract(bareJid(claimed.to), claimed.sid)) owe(request, "call retract failed")
             }
-            is CallState.Incoming -> if (claimed.accepting) {
-                if (!sender.finishWithReason(claimed.from, claimed.sid, WaddleJingleReason.CANCEL)) {
-                    callbacks.reportError("call finish failed")
-                }
-            } else if (!sender.reject(claimed.from, claimed.sid)) {
-                callbacks.reportError("call reject failed")
-            }
+            is CallState.Incoming -> sendDecline(claimed, request)
             else -> Unit
         }
+    }
+
+    /**
+     * `<reject/>` for an unanswered ring; once our `<proceed/>` is out, the
+     * abandon verb is `<finish/>` with `<cancel/>` (a late reject would
+     * contradict the proceed). False when it is owed instead.
+     */
+    suspend fun sendDecline(declined: CallState.Incoming, request: CallTeardownRequest): Boolean {
+        val answered = if (declined.accepting) {
+            request.sender.finishWithReason(declined.from, declined.sid, WaddleJingleReason.CANCEL)
+        } else {
+            request.sender.reject(declined.from, declined.sid)
+        }
+        if (!answered) owe(request, if (declined.accepting) "call finish failed" else CALL_REJECT_FAILED)
+        return answered
     }
 
     suspend fun hangUpActiveIf(sid: String, reason: WaddleJingleReason) {
@@ -123,11 +191,7 @@ internal class CallTeardown(
                 return
             }
         val claimed = current ?: return
-        if (claimed.kind == CallKind.MUC) {
-            muc.teardownActiveWithCurrent(claimed, connection, null)
-        } else {
-            terminateActive(claimed, reason, connection)
-        }
+        sendCurrentTeardown(CallTeardownRequest(claimed, connection, ownFullJid(), reason))
     }
 
     fun dismiss() {
@@ -139,13 +203,18 @@ internal class CallTeardown(
         }
     }
 
-    private suspend fun terminateActive(current: CallState.Active, reason: WaddleJingleReason, sender: CallConnection) {
-        val outcome = sender.sessionTerminateWithOutcome(current.peer, current.sid, reason)
-        if (outcome == WaddleCallSessionTerminateOutcome.ERROR) {
-            callbacks.reportError("call session terminate failed")
-            return
+    private suspend fun terminateActive(current: CallState.Active, request: CallTeardownRequest) {
+        val sender = request.sender
+        if (!request.isSessionOver) {
+            val outcome = sender.sessionTerminateWithOutcome(current.peer, current.sid, request.reason)
+            if (outcome == WaddleCallSessionTerminateOutcome.ERROR) {
+                owe(request, "call session terminate failed")
+                return
+            }
         }
-        if (!sender.finish(current.peer, current.sid)) callbacks.reportError("call finish failed")
+        if (!sender.finish(current.peer, current.sid)) {
+            owe(request.copy(isSessionOver = true), "call finish failed")
+        }
     }
 
     private suspend fun terminateActiveForLogout(current: CallState.Active, sender: LogoutCallTeardown) {
@@ -166,6 +235,8 @@ internal data class CallTeardownRequest(
     val sender: CallConnection,
     val ownJid: String?,
     val reason: WaddleJingleReason,
+    /** The server has ended the Jingle session: only the XEP-0353 finish is left to send. */
+    val isSessionOver: Boolean = false,
 )
 
 internal data class CallTeardownCallbacks(

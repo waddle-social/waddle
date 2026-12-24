@@ -1,10 +1,10 @@
 use crate::db::actor::RowValues;
 use kameo::actor::ActorRef;
 use serde::Serialize;
-use waddle_xmpp::muc::PinPermission;
+use waddle_xmpp::muc::{PinPermission, WaitingRoomLevel};
 
 use crate::db::actor::{DbActor, DbExecute, DbQuery, DbQueryOne};
-use crate::db::{row_value, ValueExt};
+use crate::db::{row_value, DatabaseError, ValueExt, WriteTransaction};
 use crate::server::tenant_scope::{TenantKey, UNASSIGNED_TENANT_ID};
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +32,9 @@ pub(crate) struct XmppChannelRecord {
     /// Whether the room is closed to new activity (`urn:waddle:meeting:0`):
     /// the row's `archived_at_ms` is set. Only the meeting lifecycle sets it.
     pub archived: bool,
+    /// Who waits before entering the room's call. This row holds the only
+    /// copy: [`Self::room_config`] does not carry it.
+    pub waiting_room: WaitingRoomLevel,
     pub created_at: String,
     pub updated_at: Option<String>,
 }
@@ -74,6 +77,9 @@ pub(crate) struct XmppChannelUpsert {
     pub pin_permission: PinPermission,
     pub members_only: bool,
     pub public_room: bool,
+    /// The waiting-room level to store. `None` leaves a stored one alone and
+    /// gives a new row the default.
+    pub waiting_room: Option<WaitingRoomLevel>,
 }
 
 fn db_string(row: &RowValues, index: usize, name: &str) -> Result<String, String> {
@@ -114,6 +120,12 @@ fn db_optional_room_secret(
                 .ok_or_else(|| "Failed to get room_secret_hash: not a password hash".to_string())
         })
         .transpose()
+}
+
+fn db_waiting_room(row: &RowValues, index: usize) -> Result<WaitingRoomLevel, String> {
+    db_string(row, index, "waiting_room_level")?
+        .parse()
+        .map_err(|e| format!("Failed to get waiting_room_level: {e}"))
 }
 
 fn effective_members_only(channel_type: &str, members_only: bool) -> bool {
@@ -163,6 +175,7 @@ fn parse_channel_record(row: &RowValues) -> Result<XmppChannelRecord, String> {
         archived: !row_value(row, 12)
             .map_err(|e| format!("Failed to get archived_at_ms: {e}"))?
             .is_null(),
+        waiting_room: db_waiting_room(row, 13)?,
         created_at: db_string(row, 7, "created_at")?,
         updated_at: db_optional_string(row, 8, "updated_at")?,
     })
@@ -176,7 +189,7 @@ pub(crate) async fn get_xmpp_channel(
     let row = actor
         .ask(DbQueryOne {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms, waiting_room_level
                 FROM channels
                 WHERE tenant_id = ? AND id = ?
             "#
@@ -225,7 +238,7 @@ pub(crate) async fn list_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms, waiting_room_level
                 FROM channels
                 WHERE tenant_id = ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -257,7 +270,7 @@ pub(crate) async fn list_public_xmpp_channels(
     let rows = actor
         .ask(DbQuery {
             sql: r#"
-                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms
+                SELECT id, name, description, channel_type, position, is_default, pin_permission, created_at, updated_at, members_only, public_room, room_secret_hash, archived_at_ms, waiting_room_level
                 FROM channels
                 WHERE tenant_id = ? AND public_room = ? AND channel_type <> ?
                 ORDER BY position ASC, created_at ASC, id ASC
@@ -286,14 +299,38 @@ pub(crate) async fn upsert_xmpp_channel(
     let now = chrono::Utc::now().to_rfc3339();
     let channel_type = canonical_channel_type(&channel.channel_type);
     let members_only = effective_members_only(channel_type, channel.members_only);
+    let (level_column, level_value, level_update) = match channel.waiting_room {
+        Some(_) => (
+            ", waiting_room_level",
+            ", ?",
+            ", waiting_room_level = excluded.waiting_room_level",
+        ),
+        None => ("", "", ""),
+    };
+    let mut params = vec![
+        tenant.as_str().into(),
+        channel.id.clone().into(),
+        channel.name.clone().into(),
+        channel.description.clone().into(),
+        channel_type.into(),
+        (channel.position as i64).into(),
+        channel.is_default.into(),
+        channel.pin_permission.as_form_value().into(),
+        members_only.into(),
+        channel.public_room.into(),
+        now.clone().into(),
+        now.into(),
+    ];
+    params.extend(channel.waiting_room.map(|level| level.as_str().into()));
     actor
         .ask(DbExecute {
-            sql: r#"
+            sql: format!(
+                r#"
                 INSERT INTO channels (
                     tenant_id, id, name, description, channel_type, position, is_default,
-                    pin_permission, members_only, public_room, created_at, updated_at
+                    pin_permission, members_only, public_room, created_at, updated_at{level_column}
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?{level_value})
                 ON CONFLICT(tenant_id, id) DO UPDATE SET
                     name = excluded.name,
                     description = excluded.description,
@@ -303,27 +340,43 @@ pub(crate) async fn upsert_xmpp_channel(
                     pin_permission = excluded.pin_permission,
                     members_only = excluded.members_only,
                     public_room = excluded.public_room,
-                    updated_at = excluded.updated_at
+                    updated_at = excluded.updated_at{level_update}
             "#
-            .to_string(),
-            params: vec![
-                tenant.as_str().into(),
-                channel.id.clone().into(),
-                channel.name.clone().into(),
-                channel.description.clone().into(),
-                channel_type.into(),
-                (channel.position as i64).into(),
-                channel.is_default.into(),
-                channel.pin_permission.as_form_value().into(),
-                members_only.into(),
-                channel.public_room.into(),
-                now.clone().into(),
-                now.into(),
-            ],
+            ),
+            params,
         })
         .await
         .map_err(|e| format!("Failed to upsert channel: {e}"))?;
     Ok(())
+}
+
+/// Set the waiting-room level on the channel's catalog row, in the
+/// transaction that records the change. Returns the level it replaces, or
+/// `None` when the row already has `level`.
+pub(crate) fn replace_waiting_room_level(
+    tx: &mut WriteTransaction<'_, '_>,
+    tenant: &TenantKey,
+    channel_id: &str,
+    level: WaitingRoomLevel,
+) -> Result<Option<WaitingRoomLevel>, DatabaseError> {
+    let stored = tx
+        .query_one(
+            "SELECT waiting_room_level FROM channels WHERE tenant_id = ? AND id = ?",
+            crate::db_params![tenant.as_str(), channel_id],
+        )?
+        .ok_or_else(|| DatabaseError::QueryFailed("the channel has no catalog row".to_string()))?
+        .get::<String>(0)?;
+    let previous: WaitingRoomLevel = stored
+        .parse()
+        .map_err(|error| DatabaseError::QueryFailed(format!("waiting_room_level: {error}")))?;
+    if previous == level {
+        return Ok(None);
+    }
+    tx.execute(
+        "UPDATE channels SET waiting_room_level = ? WHERE tenant_id = ? AND id = ?",
+        crate::db_params![level.as_str(), tenant.as_str(), channel_id],
+    )?;
+    Ok(Some(previous))
 }
 
 /// Record the hash of the channel's room password, `None` clearing it. A
@@ -443,6 +496,7 @@ mod tests {
             crate::db::Value::Integer(0),
             crate::db::Value::NullText,
             crate::db::Value::NullInteger,
+            crate::db::Value::Text("outsiders".to_string()),
         ];
 
         let record = parse_channel_record(&row).expect("catalog row");
@@ -473,6 +527,7 @@ mod tests {
                 pin_permission: PinPermission::AdminsOnly,
                 members_only: false,
                 public_room: false,
+                waiting_room: None,
             },
         )
         .await

@@ -686,6 +686,7 @@ pub(super) async fn managed_room(
             pin_permission: Default::default(),
             members_only: false,
             public_room: true,
+            waiting_room: None,
         },
     )
     .await

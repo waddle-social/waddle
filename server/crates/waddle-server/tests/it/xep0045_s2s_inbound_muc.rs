@@ -50,6 +50,8 @@ use waddle_server::s2s::route::{
 };
 use waddle_server::s2s::verify::TrustProfileKind;
 use waddle_server::test_support::websocket_state_running_s2s;
+use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
+use waddle_xmpp::xep::xep0272::Muji;
 use waddle_xmpp::xep::xep0372::{add_reference, Reference, NS_REFERENCE};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::OccupancySessionGeneration;
@@ -607,6 +609,35 @@ async fn a_seated_occupant_that_sends_its_join_again_is_answered_as_a_join() {
         }),
         0,
         "the occupant was told that it left"
+    );
+}
+
+/// Room calls are open to the accounts of this server's own tenants only
+/// (ADR-0020 D10): the XEP-0272 marker of an occupant a stream from another
+/// server brought is not taken, and the room shows none for it.
+#[tokio::test]
+async fn a_remote_occupants_call_marker_is_not_taken() {
+    let (hosted, mut alice, _own) =
+        room_with_remote_occupant(RouterLimits::default(), no_change).await;
+    let mut presence = Presence::new(PresenceType::None);
+    presence.from = Some(jid(BOB));
+    presence.to = Some(jid(BOB_OCCUPANT));
+    presence.set_status("", "calling");
+    presence.payloads.push(Muji::preparing().to_element());
+    hosted.peer_sends(presence).await;
+
+    let seen = local_receives(&mut alice, ARRIVES, |stanza| {
+        stanza.name() == "presence"
+            && stanza.attr("from") == Some(BOB_OCCUPANT)
+            && stanza
+                .children()
+                .any(|child| child.name() == "status" && child.text() == "calling")
+    })
+    .await
+    .expect("the remote occupant's presence for the local occupant");
+    assert!(
+        !seen.children().any(|child| child.name() == "muji"),
+        "{seen:?}"
     );
 }
 
@@ -1417,6 +1448,44 @@ async fn an_owner_of_a_trusted_home_configures_and_destroys_the_room() {
     assert!(hosted.unseated(ROOM, BOB).await);
 }
 
+/// A change of the waiting-room level (#3336) is recorded with the owner's
+/// account and its tenant. An account of another deployment has no tenant
+/// here, so that owner is not offered the level and cannot set it.
+#[tokio::test]
+async fn an_owner_from_another_deployment_is_not_offered_the_waiting_room() {
+    let (hosted, mut alice, _own) = room_with_remote_occupant(RouterLimits::default(), |spec| {
+        spec.trusted_homes = vec![HOME_B];
+    })
+    .await;
+    let owner = affiliation_item("owner", "bob@home-b.test");
+    let granted = local_set(&mut alice, ROOM, "grant-1", owner).await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+
+    hosted
+        .peer_sends(remote_get(BOB, ROOM, "config-1", owner_query()))
+        .await;
+    let form = hosted.answered("config-1").await;
+    assert_eq!(form.attr("type"), Some("result"), "{form:?}");
+    assert!(
+        !String::from(&form).contains(FIELD_WAITING_ROOM),
+        "{form:?}"
+    );
+    hosted
+        .peer_sends(remote_set(
+            BOB,
+            ROOM,
+            "config-2",
+            owner_form(&[(FIELD_WAITING_ROOM, "off")]),
+        ))
+        .await;
+    let refused = hosted.answered("config-2").await;
+    assert_eq!(
+        error_condition(&refused).as_deref(),
+        Some("not-acceptable"),
+        "{refused:?}"
+    );
+}
+
 #[tokio::test]
 async fn remote_occupants_of_one_room_are_bounded() {
     let limits = RouterLimits {
@@ -1760,6 +1829,74 @@ async fn a_trusted_homes_account_made_admin_enters_with_that_standing_over_pkix(
         Some(("moderator".to_owned(), "admin".to_owned()))
     );
     assert!(hosted.seat(ROOM, BOB).is_some());
+}
+
+/// #3349: a binding says that the standing was granted to a tenant of this
+/// process that had the domain. The server that has it now is another holder,
+/// until an owner grants again.
+#[tokio::test]
+async fn a_standing_bound_to_an_earlier_tenant_does_not_count_for_the_server_of_its_domain() {
+    let (hosted, mut alice, _own) = room_with_remote_occupant(RouterLimits::default(), |spec| {
+        spec.trusted_homes = vec![HOME_B];
+    })
+    .await;
+    let admin = || affiliation_item("admin", "bob@home-b.test");
+    let granted = local_set(&mut alice, ROOM, "grant-3", admin()).await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+    hosted
+        .peer_sends(remote_leave(BOB, ROOM, "bob@home-b.test", "leave-3"))
+        .await;
+    assert!(hosted.unseated(ROOM, BOB).await);
+    let app = &hosted.state.deps.app_state;
+    app.db_pool
+        .global_actor()
+        .ask(waddle_server::db::actor::DbExecute {
+            sql: "INSERT INTO visitor_standings \
+                  (tenant_id, scope_kind, scope_id, account, standing, home_lineage) \
+                  VALUES (?, 'room', 'lounge', 'bob@home-b.test', 'admin', ?)"
+                .to_owned(),
+            params: vec![
+                app.tenant_resolver
+                    .fallback_tenant()
+                    .xmpp_domain
+                    .as_str()
+                    .into(),
+                "7b0c7f0e-5d0e-4c39-9a55-0d0c8f0b7a11".into(),
+            ],
+        })
+        .await
+        .expect("an earlier tenant's binding");
+
+    hosted
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-3"))
+        .await;
+    let refused = hosted.answered("join-3").await;
+    assert_eq!(error_condition(&refused).as_deref(), Some("forbidden"));
+    assert!(hosted.seat(ROOM, BOB).is_none());
+
+    let granted = local_set(&mut alice, ROOM, "grant-4", admin()).await;
+    assert_eq!(granted.attr("type"), Some("result"), "{granted:?}");
+    assert_eq!(
+        hosted
+            .rows_naming("visitor_standings", "account", "bob@home-b.test")
+            .await,
+        0
+    );
+    let before = hosted.received();
+    hosted
+        .peer_sends(remote_join(BOB, ROOM, "bob@home-b.test", "join-4"))
+        .await;
+    let own = hosted
+        .at_peer_after(before, |stanza| {
+            presence_between(stanza, BOB_OCCUPANT, BOB)
+                && statuses(stanza).contains(&"110".to_owned())
+        })
+        .await
+        .expect("it is seated");
+    assert_eq!(
+        item(&own),
+        Some(("moderator".to_owned(), "admin".to_owned()))
+    );
 }
 
 async fn seat_database(name: &str) -> Database {

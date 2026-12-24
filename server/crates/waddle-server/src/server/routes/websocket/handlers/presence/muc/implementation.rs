@@ -1,5 +1,6 @@
 //! Implementation behind the parent module facade.
 
+use super::access::ManagedChannelAffiliation;
 use super::get_room_actor_result;
 use super::GetSnapshot;
 use super::HashSet;
@@ -27,6 +28,10 @@ use super::{
 };
 use super::{get_managed_channel_for_room, parse_room_jid_context};
 use super::{resolve_managed_channel_admission, server_permission_allowed};
+use crate::server::routes::websocket::room_standing::{
+    privilege_counts, room_standing, RoomStanding, VoidStanding,
+};
+use std::borrow::Cow;
 use waddle_xmpp_core::presence::MucPresenceErrorKind;
 
 #[cfg(test)]
@@ -826,7 +831,30 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) struct JoinAdm
     pub(in crate::server::routes::websocket::handlers::presence::muc) resolver_outcome:
         ManagedAdmissionResolverOutcome,
     /// Human-facing `<text/>` on the presence error.
-    pub(in crate::server::routes::websocket::handlers::presence::muc) message: &'static str,
+    pub(in crate::server::routes::websocket::handlers::presence::muc) message: Cow<'static, str>,
+}
+
+/// The refusal of an account whose owner or admin standing does not count.
+fn void_standing_denial(
+    void: &VoidStanding,
+    resolver_outcome: ManagedAdmissionResolverOutcome,
+) -> JoinAdmissionDenial {
+    let unreadable = *void == VoidStanding::Unreadable;
+    JoinAdmissionDenial {
+        condition: if unreadable {
+            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::InternalServerError
+        } else {
+            waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden
+        },
+        error_type: if unreadable {
+            ErrorType::Wait
+        } else {
+            ErrorType::Auth
+        },
+        deny_reason: waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
+        resolver_outcome,
+        message: Cow::Owned(void.reason()),
+    }
 }
 
 pub(in crate::server::routes::websocket::handlers::presence::muc) fn record_stanza_error_condition(
@@ -1015,7 +1043,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 deny_reason:
                     waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
                 resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                message: "This room does not admit your server.",
+                message: Cow::Borrowed("This room does not admit your server."),
             },
         );
     }
@@ -1061,7 +1089,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         error_type: ErrorType::Wait,
                         resolver_outcome:
                             ManagedAdmissionResolverOutcome::ManagedChannelLookupError,
-                        message: "Failed to resolve managed channel for room.",
+                        message: Cow::Borrowed("Failed to resolve managed channel for room."),
                     },
                 );
             }
@@ -1086,7 +1114,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomLookup,
                             resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                            message: "Failed to look up room before join.",
+                            message: Cow::Borrowed("Failed to look up room before join."),
                         },
                     );
                 }
@@ -1116,7 +1144,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomSnapshot,
                             resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                            message: "Failed to snapshot room before join.",
+                            message: Cow::Borrowed("Failed to snapshot room before join."),
                         },
                     );
                 }
@@ -1150,7 +1178,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::ManagedChannelLookup,
                             resolver_outcome: ManagedAdmissionResolverOutcome::NotConsulted,
-                            message: "The room is not available.",
+                            message: Cow::Borrowed("The room is not available."),
                         },
                     );
                 }
@@ -1170,7 +1198,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         deny_reason:
                             waddle_xmpp::telemetry::attributes::MucJoinDenyReason::SessionMissing,
                         resolver_outcome: ManagedAdmissionResolverOutcome::SessionMissing,
-                        message: "Authentication required to join managed channel.",
+                        message: Cow::Borrowed("Authentication required to join managed channel."),
                     },
                 );
             };
@@ -1191,7 +1219,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         deny_reason:
                             waddle_xmpp::telemetry::attributes::MucJoinDenyReason::SessionIdentityMalformed,
                         resolver_outcome: ManagedAdmissionResolverOutcome::SessionJidMalformed,
-                        message: "Failed to resolve managed-channel affiliation.",
+                        message: Cow::Borrowed("Failed to resolve managed-channel affiliation."),
                     },
                 );
             };
@@ -1210,6 +1238,27 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 Ok(resolved) => resolved.members_only,
                 Err(()) => admission_members_only,
             };
+            // An owner or admin standing that does not count is not the same
+            // as none: its holder is refused with the reason, in an open room
+            // and whether or not the room is loaded. An account of another
+            // server is no member of a members-only room, and is refused as
+            // one below (XEP-0045 §7.2.6).
+            if let Ok(ManagedChannelAffiliation {
+                void: Some(void),
+                members_only,
+                ..
+            }) = &resolved
+            {
+                if !(*members_only && *void == VoidStanding::NotHonoured) {
+                    return deny_join_admission(
+                        room_jid,
+                        sender_jid,
+                        &nick,
+                        true,
+                        void_standing_denial(void, ManagedAdmissionResolverOutcome::NoAffiliation),
+                    );
+                }
+            }
             let resolved_affiliation = resolved.map(|resolved| resolved.affiliation);
             // An announcement room is moderated: its voice follows the
             // standard XEP-0045 roles, so the tenant's owners must enter as
@@ -1275,7 +1324,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::ChannelBan,
                             resolver_outcome: ManagedAdmissionResolverOutcome::Banned,
-                            message: "Banned from managed channel.",
+                            message: Cow::Borrowed("Banned from managed channel."),
                         },
                     );
                 }
@@ -1312,7 +1361,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 deny_reason:
                                     waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
                                 resolver_outcome: ManagedAdmissionResolverOutcome::NoAffiliation,
-                                message: "Membership required to join managed channel.",
+                                message: Cow::Borrowed("Membership required to join managed channel."),
                             },
                         );
                     }
@@ -1331,7 +1380,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::AffiliationResolver,
                             resolver_outcome: ManagedAdmissionResolverOutcome::ResolverError,
-                            message: "Failed to resolve managed-channel affiliation.",
+                            message: Cow::Borrowed("Failed to resolve managed-channel affiliation."),
                         },
                     );
                 }
@@ -1354,7 +1403,29 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
             let stored = existing_room_snapshot
                 .as_ref()
                 .map(|snapshot| snapshot.room.affiliation(&sender_jid.to_bare()));
-            let refusal = match stored {
+            let standing = match stored {
+                Some(stored) => Some(
+                    room_standing(
+                        state,
+                        room_jid,
+                        &sender_jid.to_bare(),
+                        &evidence,
+                        Some(stored),
+                    )
+                    .await,
+                ),
+                None => None,
+            };
+            if let Some(RoomStanding::Void(void)) = &standing {
+                return deny_join_admission(
+                    room_jid,
+                    sender_jid,
+                    &nick,
+                    managed_channel.is_some(),
+                    void_standing_denial(void, resolver_outcome),
+                );
+            }
+            let refusal = match &standing {
                 None if managed_channel.is_none() => Some((
                     waddle_xmpp::telemetry::attributes::StanzaErrorCondition::ItemNotFound,
                     ErrorType::Cancel,
@@ -1364,23 +1435,13 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 // A channel-backed room whose actor is not live yet is
                 // decided once it has seated the joiner, below.
                 None => None,
-                Some(stored)
-                    if super::access::honoured_legacy_affiliation(
-                        state,
-                        room_jid,
-                        &sender_jid.to_bare(),
-                        &evidence,
-                        Some(stored),
-                    ) != Some(stored) =>
-                {
-                    Some((
-                        waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden,
-                        ErrorType::Auth,
-                        waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
-                        "Your standing in this room is honoured only over a \
+                Some(RoomStanding::Counts(None)) => Some((
+                    waddle_xmpp::telemetry::attributes::StanzaErrorCondition::Forbidden,
+                    ErrorType::Auth,
+                    waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
+                    "Your standing in this room is honoured only over a \
                          certificate-authenticated stream from a trusted server.",
-                    ))
-                }
+                )),
                 Some(_) => None,
             };
             if let Some((condition, error_type, deny_reason, message)) = refusal {
@@ -1394,7 +1455,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         error_type,
                         deny_reason,
                         resolver_outcome,
-                        message,
+                        message: Cow::Borrowed(message),
                     },
                 );
             }
@@ -1425,7 +1486,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomCreationNotPermitted,
                             error_type: ErrorType::Cancel,
                             resolver_outcome,
-                            message: "Creating new MUC rooms is not permitted for this account.",
+                            message: Cow::Borrowed("Creating new MUC rooms is not permitted for this account."),
                         },
                     );
                 }
@@ -1470,7 +1531,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomQuotaReached,
                             resolver_outcome,
-                            message: "This community has reached its room limit.",
+                            message: Cow::Borrowed("This community has reached its room limit."),
                         },
                     );
                 };
@@ -1539,8 +1600,8 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                     waddle_xmpp::telemetry::attributes::MucJoinDenyReason::OwnershipHeldByAnotherNode,
                                 error_type: ErrorType::Wait,
                                 resolver_outcome,
-                                message: "This room's ownership is currently held by another \
-                                          node; please retry.",
+                                message: Cow::Borrowed("This room's ownership is currently held by another \
+                                          node; please retry."),
                             },
                         );
                     }
@@ -1559,7 +1620,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                     waddle_xmpp::telemetry::attributes::MucJoinDenyReason::OwnershipReconciling,
                                 error_type: ErrorType::Wait,
                                 resolver_outcome,
-                                message: "This room's ownership is being reconciled; please retry.",
+                                message: Cow::Borrowed("This room's ownership is being reconciled; please retry."),
                             },
                         );
                     }
@@ -1581,7 +1642,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 deny_reason:
                                     waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomCreate,
                                 resolver_outcome,
-                                message: "Failed to get or create the room.",
+                                message: Cow::Borrowed("Failed to get or create the room."),
                             },
                         );
                     }
@@ -1675,7 +1736,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomEvicted,
                             resolver_outcome,
-                            message: "Room was evicted while joining; please retry.",
+                            message: Cow::Borrowed("Room was evicted while joining; please retry."),
                         },
                     );
                 }
@@ -1701,7 +1762,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::NickConflict,
                             error_type: ErrorType::Cancel,
                             resolver_outcome,
-                            message: "Nickname is already in use in this room.",
+                            message: Cow::Borrowed("Nickname is already in use in this room."),
                         },
                     );
                     return vec![build_muc_conflict_presence_xml(room_jid, &nick, sender_jid)];
@@ -1722,7 +1783,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::NickLocked,
                             error_type: ErrorType::Cancel,
                             resolver_outcome,
-                            message: "Nicknames with '@' name accounts of other servers.",
+                            message: Cow::Borrowed("Nicknames with '@' name accounts of other servers."),
                         },
                     );
                 }
@@ -1757,7 +1818,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::NickLocked,
                             error_type: ErrorType::Cancel,
                             resolver_outcome,
-                            message: "You are already in this room under a different nickname.",
+                            message: Cow::Borrowed("You are already in this room under a different nickname."),
                         },
                     );
                 }
@@ -1781,7 +1842,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason:
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::StaleAdmissionRevision,
                             resolver_outcome,
-                            message: "Room admission changed while joining; please retry.",
+                            message: Cow::Borrowed("Room admission changed while joining; please retry."),
                         },
                     );
                 }
@@ -1830,7 +1891,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                             deny_reason,
                             error_type,
                             resolver_outcome,
-                            message,
+                            message: Cow::Borrowed(message),
                         },
                     );
                 }
@@ -1858,8 +1919,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::DurableRestorePending,
                             error_type: ErrorType::Wait,
                             resolver_outcome,
-                            message:
-                                "This room's durable state has not finished loading; please retry.",
+                            message: Cow::Borrowed("This room's durable state has not finished loading; please retry."),
                         },
                     );
                 }
@@ -1881,7 +1941,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::OwnershipUnavailable,
                             error_type: ErrorType::Wait,
                             resolver_outcome,
-                            message: "This room's ownership is being reconciled; please retry.",
+                            message: Cow::Borrowed("This room's ownership is being reconciled; please retry."),
                         },
                     );
                 }
@@ -1908,7 +1968,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                                 waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomFull,
                             error_type: ErrorType::Wait,
                             resolver_outcome,
-                            message: "The room has reached its maximum number of occupants.",
+                            message: Cow::Borrowed("The room has reached its maximum number of occupants."),
                         },
                     );
                 }
@@ -1933,7 +1993,7 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         deny_reason:
                             waddle_xmpp::telemetry::attributes::MucJoinDenyReason::RoomActorError,
                         resolver_outcome,
-                        message: "Failed to join the room; please retry.",
+                        message: Cow::Borrowed("Failed to join the room; please retry."),
                     },
                 );
             }
@@ -1956,10 +2016,16 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                 join_outcome.new_occupant_affiliation,
                 Affiliation::Owner | Affiliation::Admin
             ) || join_outcome.new_occupant_role == waddle_xmpp::Role::Moderator;
-            let honoured =
-                super::access::principal_witness(state, room_jid, &sender_jid.to_bare(), &evidence)
-                    .is_some_and(|witness| witness.privilege_honoured());
-            if privileged && !honoured {
+            let honoured = !privileged
+                || privilege_counts(
+                    state,
+                    room_jid,
+                    &sender_jid.to_bare(),
+                    &evidence,
+                    join_outcome.new_occupant_affiliation,
+                )
+                .await;
+            if !honoured {
                 crate::server::routes::websocket::cleanup::sweep_abandoned_room_occupancy(
                     state,
                     room_jid,
@@ -1985,8 +2051,8 @@ pub(in crate::server::routes::websocket::handlers::presence::muc) async fn handl
                         deny_reason:
                             waddle_xmpp::telemetry::attributes::MucJoinDenyReason::MembershipRequired,
                         resolver_outcome,
-                        message: "Your standing in this room is honoured only over a \
-                                  certificate-authenticated stream from a trusted server.",
+                        message: Cow::Borrowed("Your standing in this room is honoured only over a \
+                                  certificate-authenticated stream from a trusted server."),
                     },
                 );
             }

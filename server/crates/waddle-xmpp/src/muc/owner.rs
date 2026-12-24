@@ -12,6 +12,7 @@ use minidom::Element;
 
 use super::pin::PinPermission;
 use super::room::AllowPm;
+use super::waiting_room::WaitingRoomLevel;
 use super::MucRoom;
 #[cfg(test)]
 use super::RoomConfig;
@@ -47,8 +48,11 @@ pub const MUC_ROOMCONFIG_NS: &str = "http://jabber.org/protocol/muc#roomconfig";
 /// construction. Offering a knob the service force-overwrites would be
 /// untruthful; per XEP-0045 §10.1.2 a service only offers the fields
 /// it supports.
-pub fn build_config_form(room: &MucRoom) -> Element {
-    DataForm::new(FormType::Form)
+///
+/// `waiting_room` is the stored waiting-room level, `None` for a room that
+/// keeps none: the room itself does not hold it.
+pub fn build_config_form(room: &MucRoom, waiting_room: Option<WaitingRoomLevel>) -> Element {
+    let form = DataForm::new(FormType::Form)
         .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
         .add_field(
             Field::text_single("muc#roomconfig_roomname", &room.config.name)
@@ -133,8 +137,12 @@ pub fn build_config_form(room: &MucRoom) -> Element {
                     "Anyone",
                     PinPermission::Anyone.as_form_value(),
                 )),
-        )
-        .to_element()
+        );
+    match waiting_room {
+        Some(level) => form.add_field(level.config_field()),
+        None => form,
+    }
+    .to_element()
 }
 
 #[cfg(test)]

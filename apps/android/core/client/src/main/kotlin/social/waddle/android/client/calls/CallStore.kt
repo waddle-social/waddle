@@ -4,12 +4,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import social.waddle.android.client.bareJid
 import social.waddle.client.ffi.WaddleCallEvent
@@ -197,6 +200,7 @@ class CallStore internal constructor(
             _state.value = CallState.Idle
             _lastError.value = null
         }
+        teardown.clear()
         muc.clear()
         mucCallPresence.clear()
     }
@@ -390,21 +394,19 @@ class CallStore internal constructor(
         }
         val declined = target ?: return false
         if (!claimed) return false
-        val answered = if (declined.accepting) {
-            connection.finishWithReason(declined.from, declined.sid, WaddleJingleReason.CANCEL)
-        } else {
-            connection.reject(declined.from, declined.sid)
-        }
-        if (!answered) {
-            reportError(if (declined.accepting) "call finish failed" else "call reject failed")
-            return false
-        }
-        return true
+        return teardown.sendDecline(
+            declined,
+            CallTeardownRequest(declined, connection, ownFullJid(), WaddleJingleReason.CANCEL),
+        )
     }
 
     /** Best-effort teardown for the live slot (web `tearDownActiveCall`). */
     suspend fun hangUp(reason: WaddleJingleReason = WaddleJingleReason.SUCCESS) {
-        val request = teardown.claimHangUp(reason) ?: return
+        sendOnSession(teardown.claimHangUp(reason) ?: return)
+    }
+
+    /** On the session's scope, so that no caller's end cuts the hang-up off halfway. */
+    private suspend fun sendOnSession(request: CallTeardownRequest) {
         val sessionScope = synchronized(stateLock) { scope }
         if (sessionScope == null) {
             teardown.sendClaimedHangUp(request)
@@ -412,6 +414,34 @@ class CallStore internal constructor(
             sessionScope.launch(start = CoroutineStart.UNDISPATCHED) { teardown.sendClaimedHangUp(request) }
         }
     }
+
+    /** Whether a call ended here that its peer, or its room's mixer, has not been told of yet. */
+    val owesEnding: Flow<Boolean> =
+        combine(teardown.owesEnding, mucSessionCache.owesTerminate) { peer, mixer -> peer || mixer }
+
+    /**
+     * The XMPP stream is gone: a call still being set up ends now, as on
+     * the web ("setup phases fail fast"). A ring nobody answered keeps
+     * ringing, and an active call is left to the media layer, which alone
+     * knows whether it still has media.
+     */
+    suspend fun abandonSetup() {
+        sendOnSession(teardown.claimSetup() ?: return)
+    }
+
+    /**
+     * Once per connect: advertise a room call that outlived the last
+     * stream again, after [enterRoom] had its room let us back in; and
+     * send what that stream could not carry, the 1:1 teardown and the
+     * XEP-0166 mixer terminates group-call leaves still owe
+     * (terminate-pending cache entries survive process death).
+     */
+    internal suspend fun onStreamReady(enterRoom: suspend (roomJid: String, nick: String) -> Boolean) =
+        coroutineScope {
+            launch { muc.restoreOnFreshStream(enterRoom) }
+            teardown.sendOwed()
+            muc.retryPendingTerminates(ownFullJid())
+        }
 
     /** Internal logout path; ordinary UI callers cannot select a retired transport. */
     internal suspend fun hangUpWith(
@@ -514,7 +544,7 @@ class CallStore internal constructor(
         // reject to the proposer's full JID is the conformant signal.
         if (prev !is CallState.Idle && prev !is CallState.Ended) {
             val active = prev.connectionOrNull ?: connection ?: return
-            if (!active.reject(event.from, event.sid)) reportError("call reject failed")
+            if (!active.reject(event.from, event.sid)) reportError(CALL_REJECT_FAILED)
         }
     }
 
@@ -688,7 +718,7 @@ class CallStore internal constructor(
         when (answer) {
             SlotMovedAnswer.RING_WINNER -> ringProposer(connection, event)
             SlotMovedAnswer.DECLINE ->
-                if (!connection.reject(event.from, event.sid)) reportError("call reject failed")
+                if (!connection.reject(event.from, event.sid)) reportError(CALL_REJECT_FAILED)
             SlotMovedAnswer.ALREADY_CONCLUDED -> Unit
         }
     }
@@ -716,7 +746,7 @@ class CallStore internal constructor(
         if (!connection.retractTieBreak(event.from, prev.sid)) {
             reportError("call tie-break retract failed")
         }
-        if (!connection.reject(event.from, event.sid)) reportError("call reject failed")
+        if (!connection.reject(event.from, event.sid)) reportError(CALL_REJECT_FAILED)
         endRetractedOutgoing(prev)
     }
 
@@ -744,7 +774,7 @@ class CallStore internal constructor(
         // sent terminate+finish for the old sid — but the peer's fresh
         // propose still needs an answer, so decline it.
         if (!slotStillMatches(prev)) {
-            if (!connection.reject(event.from, event.sid)) reportError("call reject failed")
+            if (!connection.reject(event.from, event.sid)) reportError(CALL_REJECT_FAILED)
             return
         }
         val migrated = connection.finishMigrated(event.from, prev.sid, event.sid) &&
@@ -752,7 +782,7 @@ class CallStore internal constructor(
         if (!migrated) {
             // Same no-silent-drop invariant as the guard paths: answer
             // the re-propose (best effort) before failing the old call.
-            if (!connection.reject(event.from, event.sid)) reportError("call reject failed")
+            if (!connection.reject(event.from, event.sid)) reportError(CALL_REJECT_FAILED)
             failCall(prev.sid, "call migration failed")
             return
         }

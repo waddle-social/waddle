@@ -38,8 +38,9 @@ authenticated the account itself.
   A guest never creates a room.
 - **The room's rules apply.** Bans and members-only are enforced, and member
   affiliations granted to the guest's bare JID are honoured. Owner, admin and
-  moderator standing are never honoured for a guest: another tenant is not a
-  trusted home (ADR-0020 D8), so the room refuses to grant them.
+  moderator standing in a room is honoured only when the owning tenant trusts
+  the guest's home: see [Guests as hosts](#guests-as-hosts-of-a-room). It is
+  never honoured in a Space.
 - **Other services.** Upload, push, the community and extension services and
   the call mixer are refused with `service-unavailable`, as to a remote
   principal.
@@ -65,6 +66,66 @@ authenticated the account itself.
   unsubscribe ends delivery.
 - **Leaving.** When the guest's connection ends, its cleanup removes it from
   every room of the process that seats it, the other tenant's included.
+
+## Guests as hosts of a room
+
+A tenant can let accounts of another tenant of the process own, administer or
+moderate its rooms, and host their calls (ADR-0020 D8, #3349).
+
+1. List the guest's home, its account domain, in the owning tenant's manifest:
+
+   ```yaml
+   spec:
+     federation:
+       trustedHomes: [rawkode.chat]
+   ```
+
+   This gives nobody a standing. It allows one to be given.
+2. An owner of the room, or an administrator of the tenant, grants the
+   standing as to any other account: an affiliation or the moderator role in
+   the room, or the affiliation with the admin console.
+
+Without step 1 the grant is refused, and the refusal names the setting. A
+standing the guest has at home, a role in another room, or a hat, gives
+nothing here.
+
+**The grant is for that tenant, not for its domain.** The server records the
+lineage of the home's own database with an owner or admin affiliation. If the
+home is deleted and another tenant is created under the same domain, its
+accounts inherit nothing: a guest is then refused with "Your standing was
+granted before your server changed. Ask an owner to grant it again." If the
+same tenant returns with its own data, its grants count again.
+
+- A home that does not have a database of its own has no lineage, and its
+  accounts can be members but not owners or admins.
+- After a restore of a home's database, enrol it with `adopt=`. The file keeps
+  its lineage, but an account name that was freed and reused since the backup
+  would otherwise keep the grants of its earlier holder. Guests from that home
+  must then be granted their standing again.
+
+**Taking it back.** Remove the affiliation, or take the home off
+`trustedHomes`. The guest's authority ends with its next request. Within
+moments a guest whose standing no longer counts is removed from the room and
+from its call, and is told why. Its affiliation stays in the room's list
+without counting, so it cannot enter until the home is listed again or an
+owner removes the affiliation. When the home itself is removed from the
+process, all its accounts leave the rooms.
+
+**What stays with the tenant's own accounts.**
+
+- The last owner of a room who is an account of the tenant itself cannot be
+  removed. Guests do not count.
+- Owning a room or a Space does not make a guest an administrator of the
+  tenant. Only the manifest's `admins` do.
+
+**What a guest host cannot do yet:** pin a message, mention everyone, invite,
+write private messages in the room, or change its avatar.
+
+An owner or admin affiliation of a guest from before this feature was never
+bound to a home and never counted. The server deletes such affiliations when
+it starts, and when the tenants it hosts or their `admins` change. That also
+covers an account of another tenant that is taken off `admins`: it is a guest
+from then on, and an affiliation it was given as an administrator is deleted.
 
 ## Limits
 

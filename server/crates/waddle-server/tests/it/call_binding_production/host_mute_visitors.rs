@@ -71,10 +71,8 @@ async fn co_hosted_tenant_owner_cannot_execute_another_tenants_room_command() {
     let Iq::Error { error, .. } = reply else {
         panic!("co-hosted request reached the room command: {reply:?}");
     };
-    assert_eq!(
-        error.defined_condition,
-        DefinedCondition::ServiceUnavailable
-    );
+    // Its standing at home counts for nothing here (#3349).
+    assert_eq!(error.defined_condition, DefinedCondition::Forbidden);
     assert_eq!(provider.inventory_reads.load(Ordering::Relaxed), 0);
     assert!(provider.muted.lock().expect("mute requests").is_empty());
     assert!(AuditTrailStore::new(fixture.database.clone())
@@ -111,7 +109,7 @@ async fn co_hosted_visitor_is_muted_notified_and_audited_by_the_owning_tenant() 
         .expect("room actor")
         .expect("live visitor seat");
     let call = CallId::try_new(room.as_str()).expect("room call");
-    // Cross-tenant Muji signaling is outside this fixture. Supply the
+    // How a visitor joins is covered by `visitor_room_calls`. Supply the
     // visitor's authorized media admission and the bound SFU's observation.
     let binding = publish_authorized_call_participant(
         &fixture.state,

@@ -231,6 +231,23 @@ pub async fn handle_iq_with_conn_state(
             ) {
                 return ResponseBatch::default();
             }
+            if let Some(owner) = target.calls_mixer() {
+                return super::visitor_calls::answer(
+                    iq,
+                    sender,
+                    owner,
+                    state,
+                    authenticated_session,
+                    phase,
+                    conn_state,
+                )
+                .await;
+            }
+            if let Some(answers) =
+                super::visitor_host_commands::answer(&iq, sender, target.tenant(), state).await
+            {
+                return answers.into();
+            }
             return crate::server::routes::websocket::co_hosted::offer(
                 state,
                 sender,

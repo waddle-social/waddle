@@ -12,19 +12,46 @@
 {{- if not (regexMatch "^v?[0-9][a-zA-Z0-9._-]*@sha256:[a-f0-9]{64}$" (toString .Values.image.tag)) -}}
 {{- fail "image.tag must be a version tag pinned by digest, for example v1.13.11@sha256:<64 hex digits>: see the chart README" -}}
 {{- end -}}
+{{- $probeSets := dict "probes" .Values.probes -}}
+{{- if .Values.store.enabled -}}
+{{- $_ := set $probeSets "store.probes" .Values.store.probes -}}
+{{- end -}}
+{{- range $path, $probes := $probeSets -}}
 {{- range $name := list "startup" "readiness" "liveness" -}}
-{{- $probe := index (default dict $.Values.probes) $name -}}
+{{- $probe := index (default dict $probes) $name -}}
 {{- if not (and (kindIs "map" $probe) (gt (len $probe) 0)) -}}
-{{- fail (printf "probes.%s must be a map of probe timings: see the chart README" $name) -}}
+{{- fail (printf "%s.%s must be a map of probe timings: see the chart README" $path $name) -}}
 {{- end -}}
 {{- range $handler := list "httpGet" "exec" "tcpSocket" "grpc" -}}
 {{- if hasKey $probe $handler -}}
-{{- fail (printf "probes.%s.%s is not supported: the chart sets the handler" $name $handler) -}}
+{{- fail (printf "%s.%s.%s is not supported: the chart sets the handler" $path $name $handler) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if hasKey (default dict .Values.probes.readiness) "terminationGracePeriodSeconds" -}}
-{{- fail "probes.readiness.terminationGracePeriodSeconds is not allowed: Kubernetes accepts it only on startup and liveness probes" -}}
+{{- if hasKey $probes.readiness "terminationGracePeriodSeconds" -}}
+{{- fail (printf "%s.readiness.terminationGracePeriodSeconds is not allowed: Kubernetes accepts it only on startup and liveness probes" $path) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.store.enabled -}}
+{{- if not (regexMatch "^v?[0-9][a-zA-Z0-9._-]*@sha256:[a-f0-9]{64}$" (toString .Values.store.image.tag)) -}}
+{{- fail "store.image.tag must be a version tag pinned by digest, for example 9.2.2@sha256:<64 hex digits>: see the chart README" -}}
+{{- end -}}
+{{- range $key := list "existingSecret" "passwordKey" "sentinelPasswordKey" -}}
+{{- if not (index $.Values.store.auth $key) -}}
+{{- fail (printf "store.auth.%s is required when store.enabled=true" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*(kb|mb|gb)$" (toString .Values.store.maxMemory)) -}}
+{{- fail "store.maxMemory must be a whole number of kb, mb or gb, for example 128mb: the store does not start with a Kubernetes quantity such as 128Mi" -}}
+{{- end -}}
+{{- range $key := list "downAfterMilliseconds" "failoverTimeoutMilliseconds" -}}
+{{- if lt (int (index $.Values.store.sentinel $key)) 1 -}}
+{{- fail (printf "store.sentinel.%s must be a number of milliseconds above 0" $key) -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (len .Release.Name) 37 -}}
+{{- fail "release name must be at most 37 characters when store.enabled=true: the sentinels' StatefulSet adds to it in labels of at most 63" -}}
+{{- end -}}
 {{- end -}}
 {{- if and .Values.serviceAccount.create .Values.serviceAccount.name -}}
 {{- fail "serviceAccount.name is only supported when serviceAccount.create=false" -}}
@@ -35,9 +62,9 @@
 {{- if not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" .Release.Name) -}}
 {{- fail "release name must be a DNS label starting with a letter" -}}
 {{- end -}}
-{{- range $suffix := list "-rtc" "-turn" "-turn-udp" -}}
+{{- range $suffix := list "-rtc" "-turn" "-turn-udp" "-store" "-store-sentinel" "-store-connection" -}}
 {{- if hasSuffix $suffix $.Release.Name -}}
-{{- fail (printf "release name must not end in %s (reserved Service suffix)" $suffix) -}}
+{{- fail (printf "release name must not end in %s (reserved suffix)" $suffix) -}}
 {{- end -}}
 {{- end -}}
 {{- if and (not .Values.apiKeys.existingSecret) (eq (len .Values.apiKeys.values) 0) -}}

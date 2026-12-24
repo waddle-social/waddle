@@ -9,12 +9,14 @@ use super::{
     Jid, Object, ObjectType, Relation, RoomArchiveAccess, RsmRequest, RsmResponse, SubjectType,
     WebSocketState, NODE_COMMANDS,
 };
+use crate::db::actor::DbActor;
 use crate::permissions::host_grant::{Enrollment, HostGrantGate, RoomGate};
 use crate::permissions::ListSubjects;
 use crate::server::routes::websocket::handlers::tenant_stores;
 use crate::server::tenant_scope::TenantKey;
 use crate::server::xmpp_channels::list_public_xmpp_channels;
 use futures::StreamExt;
+use kameo::actor::ActorRef;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -1146,16 +1148,17 @@ async fn room_candidates(
 ) -> CandidatesBuild {
     // A MUC service that no active tenant runs lists no rooms.
     let resolver = &state.deps.app_state.tenant_resolver;
-    let Some(catalog) = resolver
-        .tenant_for_muc_domain(muc_domain)
-        .map(|tenant| resolver.tenant_key(&tenant))
-    else {
+    let (Some(tenant), Ok(service)) = (
+        resolver.tenant_for_muc_domain(muc_domain),
+        BareJid::new(muc_domain),
+    ) else {
         return Ok(Candidates {
             rooms: Arc::from(Vec::new()),
             omission: Omission::None,
         });
     };
-    let db = state.deps.app_state.db_pool.global_actor().clone();
+    let catalog = resolver.tenant_key(&tenant);
+    let db = tenant_stores::db(state, &service).global_actor().clone();
     let bound = match audience {
         CandidateAudience::Remote => REMOTE_LISTING_FETCH_BOUND,
         CandidateAudience::Session => MUC_DISCO_ITEMS_FETCH_BOUND,
@@ -1164,10 +1167,10 @@ async fn room_candidates(
     let read = async {
         match audience {
             CandidateAudience::Remote => {
-                list_public_xmpp_channels(db, &catalog, bound.saturating_add(1), 0).await
+                list_public_xmpp_channels(db.clone(), &catalog, bound.saturating_add(1), 0).await
             }
             CandidateAudience::Session => {
-                list_xmpp_channels(db, &catalog, bound.saturating_add(1), 0).await
+                list_xmpp_channels(db.clone(), &catalog, bound.saturating_add(1), 0).await
             }
         }
     };
@@ -1191,6 +1194,7 @@ async fn room_candidates(
             .collect(),
         every_row: audience == CandidateAudience::Session && omission.complete(),
         catalog,
+        db,
     };
     // The query for accounts at other servers reads only these rows; each
     // is checked again here, so the listing never rests on the query alone.
@@ -1723,7 +1727,7 @@ async fn instant_room_candidates(
     candidates.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
     let mut omission = Omission::None;
     if !channel_backed
-        .drop_unlisted_channel_rooms(state, &mut candidates, deadline)
+        .drop_unlisted_channel_rooms(&mut candidates, deadline)
         .await
     {
         omission = Omission::Unread;
@@ -1813,6 +1817,8 @@ struct ChannelBackedRooms {
     every_row: bool,
     /// The catalog the rooms' rows are in.
     catalog: TenantKey,
+    /// The database of that catalog's tenant.
+    db: ActorRef<DbActor>,
 }
 
 impl ChannelBackedRooms {
@@ -1826,7 +1832,6 @@ impl ChannelBackedRooms {
     /// a candidate was dropped that way.
     async fn drop_unlisted_channel_rooms(
         &self,
-        state: &WebSocketState,
         candidates: &mut Vec<BareJid>,
         deadline: Instant,
     ) -> bool {
@@ -1846,7 +1851,7 @@ impl ChannelBackedRooms {
         let mut backed: HashSet<BareJid> = HashSet::new();
         for chunk in channel_ids.chunks(CATALOG_CHECK_CHUNK) {
             let placeholders = vec!["?"; chunk.len()].join(", ");
-            let rows = state.deps.app_state.db_pool.global_actor().ask(DbQuery {
+            let rows = self.db.ask(DbQuery {
                 sql: format!(
                     "SELECT id FROM channels WHERE tenant_id = ? AND id IN ({placeholders})"
                 ),

@@ -618,6 +618,25 @@ impl CommandRegistry {
         result
     }
 
+    /// Whether `command` continues a session that `from` opened for its node.
+    ///
+    /// A session that timed out counts too, so that [`Self::dispatch`] can
+    /// answer `<session-expired/>`. An unknown session and another
+    /// requester's do not, and cannot be told apart.
+    pub async fn continues_session(&self, command: &Command, from: &Jid) -> bool {
+        let Some(session_id) = &command.session_id else {
+            return false;
+        };
+        if let Some(session) = self.sessions.read().await.get(session_id) {
+            return session.node == command.node && session.from == *from;
+        }
+        self.recently_expired_sessions
+            .read()
+            .await
+            .get(session_id)
+            .is_some_and(|session| session.node == command.node && session.from == *from)
+    }
+
     /// Get a command session by ID.
     pub async fn get_session(&self, session_id: &str) -> Option<CommandSession> {
         self.sessions.read().await.get(session_id).cloned()
@@ -930,6 +949,60 @@ mod tests {
             }
             _ => panic!("expected session-expired error"),
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_requesters_own_session_of_the_command_is_continued() {
+        let clock = Arc::new(waddle_broker_core::boot_clock::FakeBootClock::new(
+            Duration::from_secs(1_000),
+        ));
+        let registry = CommandRegistry::new_inner(None, None, clock.clone());
+        registry
+            .register("test:command", "Test Command", |_| async {
+                CommandResult::Executing {
+                    form: DataForm::new(FormType::Form),
+                    session_id: String::new(),
+                    notes: vec![],
+                    actions: None,
+                }
+            })
+            .await;
+        let CommandResult::Executing { session_id, .. } = registry
+            .dispatch(test_context(Command::new("test:command")))
+            .await
+        else {
+            panic!("expected executing result");
+        };
+        let own: Jid = "user@localhost".parse().expect("jid");
+        let other: Jid = "other@localhost".parse().expect("jid");
+        let in_session = |node: &str, id: &str| Command::new(node).with_session_id(id);
+        let continued = in_session("test:command", &session_id);
+
+        // Open, then timed out but not swept yet, then swept by a dispatch.
+        for step in ["open", "timed out", "swept"] {
+            match step {
+                "timed out" => clock.advance_suspend(SESSION_TTL + Duration::from_secs(1)),
+                "swept" => {
+                    registry.cleanup_expired_sessions().await;
+                    assert!(registry.get_session(&session_id).await.is_none());
+                }
+                _ => {}
+            }
+            assert!(registry.continues_session(&continued, &own).await, "{step}");
+            assert!(
+                !registry.continues_session(&continued, &other).await,
+                "{step}"
+            );
+            let elsewhere = in_session("test:other", &session_id);
+            assert!(
+                !registry.continues_session(&elsewhere, &own).await,
+                "{step}"
+            );
+        }
+        let unknown = in_session("test:command", "unknown-session");
+        assert!(!registry.continues_session(&unknown, &own).await);
+        let opening = Command::new("test:command");
+        assert!(!registry.continues_session(&opening, &own).await);
     }
 
     #[tokio::test]

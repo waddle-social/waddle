@@ -379,6 +379,8 @@ CREATE TABLE channels (
     meeting_archive_due_ms INTEGER,
     meeting_cancelled_at_ms INTEGER,
     archived_at_ms INTEGER,
+    -- Who waits for a moderator before entering the room's call (#3336).
+    waiting_room_level TEXT NOT NULL DEFAULT 'outsiders' CHECK (waiting_room_level IN ('off','outsiders','everyone')),
     PRIMARY KEY (tenant_id, id)
 );
 
@@ -2113,6 +2115,8 @@ CREATE TABLE call_sfu_bindings (
     provider_operation_identity TEXT CHECK (provider_operation_identity IS NULL OR length(provider_operation_identity) > 0),
     provider_retry_after_ms INTEGER NOT NULL DEFAULT 0 CHECK (provider_retry_after_ms >= 0),
     provider_operation_attempt INTEGER NOT NULL DEFAULT 0 CHECK (provider_operation_attempt >= 0),
+    -- A moderator's raise of the room's waiting-room level for this call only; NULL when not raised.
+    waiting_room_raise TEXT CHECK (waiting_room_raise IS NULL OR waiting_room_raise IN ('outsiders','everyone')),
     CHECK ((provider_operation_token IS NULL) = (provider_operation_key IS NULL)),
     CHECK (provider_operation_identity IS NULL OR provider_operation_token IS NOT NULL),
     CHECK (provider_operation_key IS NULL OR provider_operation_key <> 'drain' OR provider_operation_identity IS NULL),
@@ -2320,4 +2324,23 @@ AFTER UPDATE OF ended_at_ms ON call_sfu_bindings
 WHEN OLD.ended_at_ms IS NULL AND NEW.ended_at_ms IS NOT NULL
 BEGIN
     DELETE FROM call_admission WHERE binding_id = NEW.binding_id;
+END;
+
+-- Whose a visitor's owner or admin standing is: the lineage of the database
+-- its home tenant had when the standing was granted (#3349). A standing
+-- without a matching row does not count. scope_id is the channel id of a room.
+CREATE TABLE visitor_standings (
+    tenant_id TEXT NOT NULL CHECK (tenant_id <> ''),
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('room', 'space')),
+    scope_id TEXT NOT NULL CHECK (scope_id <> ''),
+    account TEXT NOT NULL CHECK (account <> '' AND instr(account, '/') = 0),
+    standing TEXT NOT NULL CHECK (standing IN ('owner', 'admin')),
+    home_lineage TEXT NOT NULL CHECK (length(home_lineage) = 36),
+    PRIMARY KEY (tenant_id, scope_kind, scope_id, account)
+);
+
+CREATE TRIGGER visitor_standings_end_with_room
+AFTER DELETE ON channels
+BEGIN
+    DELETE FROM visitor_standings WHERE tenant_id = OLD.tenant_id AND scope_kind = 'room' AND scope_id = OLD.id;
 END;

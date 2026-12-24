@@ -6,6 +6,22 @@ import (
 	wc "github.com/waddle-social/waddle/ci/contributors"
 )
 
+// Execution roots hold declared inputs only, and bun's symlinked node_modules
+// is not one of them, so each task installs its workspace's dependencies in
+// its own root. Scripts stay off: they need the other workspaces' build output.
+let _bunManifests = schema.#ModuleFiles & {paths: [
+	"package.json",
+	"bun.lock",
+	"chat/package.json",
+	"colony/package.json",
+	"design/package.json",
+	// chat, colony and website link @waddle/design from the workspace.
+	"design/src/**",
+	"design/assets/**",
+	"website/package.json",
+	"server/wasm-pkg/waddle-xmpp-client-wasm/package.json",
+]}
+
 schema.#Project & {
 	name: "waddle-website"
 
@@ -63,10 +79,10 @@ schema.#Project & {
 
 	tasks: {
 		generateTypes: schema.#Task & {
-			command: "bun"
-			args: ["run", "generate-types"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run generate-types"]
 			inputs: [
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				_bunManifests,
 				"package.json",
 				"wrangler.jsonc",
 			]
@@ -75,24 +91,29 @@ schema.#Project & {
 			]
 		}
 		dbGenerate: schema.#Task & {
-			command: "bun"
-			args: ["run", "db:generate"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run db:generate"]
 			inputs: [
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				_bunManifests,
 				"package.json",
 				"drizzle.config.ts",
 				"src/db/schema.ts",
+				// The generated tree is also an input: a hermetic task owns what
+				// it declares as output and removes tracked files in it that it
+				// did not write, so drizzle-kit would delete earlier migrations
+				// and meta files it only reads.
+				"drizzle/**",
 			]
 			outputs: [
 				"drizzle/**",
 			]
 		}
 		build: schema.#Task & {
-			command: "bun"
-			args: ["run", "build"]
+			command: "bash"
+			args: ["-euo", "pipefail", "-c", "bun install --frozen-lockfile --ignore-scripts --filter website --filter @waddle/design && bun run build"]
 			dependsOn: [tasks.generateTypes]
 			inputs: [
-				schema.#ModuleFiles & {paths: ["package.json", "bun.lock"]},
+				_bunManifests,
 				"package.json",
 				"astro.config.ts",
 				"panda.config.ts",
