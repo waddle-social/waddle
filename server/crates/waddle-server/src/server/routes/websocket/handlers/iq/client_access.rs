@@ -69,6 +69,21 @@ pub(super) async fn handle_client_access_iq(
     // XEP-0493: a client granted `xmpp:client:normal` must not manage the
     // account's access.
     if let Some(session) = authenticated_session {
+        // A revoked grant deletes its session, but the stream it opened keeps
+        // the cached session. Without its row the grant lookup below finds
+        // nothing, which reads as an owner login, so a revoked client must be
+        // refused here.
+        match state.sessions_of(&account).get_session(&session.id).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return error(forbidden_iq_error("This client's authorization was revoked."));
+            }
+            Err(err) => {
+                mark_span_error("failed to read the client's session");
+                warn!(error = %err, "Failed to read session");
+                return error(internal_server_error_iq_error("Internal server error."));
+            }
+        }
         match store.scopes_of_session(&session.id).await {
             Ok(Some(scopes)) if !scopes.iter().any(|scope| scope.manages_account_access()) => {
                 return error(forbidden_iq_error(
