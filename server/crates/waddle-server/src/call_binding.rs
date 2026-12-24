@@ -600,14 +600,16 @@ impl CallBindingStore {
         decode_waiting_room(tx.query(WAITING_ROOM_SQL, params)?)
     }
 
-    pub(crate) async fn marker_waiting_room(
+    /// Whether a device outside the call may show a marker for it. A held
+    /// person is refused with the error its request to join would get.
+    pub(crate) async fn check_marker(
         &self,
         call: CallId,
         room: BareJid,
         tenant: DomainPart,
-        account: BareJid,
+        device: Identity,
         standing: AccountStanding,
-    ) -> Result<Option<WaitingRoomRefusal>, CallBindingError> {
+    ) -> Result<(), CallBindingError> {
         self.db
             .write(move |tx| {
                 let binding = Self::live_binding_in(tx, &call)?;
@@ -621,14 +623,22 @@ impl CallBindingStore {
                         decode_waiting_room(tx.query(ROOM_WAITING_ROOM_SQL, params)?)?
                     }
                 };
-                refusal(
-                    tx,
-                    level,
-                    binding.as_ref().map(|binding| binding.id),
-                    &account,
-                    standing,
-                    binding.is_some(),
-                )
+                let binding = binding.map(|binding| binding.id);
+                let account = device.as_jid().to_bare();
+                let Some(held) =
+                    refusal(tx, level, binding, &account, standing, binding.is_some())?
+                else {
+                    return Ok(());
+                };
+                if let Some(binding) = binding {
+                    if Self::removed(tx, binding, &device)? {
+                        return Err(CallBindingError::ParticipantRemoved);
+                    }
+                    if Self::locked_out(tx, binding, &device)? {
+                        return Err(CallBindingError::CallLocked);
+                    }
+                }
+                Err(held.into())
             })
             .await
     }

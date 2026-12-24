@@ -584,7 +584,8 @@ async fn eject_waiting_participant(
             let Some(standing) =
                 standing_for_device(state, &room, identity.as_jid(), &subject.subject).await
             else {
-                return Ok(false);
+                // Refuse the report, so that the SFU sends it again.
+                return Err(CallBindingManagerError::StandingUnavailable);
             };
             standing
         }

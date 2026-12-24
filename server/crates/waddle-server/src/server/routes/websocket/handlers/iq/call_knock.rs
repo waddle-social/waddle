@@ -8,11 +8,12 @@ use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 use super::errors::{bad_request_iq_error, forbidden_iq_error, item_not_found_iq_error};
-use super::sans_io::{charge_muji_action, LOCKED_JOIN_TEXT, REMOVED_JOIN_TEXT};
+use super::sans_io::charge_muji_action;
 use super::{build_iq_error_xml_typed, iq_to_xml, visitor_calls};
 use crate::audit_trail::AuditActor;
 use crate::call_waiting_room::knock::{Action, Answer, KnockRequest};
 use crate::server::routes::websocket::handlers::presence::call_knock_standing;
+use crate::server::routes::websocket::waiting_room_gate::{LOCKED_JOIN_TEXT, REMOVED_JOIN_TEXT};
 use crate::server::routes::websocket::WebSocketState;
 
 pub(super) async fn answer(

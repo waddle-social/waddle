@@ -50,3 +50,13 @@ WHEN OLD.ended_at_ms IS NULL AND NEW.ended_at_ms IS NOT NULL
 BEGIN
     DELETE FROM call_waiting_room WHERE binding_id = NEW.binding_id;
 END;
+
+-- Whoever holds a credential for a live room call was let into it. A 1:1 call,
+-- whose name has '::', has no waiting room.
+INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms)
+SELECT DISTINCT admission.binding_id,
+    substr(admission.identity, 1, instr(admission.identity, '/') - 1), 'admitted', binding.started_at_ms
+FROM call_audit_admissions AS admission
+JOIN call_sfu_bindings AS binding ON binding.binding_id = admission.binding_id
+WHERE binding.ended_at_ms IS NULL AND binding.termination_requested_at_ms IS NULL
+    AND instr(binding.call_id, '::') = 0 AND instr(admission.identity, '/') > 1;

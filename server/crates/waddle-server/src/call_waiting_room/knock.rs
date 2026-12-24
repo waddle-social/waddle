@@ -69,6 +69,7 @@ impl State {
 struct Wait {
     state: State,
     denials: i64,
+    last: Option<i64>,
     oldest: Option<i64>,
 }
 
@@ -80,7 +81,7 @@ impl Wait {
         now_ms: i64,
     ) -> Result<Option<Self>, CallBindingError> {
         let mut rows = tx.query(
-            "SELECT state, expires_at_ms, denial_count, oldest_wait_at_ms
+            "SELECT state, expires_at_ms, denial_count, last_wait_at_ms, oldest_wait_at_ms
              FROM call_waiting_room WHERE binding_id=? AND account=?",
             crate::db_params![binding.to_string(), account.as_str()],
         )?;
@@ -105,7 +106,8 @@ impl Wait {
         Ok(Some(Self {
             state,
             denials: row.get(2)?,
-            oldest: row.get(3)?,
+            last: row.get(3)?,
+            oldest: row.get(4)?,
         }))
     }
 }
@@ -155,6 +157,7 @@ pub(crate) fn decide(
         }
         return Ok(Answer::Status(KnockStatus::Admitted));
     }
+    let mut started_at_ms = now_ms;
     let wait = Wait::read(tx, binding.id, &account, now_ms)?;
     if request.action == Action::Read {
         let status = match wait {
@@ -181,6 +184,8 @@ pub(crate) fn decide(
         if wait.oldest.is_some_and(|start| start > now_ms - WINDOW_MS) {
             return Ok(Answer::TooManyStarts);
         }
+        // Starts stay in order when the clock steps back.
+        started_at_ms = now_ms.max(wait.last.unwrap_or(now_ms));
     }
 
     let mut count = tx.query(
@@ -195,7 +200,7 @@ pub(crate) fn decide(
     {
         return Ok(Answer::Full);
     }
-    let expires = now_ms
+    let expires = started_at_ms
         .checked_add(WAIT_MS)
         .ok_or(CallBindingError::InvalidTime)?;
     tx.execute(
@@ -210,10 +215,10 @@ pub(crate) fn decide(
         crate::db_params![
             binding.id.to_string(),
             account.as_str(),
-            now_ms,
+            started_at_ms,
             request.device.as_str(),
             expires,
-            now_ms
+            started_at_ms
         ],
     )?;
     AuditTrailStore::append(

@@ -1,11 +1,10 @@
 //! The waiting-room gate as seen over authenticated XMPP.
 
 use minidom::Element;
+use waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION;
 
 use super::participant_notices::{assert_no_notice, full_jid, join_call, join_call_response};
 use super::visitor_room_calls::{condition, owner, token, Visit, ROOM};
-
-const ADMISSION_NS: &str = "urn:waddle:call-admission:0";
 
 pub(super) fn assert_held(frames: &[String], knock: bool) {
     assert!(token(frames).is_none(), "held account received a token");
@@ -19,7 +18,7 @@ fn assert_refusal(refusal: &Element, knock: bool) {
         refusal
             .children()
             .find(|child| child.name() == "error")
-            .is_some_and(|error| error.has_child("knock-required", ADMISSION_NS)),
+            .is_some_and(|error| error.has_child("knock-required", NS_CALL_ADMISSION)),
         knock,
         "{refusal:?}",
     );
@@ -52,6 +51,22 @@ async fn an_outsider_cannot_start_a_call() {
         assert_held(&join_call_response(&mut bob.0, sid).await, false);
     }
     assert_eq!(visit.provider_counts(), before, "no SFU preparation");
+    for count in [
+        "SELECT count(*) FROM call_sfu_bindings",
+        "SELECT count(*) FROM audit_records WHERE kind='call'",
+    ] {
+        let mut rows = visit
+            .fixture
+            .database
+            .guard()
+            .await
+            .expect("tenant database")
+            .query(count, ())
+            .await
+            .expect(count);
+        let left: i64 = rows.next_row().expect("count row").get(0).expect("count");
+        assert_eq!(left, 0, "{count}");
+    }
     assert!(!visit.in_call(&full_jid(&bob.0)));
     super::participant_notices::assert_room_archive_empty(&mut host).await;
 }
@@ -130,57 +145,19 @@ async fn an_admitted_account_keeps_its_place_after_a_raise() {
 
 #[tokio::test]
 async fn the_sfu_ejects_an_outsider_who_was_never_admitted() {
-    use std::sync::Arc;
-
-    use waddle_server::test_support::{drain_bound_call_teardown_at, livekit_application_router};
-    use waddle_server::time::now_ms;
-    use waddle_sfu::{CallId, Identity, LiveParticipant, ParticipantAttributes, ParticipantSid};
-
-    use super::visitor_room_calls::report;
+    use waddle_sfu::Identity;
 
     let visit = Visit::start(&owner(true, true)).await;
     let mut host = visit.fixture.creator().await;
-    let frames = join_call(&mut host, "host").await;
-    let binding = token(&frames).expect("host token").binding_id();
+    join_call(&mut host, "host").await;
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
     let device = full_jid(&bob.0);
-    let call = CallId::try_new(ROOM).expect("room call");
-    let identity = Identity::from_jid(device.clone());
-    visit.set_reported_room(
-        &call,
-        "RM_visit",
-        vec![LiveParticipant {
-            identity: identity.clone(),
-            participant_sid: Some(ParticipantSid::try_new("PA_visit").expect("participant SID")),
-            media_generation: None,
-            binding_id: Some(binding),
-            jti_hash: None,
-            media_access: None,
-        }],
-    );
-    visit.fixture.state.deps.app_state.node_lifecycle.serve();
-    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
-    report(
-        &app,
-        "participant_joined",
-        &device,
-        &ParticipantAttributes {
-            binding_id: Some(binding),
-            ..ParticipantAttributes::default()
-        },
-    )
-    .await;
 
-    let outbox = visit
-        .fixture
-        .manager
-        .binding_outbox(&call)
-        .expect("teardown");
-    drain_bound_call_teardown_at(&visit.fixture.state, &outbox, now_ms())
-        .await
-        .expect("deliver ejection");
-    assert_eq!(visit.removed_from_sfu(), [identity]);
+    assert_eq!(
+        reported_without_admission(&visit, &device).await,
+        [Identity::from_jid(device)]
+    );
 }
 
 #[tokio::test]
@@ -519,4 +496,136 @@ async fn a_new_call_holds_an_account_admitted_to_its_predecessor() {
         .binding_id();
     assert_ne!(next, first.id);
     assert_held(&join_call_response(&mut bob.0, "after-end").await, true);
+}
+
+#[tokio::test]
+async fn an_own_tenant_member_cannot_start_a_call_at_everyone() {
+    use super::participant_notices::{join_room, room, set_room_level};
+
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut host = visit.fixture.creator().await;
+    set_room_level(&mut host, &room(), "everyone").await;
+    let mut local = visit.fixture.client("local").await;
+    join_room(&mut local, "local").await;
+
+    assert_held(&join_call_response(&mut local, "start").await, false);
+}
+
+#[tokio::test]
+async fn a_locked_call_tells_a_held_person_that_it_is_locked() {
+    use waddle_xmpp::admin::NS_CALL_LOCK;
+    use waddle_xmpp::xep::xep0272::Muji;
+
+    use super::host_mute::completion_note;
+    use super::visitor_room_calls::{bobs_presence, publish};
+    use crate::xep0050_call_mute_all_ws::set_lock;
+
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut host = visit.fixture.creator().await;
+    join_call(&mut host, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    completion_note(set_lock(&mut host, NS_CALL_LOCK).await);
+
+    let request = join_call_response(&mut bob.0, "locked").await;
+    assert_held(&request, false);
+    let text = "A moderator locked this call. You can join when it is unlocked.";
+    assert!(request.last().expect("refusal").contains(text));
+
+    publish(&mut bob, Some(Muji::preparing().to_element())).await;
+    let marker = bobs_presence(&mut bob).await;
+    assert_refusal(&marker, false);
+    assert!(String::from(&marker).contains(text), "{marker:?}");
+}
+
+/// The SFU reports `device` in the call, which its account was issued no
+/// credential for. Returns the identities taken out of the call.
+async fn reported_without_admission(
+    visit: &Visit,
+    device: &jid::FullJid,
+) -> Vec<waddle_sfu::Identity> {
+    use std::sync::Arc;
+
+    use waddle_server::test_support::{drain_bound_call_teardown_at, livekit_application_router};
+    use waddle_server::time::now_ms;
+    use waddle_sfu::{CallId, Identity, LiveParticipant, ParticipantAttributes, ParticipantSid};
+
+    use super::visitor_room_calls::report;
+
+    let call = CallId::try_new(ROOM).expect("room call");
+    let binding = visit.binding().await.id;
+    visit.set_reported_room(
+        &call,
+        "RM_visit",
+        vec![LiveParticipant {
+            identity: Identity::from_jid(device.clone()),
+            participant_sid: Some(ParticipantSid::try_new("PA_visit").expect("participant SID")),
+            media_generation: None,
+            binding_id: Some(binding),
+            jti_hash: None,
+            media_access: None,
+        }],
+    );
+    visit.fixture.state.deps.app_state.node_lifecycle.serve();
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    report(
+        &app,
+        "participant_joined",
+        device,
+        &ParticipantAttributes {
+            binding_id: Some(binding),
+            ..ParticipantAttributes::default()
+        },
+    )
+    .await;
+    let outbox = visit
+        .fixture
+        .manager
+        .binding_outbox(&call)
+        .expect("teardown");
+    drain_bound_call_teardown_at(&visit.fixture.state, &outbox, now_ms())
+        .await
+        .expect("deliver removals");
+    visit.removed_from_sfu()
+}
+
+#[tokio::test]
+async fn an_sfu_report_leaves_people_the_level_does_not_hold_alone() {
+    use super::participant_notices::join_room;
+
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut host = visit.fixture.creator().await;
+    join_call(&mut host, "host").await;
+    let mut local = visit.fixture.client("local").await;
+    join_room(&mut local, "local").await;
+
+    assert_eq!(
+        reported_without_admission(&visit, &full_jid(&local)).await,
+        []
+    );
+}
+
+#[tokio::test]
+async fn an_sfu_report_leaves_another_device_of_an_admitted_account_alone() {
+    use super::host_mute::completion_note;
+    use super::host_mute::waiting_room::{offer, submit};
+    use super::visitor_room_calls::HOME;
+    use crate::co_hosted_tenant_federation::Client;
+
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut host = visit.fixture.creator_with_waiting_room_off().await;
+    join_call(&mut host, "host").await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    join_call(&mut bob.0, "admitted").await;
+    let form = offer(&mut host).await;
+    completion_note(submit(&mut host, form, "everyone").await);
+    let mut phone = Client(visit.fixture.authenticated_at(HOME, "bob").await);
+    phone.0.bind("phone").await.expect("phone resource");
+    phone.join(ROOM, "bob").await;
+
+    assert_eq!(
+        reported_without_admission(&visit, &full_jid(&phone.0)).await,
+        []
+    );
 }

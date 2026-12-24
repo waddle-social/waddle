@@ -90,6 +90,8 @@ pub enum CallBindingManagerError {
     NoBinding,
     #[error("the accepted tenant configuration changed during call admission; retry")]
     ConfigurationChanged,
+    #[error("the room cannot say what standing the participant has")]
+    StandingUnavailable,
     #[error("the authenticated participant belongs to no served account tenant")]
     UnknownParticipantTenant,
     #[error("call binding runtime has been shut down")]
@@ -1243,18 +1245,18 @@ impl CallBindingManager {
         Ok(entry.authority.answer_knock(call, request).await?)
     }
 
-    pub(crate) async fn marker_waiting_room(
+    pub(crate) async fn check_marker(
         &self,
         call: CallId,
         room: BareJid,
-        account: BareJid,
+        device: Identity,
         standing: AccountStanding,
-    ) -> Result<Option<WaitingRoomRefusal>, CallBindingManagerError> {
+    ) -> Result<(), CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &call)?;
         Ok(entry
             .store
-            .marker_waiting_room(call, room, entry.account_domain.clone(), account, standing)
+            .check_marker(call, room, entry.account_domain.clone(), device, standing)
             .await?)
     }
 

@@ -2384,13 +2384,33 @@ async fn v21_keeps_exact_waiting_room_accounts_until_the_binding_ends() {
     )
     .await
     .expect("open v20");
-    for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
+    for sql in [
+        INSERT_NOTICE_PROVIDER,
+        INSERT_NOTICE_BINDING,
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('direct', 'carol@example::call', 'provider', 11, 11)",
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms, termination_requested_at_ms, termination_cause) VALUES ('ending', 'ending@muc.example', 'provider', 11, 11, 20, 'sfu_drained')",
+        "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES
+           ('binding', 'Before@example/web', 'one', '{}', 11), ('binding', 'Before@example/a/b', 'two', '{}', 11),
+           ('direct', 'carol@example/web', 'one', '{}', 11), ('ending', 'carol@example/web', 'one', '{}', 11)",
+    ] {
         old.execute(sql, tenant_params![]).await.expect("seed v20");
     }
     old.close().await.expect("close v20");
 
     let opts = || TenantDbOptions::default().with_expected_schema_version(21);
     let db = TenantDb::open(&path, opts()).await.expect("migrate to v21");
+    // Whoever was let into a live room call before the upgrade stays in it.
+    let carried: Vec<_> = db
+        .query(
+            "SELECT binding_id, account, state FROM call_waiting_room",
+            tenant_params![],
+        )
+        .await
+        .expect("read admitted accounts")
+        .iter()
+        .map(|row| [0, 1, 2].map(|column| row.text(column).expect("text column").to_owned()))
+        .collect();
+    assert_eq!(carried, [["binding", "Before@example", "admitted"]]);
     let (fresh, _) = two_tenants(&dir).await;
     assert_eq!(schema_shape(&db).await, schema_shape(&fresh).await);
 
@@ -2417,7 +2437,7 @@ async fn v21_keeps_exact_waiting_room_accounts_until_the_binding_ends() {
 
     db.close().await.expect("close");
     let db = TenantDb::open(&path, opts()).await.expect("reopen v21");
-    assert_eq!(count(&db, "call_waiting_room").await, 2);
+    assert_eq!(count(&db, "call_waiting_room").await, 3);
     db.execute(
         "UPDATE call_sfu_bindings SET ended_at_ms=31, end_reason='completed' WHERE binding_id='binding'",
         tenant_params![],

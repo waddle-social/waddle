@@ -14,6 +14,7 @@ use waddle_xmpp::disco::DISCO_INFO_NS;
 use waddle_xmpp::muc::admin::{build_admin_items_query, AdminItem};
 use waddle_xmpp::muc::room_actor::GetSnapshot;
 use waddle_xmpp::muc::room_registry_actor::GetRoom;
+use waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION as NS;
 use waddle_xmpp::Affiliation;
 use xmpp_parsers::iq::Iq;
 
@@ -26,7 +27,6 @@ use super::participant_notices::{full_jid, join_call, join_call_response, room, 
 use super::visitor_room_calls::{condition, hang_up, owner, Visit, HOME, ROOM};
 use super::waiting_room_gate::assert_held;
 
-const NS: &str = "urn:waddle:call-admission:0";
 const BOB: &str = "bob@other.example";
 
 async fn live() -> (Visit, Client) {
@@ -327,6 +327,17 @@ async fn a_moderator_can_knock_without_creating_a_row_even_at_everyone() {
     set_room_level(&mut host.0, &room(), "everyone").await;
     status(&ask(&mut admin, "set", "knock").await, "admitted");
     assert_eq!(count_rows(&visit, "admin@example.com").await, 0);
+}
+
+#[tokio::test]
+async fn a_lasting_role_counts_before_its_holder_enters_the_room() {
+    let (visit, mut host) = live().await;
+    set_affiliation(&mut host, BOB, Affiliation::Member).await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "admitted");
+    status(&ask(&mut bob, "get", "knock").await, "admitted");
+    assert!(!seated(&visit, &bob.0).await);
+    assert_eq!(count_rows(&visit, BOB).await, 0);
 }
 
 async fn set_members_only(host: &mut Client) {
@@ -666,11 +677,79 @@ async fn malformed_requests_and_resource_addresses_never_open_a_wait() {
             Element::builder("knock", NS).build(),
         )
         .await;
-    assert_eq!(reply.attr("type"), Some("error"), "{reply:?}");
-    assert!(reply
-        .get_child("knock", NS)
-        .is_none_or(|knock| knock.attr("status").is_none()));
+    error(&reply, "bad-request", "modify");
+    let service = bob
+        .iq(
+            "set",
+            "muc.example.com",
+            "service",
+            Element::builder("knock", NS).build(),
+        )
+        .await;
+    error(&service, "bad-request", "modify");
     assert_eq!(count_rows(&visit, BOB).await, 0);
+}
+
+#[tokio::test]
+async fn an_own_tenant_account_waits_at_everyone() {
+    let (visit, mut host) = live().await;
+    set_room_level(&mut host.0, &room(), "everyone").await;
+    let mut local = Client(visit.fixture.client("local").await);
+    let expiry = status(&ask(&mut local, "set", "knock").await, "waiting");
+    assert_eq!(
+        status(&ask(&mut local, "get", "knock").await, "waiting"),
+        expiry
+    );
+    empty(&ask(&mut local, "set", "withdraw").await);
+    status(&ask(&mut local, "get", "knock").await, "none");
+}
+
+#[tokio::test]
+async fn own_tenant_accounts_get_the_room_entry_error_of_a_join() {
+    let (visit, mut host) = live().await;
+    let mut banned = Client(visit.fixture.client("bob").await);
+    set_affiliation(&mut host, "bob@example.com", Affiliation::Outcast).await;
+    blocked_join_matches_requests(&mut banned, "forbidden").await;
+    assert_eq!(count_rows(&visit, "bob@example.com").await, 0);
+}
+
+/// Set the times of Bob's wait, which started at `start`.
+async fn started_at(visit: &Visit, start: i64) {
+    visit
+        .fixture
+        .database
+        .guard()
+        .await
+        .expect("database")
+        .execute(
+            "UPDATE call_waiting_room SET changed_at_ms=?1, last_wait_at_ms=?1,
+             expires_at_ms=iif(state='waiting', ?1 + 300000, NULL) WHERE account=?2",
+            waddle_server::db_params![start, BOB],
+        )
+        .await
+        .expect("move the wait");
+}
+
+#[tokio::test]
+async fn a_person_can_knock_again_after_an_unanswered_wait() {
+    let (visit, _host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    started_at(&visit, now_ms() - 300_001).await;
+    status(&ask(&mut bob, "get", "knock").await, "expired");
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    status(&ask(&mut bob, "get", "knock").await, "waiting");
+}
+
+#[tokio::test]
+async fn a_clock_that_steps_back_does_not_stop_a_new_knock() {
+    let (visit, _host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    empty(&ask(&mut bob, "set", "withdraw").await);
+    // The clock was a minute ahead when Bob knocked first.
+    started_at(&visit, now_ms() + 60_000).await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
 }
 
 async fn advertises(client: &mut Client) -> bool {
@@ -705,10 +784,42 @@ async fn room_disco_only_offers_admission_where_calls_are_served() {
     assert!(!advertises(&mut host).await);
 }
 
+async fn report_unadmitted(
+    app: &axum::Router,
+    manager: &waddle_server::call_binding_runtime::CallBindingManager,
+) -> axum::http::StatusCode {
+    use waddle_sfu::{CallId, ParticipantAttributes};
+
+    let binding = manager
+        .resolve_existing(&CallId::try_new(ROOM).expect("room call"))
+        .await
+        .expect("read the binding")
+        .expect("the call outlives the restart");
+    super::deliver_audit_webhook(
+        app,
+        serde_json::json!({
+            "event": "participant_joined",
+            "id": "EV_unadmitted",
+            "createdAt": chrono::Utc::now().timestamp().to_string(),
+            "room": {"name": ROOM, "sid": "RM_visit"},
+            "participant": {
+                "identity": "bob@other.example/web",
+                "sid": "PA_visit",
+                "attributes": ParticipantAttributes {
+                    binding_id: Some(binding.id),
+                    ..ParticipantAttributes::default()
+                }
+            }
+        }),
+    )
+    .await
+}
+
 #[tokio::test]
 async fn a_new_server_state_reads_the_old_wait() {
     use waddle_server::test_support::{
-        attach_co_hosted_room_hosts, websocket_state_with_durable_calls_across_tenants,
+        attach_co_hosted_room_hosts, livekit_application_router,
+        websocket_state_with_durable_calls_across_tenants,
     };
 
     use super::participant_notices::Fixture;
@@ -734,6 +845,14 @@ async fn a_new_server_state_reads_the_old_wait() {
     )
     .await;
     attach_co_hosted_room_hosts(&state);
+    // The room is not loaded yet. A participant the SFU reports now cannot be
+    // judged, so the report is refused and LiveKit sends it again.
+    state.deps.app_state.node_lifecycle.serve();
+    let app = livekit_application_router(std::sync::Arc::clone(&state));
+    assert_eq!(
+        report_unadmitted(&app, &manager).await,
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    );
     let restart = Fixture::serve(state, database, manager).await;
     let mut alice = restart.authenticated_at(OWNER, "alice").await;
     alice

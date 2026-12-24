@@ -113,8 +113,10 @@ visitor's own tenant is not asked. A stream from another server reaches none of
 this.
 
 A deployment is one process (`server/charts/waddle-server/README.md`), so nothing
-here is relayed between replicas. If the process does not hold the room, a knock
-is answered `<service-unavailable/>`, type `wait`.
+here is relayed between replicas. If the process does not hold the room, a knock,
+a withdrawal and a read are answered `<service-unavailable/>`, type `wait`. That
+is so after a restart until somebody enters the room: only the loaded room knows
+its bans, so nothing is decided without it. The client tries again.
 
 ## Answering
 

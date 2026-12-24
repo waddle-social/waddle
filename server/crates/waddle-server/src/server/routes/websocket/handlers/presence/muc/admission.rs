@@ -36,6 +36,9 @@ pub(super) struct JoinPrincipal<'a> {
 
 pub(super) struct ManagedJoinRefusal {
     pub(super) denial: JoinAdmissionDenial,
+    /// What the join mirrors into a live room actor. The refusal comes before
+    /// the actor is asked, so a stale resolver-derived affiliation would stay on
+    /// the room's list until eviction. Explicit bans are left alone.
     pub(super) sync: Option<Affiliation>,
 }
 
@@ -50,6 +53,10 @@ impl JoinAdmissionDenial {
     }
 }
 
+/// A remote principal's join (ADR-0020 D10) is decided on the evidence of the
+/// stream that carried it. Whatever the room holds for it counts only while its
+/// domain is admitted under the S2S snapshot this replica runs (D1), decided
+/// here and not taken from the stream's own admission.
 pub(super) fn check_join_principal(
     state: &WebSocketState,
     room: &BareJid,
@@ -71,6 +78,10 @@ pub(super) fn check_join_principal(
     Ok(())
 }
 
+/// A room an enrolled host-grant scope manages is entered through its channel
+/// row and canonical grants only. Without the row it would be joined as an
+/// instant room under the room actor's own admission, so it is refused, as is a
+/// room whose management cannot be read.
 pub(super) async fn check_uncatalogued_room(
     state: &WebSocketState,
     room: &BareJid,
@@ -122,6 +133,10 @@ pub(super) async fn managed_join_affiliation(
         sync: None,
     })?;
 
+    // An owner or admin standing that does not count is not the same as none:
+    // its holder is refused with the reason, in an open room and whether or not
+    // the room is loaded. An account of another server is no member of a
+    // members-only room, and is refused as one below (XEP-0045 §7.2.6).
     if let Some(void) = void {
         if !(members_only && void == VoidStanding::NotHonoured) {
             return Err(ManagedJoinRefusal {
@@ -131,6 +146,9 @@ pub(super) async fn managed_join_affiliation(
         }
     }
 
+    // An announcement room is moderated: the tenant's owners must enter as
+    // owners and everyone else as a visitor. A configured administrator the
+    // permission store has not yet seen is still an owner of the tenant's rooms.
     let affiliation = if state
         .deps
         .app_state
@@ -179,6 +197,12 @@ pub(super) async fn managed_join_affiliation(
     }
 }
 
+/// A room no enrolled scope manages keeps explicit affiliations in its actor,
+/// which a resolver's answer does not replace. An owner or admin entry of a
+/// remote principal counts only for a trusted home (ADR-0020 D8). One that is
+/// not honoured contributes nothing, and the actor would count it, so the join
+/// is refused. A room without a channel row is never created for a remote
+/// principal: creating a room makes its creator the owner.
 pub(super) async fn check_remote_room_standing(
     state: &WebSocketState,
     room: &BareJid,
@@ -212,6 +236,8 @@ pub(super) async fn check_remote_room_standing(
             "Your standing in this room is honoured only over a \
              certificate-authenticated stream from a trusted server.",
         ),
+        // A channel-backed room whose actor is not live yet is decided once it
+        // has seated the joiner.
         None | Some(RoomStanding::Counts(Some(_))) => return Ok(()),
     };
     Err(JoinAdmissionDenial {
@@ -252,18 +278,22 @@ pub(super) fn actor_join_denial(
             "Membership required to join this room.",
             ErrorType::Auth,
         ),
+        // XEP-0045 §7.2.8: a ban is <forbidden/> even in a members-only room.
         JoinDenialReason::Banned => (
             StanzaErrorCondition::Forbidden,
             MucJoinDenyReason::RoomBan,
             "You are banned from this room.",
             ErrorType::Auth,
         ),
+        // XEP-0045 §7.2.1: no password, or a wrong one.
         JoinDenialReason::PasswordRequired => (
             StanzaErrorCondition::NotAuthorized,
             MucJoinDenyReason::RoomPasswordRequired,
             "A password is required to enter this room.",
             ErrorType::Auth,
         ),
+        // XEP-0045 §7.2.10: a locked room does not (yet) exist for anyone but
+        // its creator.
         JoinDenialReason::Locked => (
             StanzaErrorCondition::ItemNotFound,
             MucJoinDenyReason::RoomLocked,
@@ -369,11 +399,7 @@ pub(crate) async fn call_knock_standing(
         }
     };
     let mut room_state = snapshot.ok_or_else(room_unavailable)?.room;
-    let affiliation = room_state.affiliation(&account);
-    let role = room_state.find_occupant_by_real_jid(sender).map_or_else(
-        || room_state.derive_role_from_affiliation(affiliation),
-        |occupant| occupant.role,
-    );
+    let stored = room_state.affiliation(&account);
     let resolver_outcome = managed_affiliation.map_or(
         ManagedAdmissionResolverOutcome::NotConsulted,
         ManagedAdmissionResolverOutcome::Resolved,
@@ -383,7 +409,7 @@ pub(crate) async fn call_knock_standing(
         room,
         &account,
         &evidence,
-        Some(affiliation),
+        Some(stored),
         channel.is_some(),
         resolver_outcome,
     )
@@ -401,5 +427,12 @@ pub(crate) async fn call_knock_standing(
         .await
         .map_err(|reason| actor_join_denial(reason, resolver_outcome).stanza_error())?;
 
+    // The standing it would have in the room: the join applies the resolver's
+    // answer before it seats anybody.
+    let affiliation = room_state.affiliation(&account);
+    let role = room_state.find_occupant_by_real_jid(sender).map_or_else(
+        || room_state.derive_role_from_affiliation(affiliation),
+        |occupant| occupant.role,
+    );
     Ok(standing_for_account(state, room, &account, visitor, affiliation, role).await)
 }

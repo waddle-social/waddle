@@ -62,7 +62,7 @@ use crate::server::routes::call_thread_end::CallThreadRoomGuard;
 use crate::server::routes::websocket::handlers::iq::errors::service_unavailable_iq_error;
 use crate::server::routes::websocket::handlers::iq::visitor_calls;
 use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
-use crate::server::routes::websocket::waiting_room_gate::{marker_refusal, stanza_error};
+use crate::server::routes::websocket::waiting_room_gate::{admission_error, check_marker};
 use crate::server::routes::websocket::{ActiveCallThread, WebSocketState};
 
 /// Whose XEP-0172 `<nick/>` a reflected in-room presence carries.
@@ -290,7 +290,7 @@ pub(crate) async fn try_handle_muc_presence_update(
             let refusal = match visitor_calls::closed_to(resolver, room_jid, &sender_jid.to_bare())
             {
                 Some(error) => Some(error),
-                None => match marker_refusal(
+                None => match check_marker(
                     state,
                     room_jid,
                     sender_jid,
@@ -299,13 +299,11 @@ pub(crate) async fn try_handle_muc_presence_update(
                 )
                 .await
                 {
-                    Ok(refusal) => refusal.map(stanza_error),
-                    Err(error) => {
+                    Ok(()) => None,
+                    Err(error) => Some(admission_error(&error).unwrap_or_else(|| {
                         warn!(%room_jid, %error, "Could not check the waiting room for a Muji marker");
-                        Some(service_unavailable_iq_error(
-                            "Could not check the waiting room.",
-                        ))
-                    }
+                        service_unavailable_iq_error("Could not check the waiting room.")
+                    })),
                 },
             };
             if let Some(error) = refusal {

@@ -13,7 +13,7 @@ use crate::call_waiting_room::{AdmissionGate, AdmissionRequest};
 use crate::server::routes::interpret::effects::ImmediateSink;
 use crate::server::routes::interpret::DeliveryExecutionContext;
 use crate::server::routes::interpret::Deps;
-use crate::server::routes::websocket::waiting_room_gate::{standing_for_device, stanza_error};
+use crate::server::routes::websocket::waiting_room_gate::{admission_error, standing_for_device};
 use crate::server::routes::websocket::ResolvedPrincipal;
 use waddle_sfu::{
     CallBindingId, CallId, CallsDenial, Identity, MediaCapabilities,
@@ -23,10 +23,6 @@ use waddle_xmpp::protocol::handlers::jingle::{MujiPublicationCompletion, Prepare
 use waddle_xmpp::protocol::traits::BindingDispatchOutcome;
 use waddle_xmpp::telemetry::attributes::CallSetupFailureReason;
 use xmpp_parsers::stanza_error::StanzaError;
-
-pub(super) const REMOVED_JOIN_TEXT: &str = "a moderator removed you from this call";
-pub(super) const LOCKED_JOIN_TEXT: &str =
-    "A moderator locked this call. You can join when it is unlocked.";
 
 struct BoundPublication {
     events: Vec<waddle_xmpp::protocol::OutboundEvent>,
@@ -329,27 +325,20 @@ async fn publish_prepared_binding(
             .await;
             if advertised != Some(true) {
                 if let AdmissionGate::Room(standing) = gate {
-                    match manager
-                        .marker_waiting_room(
-                            call_id.clone(),
-                            room.clone(),
-                            ctx.full_jid.to_bare(),
-                            standing,
-                        )
-                        .await
-                    {
-                        Ok(Some(refusal)) => {
+                    let device = Identity::from_jid(ctx.full_jid.clone());
+                    let checked = manager
+                        .check_marker(call_id.clone(), room.clone(), device, standing)
+                        .await;
+                    if let Err(error) = checked {
+                        if let Some(refusal) = admission_error(&error) {
                             return Err(fail_prepared(
                                 prepared,
                                 CallSetupFailureReason::NotAuthorized,
                                 reply,
-                                stanza_error(refusal),
-                            ))
+                                refusal,
+                            ));
                         }
-                        Ok(None) => {}
-                        Err(error) => {
-                            warn!(%error, "could not check the waiting room before Muji preparation");
-                        }
+                        warn!(%error, "could not check the waiting room before Muji preparation");
                     }
                 }
                 return Err(fail_prepared(
@@ -421,28 +410,12 @@ async fn publish_prepared_binding(
                     ctx.media_capabilities,
                 ));
             }
-            if error.call_locked() {
+            if let Some(refusal) = admission_error(&error) {
                 return Err(fail_prepared(
                     prepared,
                     CallSetupFailureReason::NotAuthorized,
                     reply,
-                    forbidden_iq_error(LOCKED_JOIN_TEXT),
-                ));
-            }
-            if error.participant_removed() {
-                return Err(fail_prepared(
-                    prepared,
-                    CallSetupFailureReason::NotAuthorized,
-                    reply,
-                    forbidden_iq_error(REMOVED_JOIN_TEXT),
-                ));
-            }
-            if let Some(refusal) = error.waiting_room_refusal() {
-                return Err(fail_prepared(
-                    prepared,
-                    CallSetupFailureReason::NotAuthorized,
-                    reply,
-                    stanza_error(refusal),
+                    refusal,
                 ));
             }
             warn!(%error, "durable call admission refused");
@@ -733,15 +706,10 @@ async fn publish_prepared_binding(
                 )]);
             }
         },
-        Err(error) if error.call_locked() => forbidden_iq_error(LOCKED_JOIN_TEXT),
-        Err(error) if error.participant_removed() => forbidden_iq_error(REMOVED_JOIN_TEXT),
-        Err(error) => match error.waiting_room_refusal() {
-            Some(refusal) => stanza_error(refusal),
-            None => {
-                warn!(%error, "durable call publication refused");
-                service_unavailable_iq_error("could not publish call; please retry")
-            }
-        },
+        Err(error) => admission_error(&error).unwrap_or_else(|| {
+            warn!(%error, "durable call publication refused");
+            service_unavailable_iq_error("could not publish call; please retry")
+        }),
     };
     // The held events were discarded. Roll back only this Muji attempt's
     // registration revision.
@@ -808,10 +776,7 @@ async fn confirm_held_muji_binding(
                 binding.id == binding_id && manager.router().binding_id(call_id) == Some(binding_id)
             }
             Err(error) => {
-                refusal = error
-                    .call_locked()
-                    .then(|| forbidden_iq_error(LOCKED_JOIN_TEXT))
-                    .or_else(|| error.waiting_room_refusal().map(stanza_error));
+                refusal = admission_error(&error);
                 warn!(%error, "held Muji token no longer has an admissible call incarnation");
                 false
             }
