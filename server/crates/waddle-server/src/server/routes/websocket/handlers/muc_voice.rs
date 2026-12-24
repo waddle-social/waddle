@@ -202,6 +202,7 @@ pub(crate) async fn decide_voice_form(
                 room_jid,
                 sender.jid,
                 &occupant.nick,
+                &state.deps.occupant_id_secret,
                 deps,
             )
             .await;
@@ -289,6 +290,7 @@ async fn relay_request_to_moderators(
     room_jid: &BareJid,
     requester: &FullJid,
     requester_nick: &str,
+    secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
     deps: &Deps<'_>,
 ) {
     let mut moderator_sessions: Vec<FullJid> = Vec::new();
@@ -307,12 +309,18 @@ async fn relay_request_to_moderators(
         }
     }
     for session in moderator_sessions {
-        let form = build_voice_approval_message(
+        let mut form = build_voice_approval_message(
             room_jid,
             &session,
             &uuid::Uuid::new_v4().to_string(),
             requester,
             requester_nick,
+        );
+        // XEP-0421 §Business Rules: every message a MUC sends carries an
+        // occupant-id; the room itself sends this form.
+        waddle_xmpp::xep::xep0421::set_occupant_id_on_message(
+            &mut form,
+            &waddle_xmpp::xep::xep0421::generate_room_occupant_id(room_jid, secret),
         );
         deliver_pm_to_session(deps, &session, &Stanza::Message(form)).await;
     }
