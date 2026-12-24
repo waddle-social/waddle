@@ -1052,6 +1052,343 @@ async fn a_pubsub_merge_interrupted_before_its_delete_merges_once() {
     assert_eq!(strings(owned, FEED, vec![]).await, merged_once);
 }
 
+/// A room of `b.example` as a catalog row holds it.
+struct Room {
+    id: &'static str,
+    name: &'static str,
+    channel_type: &'static str,
+    members_only: bool,
+    public: bool,
+    secret: Option<&'static str>,
+    pin: &'static str,
+}
+
+/// An ordinary room anyone may enter, find and pin in.
+const OPEN_ROOM: Room = Room {
+    id: "lab",
+    name: "Lab",
+    channel_type: "text",
+    members_only: false,
+    public: true,
+    secret: None,
+    pin: "anyone",
+};
+
+async fn catalog(db: &Database, room: Room) {
+    exec(
+        db,
+        "INSERT INTO channels (tenant_id, id, name, channel_type, members_only, public_room, room_secret_hash, pin_permission, position, is_default) VALUES ('b.example', ?, ?, ?, ?, ?, ?, ?, 4, 0)",
+        vec![
+            text(room.id),
+            text(room.name),
+            text(room.channel_type),
+            Value::Integer(i64::from(room.members_only)),
+            Value::Integer(i64::from(room.public)),
+            room.secret.map_or(Value::NullText, text),
+            text(room.pin),
+        ],
+    )
+    .await;
+}
+
+/// Every room on `db`: id, name, type, members only, public, password, who
+/// may pin and position.
+async fn catalog_of(db: &Database) -> Vec<String> {
+    strings(
+        db,
+        "SELECT id || ' ' || name || ' ' || channel_type || ' ' || members_only || ' ' || public_room || ' ' || COALESCE(room_secret_hash, '-') || ' ' || pin_permission || ' ' || position FROM channels ORDER BY id",
+        vec![],
+    )
+    .await
+}
+
+/// Make every delete of a room on `db` fail, as a crash before it would.
+const REFUSE_ROOM_DELETES: &str = "CREATE TRIGGER refuse_room_deletes BEFORE DELETE ON channels BEGIN SELECT RAISE(ABORT, 'room deletes refused'); END";
+
+#[tokio::test]
+async fn a_room_only_the_deployment_holds_moves_with_its_password() {
+    let fixture = Fixture::new().await;
+    catalog(
+        &fixture.deployment,
+        Room {
+            name: "Laboratory",
+            members_only: true,
+            secret: Some("hash"),
+            ..OPEN_ROOM
+        },
+    )
+    .await;
+    exec(
+        &fixture.deployment,
+        "INSERT INTO channels (tenant_id, id, name) VALUES ('default.example', 'lab', 'Default')",
+        vec![],
+    )
+    .await;
+
+    let report = fixture.run().await;
+
+    assert_eq!((report.moved, report.unmoved.len()), (1, 0));
+    assert_eq!(
+        catalog_of(&fixture.owned).await,
+        ["lab Laboratory text 1 1 hash anyone 4"]
+    );
+    assert_eq!(
+        strings(
+            &fixture.deployment,
+            "SELECT name FROM channels ORDER BY name",
+            vec![]
+        )
+        .await,
+        ["Default"],
+        "the default tenant's room of the same name stays"
+    );
+}
+
+#[tokio::test]
+async fn a_room_on_both_databases_gets_the_stricter_access_of_the_two() {
+    let strict = |id, name, secret| Room {
+        id,
+        name,
+        members_only: true,
+        public: false,
+        secret,
+        pin: "admins-only",
+        ..OPEN_ROOM
+    };
+    let open = |id, name, channel_type| Room {
+        id,
+        name,
+        channel_type,
+        ..OPEN_ROOM
+    };
+    let fixture = Fixture::new().await;
+    let (deployment, owned) = (&fixture.deployment, &fixture.owned);
+    catalog(deployment, strict("a", "Stranded", Some("owners"))).await;
+    catalog(owned, open("a", "Tenants", "forum")).await;
+    catalog(deployment, open("b", "Stranded", "forum")).await;
+    catalog(owned, strict("b", "Tenants", Some("tenants"))).await;
+    catalog(deployment, strict("c", "Stranded", Some("owners"))).await;
+    catalog(owned, strict("c", "Tenants", Some("tenants"))).await;
+    exec(
+        owned,
+        "UPDATE channels SET position = 9, updated_at = '2099-01-01 00:00:00'",
+        vec![],
+    )
+    .await;
+
+    let report = fixture.run().await;
+
+    assert_eq!((report.moved, report.unmoved.len()), (3, 0));
+    assert_eq!(
+        catalog_of(owned).await,
+        [
+            "a Tenants forum 1 0 owners admins-only 9",
+            "b Tenants text 1 0 tenants admins-only 9",
+            "c Tenants text 1 0 owners admins-only 9",
+        ]
+    );
+    assert!(catalog_of(deployment).await.is_empty());
+}
+
+/// A room's type says who may speak in an announcement room, and who may enter
+/// a group conversation or a meeting whatever the row's other columns say.
+#[tokio::test]
+async fn a_rooms_type_never_opens_it_when_two_rows_are_merged() {
+    let fixture = Fixture::new().await;
+    for (id, stranded, tenants) in [
+        ("a", "announcement", "text"),
+        ("b", "text", "announcement"),
+        ("c", "forum", "announcement"),
+        ("d", "forum", "text"),
+        ("e", "text", "forum"),
+        ("f", "group-dm", "text"),
+        ("g", "meeting", "text"),
+        ("h", "announcement", "forum"),
+    ] {
+        for (db, channel_type) in [(&fixture.deployment, stranded), (&fixture.owned, tenants)] {
+            let room = Room {
+                id,
+                channel_type,
+                ..OPEN_ROOM
+            };
+            catalog(db, room).await;
+        }
+    }
+    exec(
+        &fixture.deployment,
+        "UPDATE channels SET meeting_event_id = 'event' WHERE channel_type = 'meeting'",
+        vec![],
+    )
+    .await;
+
+    assert!(fixture.run().await.unmoved.is_empty());
+
+    assert_eq!(
+        catalog_of(&fixture.owned).await,
+        [
+            "a Lab announcement 0 1 - anyone 4",
+            "b Lab announcement 0 1 - anyone 4",
+            "c Lab announcement 0 1 - anyone 4",
+            "d Lab text 0 1 - anyone 4",
+            "e Lab forum 0 1 - anyone 4",
+            "f Lab text 1 0 - anyone 4",
+            "g Lab text 1 0 - anyone 4",
+            "h Lab announcement 0 1 - anyone 4",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_room_merge_interrupted_before_its_delete_comes_to_the_same() {
+    let fixture = Fixture::new().await;
+    let stranded = Room {
+        members_only: true,
+        secret: Some("owners"),
+        ..OPEN_ROOM
+    };
+    catalog(&fixture.deployment, stranded).await;
+    catalog(&fixture.owned, OPEN_ROOM).await;
+    exec(&fixture.deployment, REFUSE_ROOM_DELETES, vec![]).await;
+    let merged = ["lab Lab text 1 1 owners anyone 4"];
+
+    let interrupted = fixture.run().await;
+    assert!(interrupted.unmoved.contains(&tenant(OWNED)));
+    assert_eq!(catalog_of(&fixture.owned).await, merged);
+    assert_eq!(catalog_of(&fixture.deployment).await, merged);
+
+    exec(
+        &fixture.deployment,
+        "DROP TRIGGER refuse_room_deletes",
+        vec![],
+    )
+    .await;
+    let finished = fixture.run().await;
+    assert!(finished.unmoved.is_empty());
+    assert_eq!(catalog_of(&fixture.owned).await, merged);
+    assert!(catalog_of(&fixture.deployment).await.is_empty());
+    assert_eq!(fixture.run().await, RowMoveReport::default());
+}
+
+/// The type of these rooms decides who may enter them, and a password on one
+/// would shut its members out.
+#[tokio::test]
+async fn a_tenants_meeting_or_group_conversation_takes_nothing_from_a_stranded_row() {
+    let fixture = Fixture::new().await;
+    for (id, channel_type) in [("dm", "group-dm"), ("meet", "meeting")] {
+        catalog(
+            &fixture.deployment,
+            Room {
+                id,
+                name: "Stranded",
+                members_only: true,
+                public: false,
+                secret: Some("owners"),
+                pin: "admins-only",
+                ..OPEN_ROOM
+            },
+        )
+        .await;
+        catalog(
+            &fixture.owned,
+            Room {
+                id,
+                name: "Tenants",
+                channel_type,
+                ..OPEN_ROOM
+            },
+        )
+        .await;
+    }
+
+    let report = fixture.run().await;
+
+    assert!(report.unmoved.is_empty());
+    assert_eq!(
+        catalog_of(&fixture.owned).await,
+        [
+            "dm Tenants group-dm 0 1 - anyone 4",
+            "meet Tenants meeting 0 1 - anyone 4",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_stranded_meeting_row_without_its_event_never_becomes_a_room() {
+    let fixture = Fixture::new().await;
+    catalog(
+        &fixture.deployment,
+        Room {
+            channel_type: "meeting",
+            ..OPEN_ROOM
+        },
+    )
+    .await;
+
+    let report = fixture.run().await;
+
+    assert_eq!(
+        report,
+        RowMoveReport {
+            left_in_place: 1,
+            ..RowMoveReport::default()
+        }
+    );
+    assert!(catalog_of(&fixture.owned).await.is_empty());
+    assert_eq!(catalog_of(&fixture.deployment).await.len(), 1);
+}
+
+/// Deleting a room deletes the rows of `messages` naming it.
+#[tokio::test]
+async fn a_room_with_messages_of_an_older_server_is_not_deleted() {
+    let fixture = Fixture::new().await;
+    catalog(&fixture.deployment, OPEN_ROOM).await;
+    exec(
+        &fixture.deployment,
+        "INSERT INTO messages (id, tenant_id, channel_id, author_jid, content) VALUES ('m1', 'b.example', 'lab', 'eve@b.example', 'hi')",
+        vec![],
+    )
+    .await;
+
+    let report = fixture.run().await;
+
+    assert!(report.unmoved.contains(&tenant(OWNED)));
+    assert_eq!(
+        strings(&fixture.deployment, "SELECT id FROM messages", vec![]).await,
+        ["m1"]
+    );
+    assert_eq!(catalog_of(&fixture.deployment).await.len(), 1);
+}
+
+#[tokio::test]
+async fn outstanding_invitations_move_and_the_tenants_own_stay() {
+    let fixture = Fixture::new().await;
+    for (db, invitee, created_at) in [
+        (&fixture.deployment, "bob@b.example", "2026-12-01"),
+        (&fixture.deployment, "eve@b.example", "2026-12-01"),
+        (&fixture.owned, "eve@b.example", "2026-12-09"),
+    ] {
+        exec(
+            db,
+            "INSERT INTO muc_pending_invites (room_jid, invitee_jid, inviter_jid, created_at) VALUES ('lab@muc.b.example', ?, 'amy@b.example', ?)",
+            vec![text(invitee), text(created_at)],
+        )
+        .await;
+    }
+
+    let report = fixture.run().await;
+
+    assert_eq!((report.moved, report.already_present), (1, 1));
+    const INVITES: &str =
+        "SELECT invitee_jid || ' ' || created_at FROM muc_pending_invites ORDER BY invitee_jid";
+    assert_eq!(
+        strings(&fixture.owned, INVITES, vec![]).await,
+        ["bob@b.example 2026-12-01", "eve@b.example 2026-12-09"]
+    );
+    assert!(strings(&fixture.deployment, INVITES, vec![])
+        .await
+        .is_empty());
+}
+
 async fn query_file(path: &std::path::Path, sql: &str) -> Vec<String> {
     let db = TenantDb::open(path, TenantDbOptions::default())
         .await
@@ -1266,4 +1603,25 @@ async fn a_tenant_disabled_at_startup_is_served_once_its_database_takes_the_rows
     );
     drop(server);
     assert_eq!(stranded.stranded_on().await, moved());
+}
+
+/// A room `second.test` declares is seeded at every start. The password its
+/// owner set, stranded on the deployment's database, is still on it after the
+/// start that moves and seeds it, and after the next.
+#[tokio::test]
+async fn a_declared_room_keeps_its_stranded_password_when_it_is_seeded() {
+    const PASSWORD: &str = "SELECT COALESCE(room_secret_hash, '-') FROM channels WHERE tenant_id = 'second.test' AND id = 'chat'";
+    let stranded = Stranded::new().await;
+    execute_file(&stranded.deployment(), "INSERT INTO channels (tenant_id, id, name, room_secret_hash) VALUES ('second.test', 'chat', 'Chat', 'owners')").await;
+    assert_eq!(query_file(&stranded.second(), PASSWORD).await, ["-"]);
+
+    for _ in 0..2 {
+        let server = stranded.start();
+        assert!(serves(&server, "second.test").await);
+        drop(server);
+        assert!(query_file(&stranded.deployment(), PASSWORD)
+            .await
+            .is_empty());
+        assert_eq!(query_file(&stranded.second(), PASSWORD).await, ["owners"]);
+    }
 }

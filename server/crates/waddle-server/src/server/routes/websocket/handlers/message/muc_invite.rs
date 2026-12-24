@@ -81,7 +81,11 @@ pub(crate) async fn execute_invite_ledger(
     let Some(state) = deps.web_socket_state else {
         return EffectOutcome::Unavailable;
     };
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let (InviteLedgerMutation::Record { invite, .. } | InviteLedgerMutation::Claim { invite, .. }) =
+        &mutation;
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, &invite.room)
+        .global_actor()
+        .clone();
     let result = match mutation {
         InviteLedgerMutation::Record {
             invite,

@@ -224,7 +224,9 @@ async fn wipe_destroyed_room_durable_state(
     lifecycle: Option<waddle_xmpp::muc::RoomLifecycleId>,
     members: &[BareJid],
 ) -> Result<bool, ()> {
-    let db_actor = state.deps.app_state.db_pool.global_actor().clone();
+    let db_actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     if !destroyed_lifecycle_is_current(state, room_jid, lifecycle).await? {
         return Ok(false);
     }

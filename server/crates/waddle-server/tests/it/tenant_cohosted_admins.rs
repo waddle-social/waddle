@@ -544,7 +544,7 @@ fn manifests_for_clients() -> Vec<TenantManifestSpec> {
     ]
 }
 
-async fn register_admin_channels_and_spaces(state: &Arc<WebSocketState>) {
+pub(crate) async fn register_admin_channels_and_spaces(state: &Arc<WebSocketState>) {
     waddle_server::admin::channels::register(
         &state.deps.protocol.command_registry,
         Arc::clone(&state.deps.app_state),

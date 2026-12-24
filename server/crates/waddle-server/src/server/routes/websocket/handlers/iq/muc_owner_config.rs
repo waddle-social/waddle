@@ -1105,7 +1105,9 @@ async fn apply_muc_owner_config_form(
     };
 
     let now = chrono::Utc::now().to_rfc3339();
-    let actor = state.deps.app_state.db_pool.global_actor().clone();
+    let actor = crate::server::routes::websocket::handlers::tenant_stores::db(state, room_jid)
+        .global_actor()
+        .clone();
     let channel_type = existing_channel_type.unwrap_or_else(|| channel_type_from_config(&config));
     if let Err(error) = actor
         .ask(DbExecute {
