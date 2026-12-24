@@ -54,27 +54,26 @@ pub(crate) fn spawn_pubsub_item_expiry_janitor(websocket_state: &Arc<WebSocketSt
 async fn run_item_expiry_sweep(state: &WebSocketState) {
     use tracing::Instrument as _;
     let outcome = async {
-        match state
-            .deps
-            .protocol
-            .pubsub_storage
-            .purge_expired_items(chrono::Utc::now())
-            .await
-        {
-            Ok(expired) => {
-                if !expired.is_empty() {
-                    debug!(count = expired.len(), "pubsub item expiry: purged items");
+        // Every tenant with services of its own keeps its items in its own
+        // store, so the sweep walks each one (ADR-0022).
+        let mut outcome = SweepOutcome::Completed;
+        for storage in crate::server::tenant_sweeps::served_pubsub_storages(state) {
+            match storage.purge_expired_items(chrono::Utc::now()).await {
+                Ok(expired) => {
+                    if !expired.is_empty() {
+                        debug!(count = expired.len(), "pubsub item expiry: purged items");
+                    }
+                    for item in &expired {
+                        announce_expired_item(state, item).await;
+                    }
                 }
-                for item in &expired {
-                    announce_expired_item(state, item).await;
+                Err(error) => {
+                    warn!(error = %error, "pubsub item expiry sweep failed; will retry next tick");
+                    outcome = SweepOutcome::Failed;
                 }
-                SweepOutcome::Completed
-            }
-            Err(error) => {
-                warn!(error = %error, "pubsub item expiry sweep failed; will retry next tick");
-                SweepOutcome::Failed
             }
         }
+        outcome
     }
     .instrument(tracing::info_span!(
         parent: None,

@@ -124,6 +124,32 @@ pub(crate) fn served_dbs(state: &WebSocketState) -> Vec<Arc<DatabasePool>> {
     out
 }
 
+/// Each served tenant's PubSub storage, one entry per distinct storage:
+/// tenants still on the deployment's share its entry. Never empty: a process
+/// with no runtime bound yet sweeps the deployment's storage.
+pub(crate) fn served_pubsub_storages(state: &WebSocketState) -> Vec<Arc<dyn PubSubStorage>> {
+    let deployment = Arc::clone(&state.deps.protocol.pubsub_storage);
+    let mut ids = state.deps.app_state.tenant_runtimes.tenant_ids();
+    ids.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    seen.insert(Arc::as_ptr(&deployment).cast::<()>());
+    out.push(deployment);
+    for id in ids {
+        let Some(runtime) = state.deps.app_state.tenant_runtime(&id) else {
+            continue;
+        };
+        if !runtime.has_own_services() {
+            continue;
+        }
+        let storage = Arc::clone(&runtime.pubsub_storage);
+        if seen.insert(Arc::as_ptr(&storage).cast::<()>()) {
+            out.push(storage);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
