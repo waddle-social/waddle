@@ -93,9 +93,9 @@ go to the room's tenant, beside the host commands
 (`visitor_host_commands::answer`), stamped with the bound address and charged to
 the visitor before they cost the owner a read. While that tenant keeps visitors
 out of its calls, each is answered with the `<forbidden/>` a visitor's call request
-gets. `admit` and `deny` join the commands a visiting
-moderator may run. The visitor's own tenant is not asked. A stream from another
-server reaches none of this.
+gets. `admit` and `deny` join the commands a visiting moderator may run. The
+visitor's own tenant is not asked. A stream from another server reaches none of
+this.
 
 A deployment is one process (`server/charts/waddle-server/README.md`), so nothing
 here is relayed between replicas. If the process does not hold the room, a knock
@@ -154,13 +154,13 @@ An owed notice is tried until it is delivered or 5 minutes have passed.
 
 `call_waiting_room`, in the owning tenant's database (tenant schema v21), one row
 per call and account, compared exactly: the device that waits, `waiting`,
-`admitted`, `denied`, `expired` or `withdrawn`, the count of denials, the
-starts of its last waits, the expiry, and the notices still owed. An account that passes the gate without
-knocking gets an `admitted` row in the transaction that commits its admission. It
-is a table of its own because `call_admission` holds one decision per account, and
-an unlock deletes its `admitted` rows.
+`admitted`, `denied`, `expired` or `withdrawn`, the count of denials, the starts
+of its last waits, the expiry, and the notices still owed. An account that passes
+the gate without knocking gets an `admitted` row in the transaction that commits
+its admission. It is a table of its own because `call_admission` holds one
+decision per account, and an unlock deletes its `admitted` rows.
 
-It survives a restart and is shared by every replica. The expiry is read with the
+It survives a restart. The expiry is read with the
 row, so a late timer admits nobody. A pass of the call maintenance expires waits
 and sends owed notices. When the call ends, everybody who still waits is owed
 `admission-call-ended`; the rows go once that is sent or given up.
