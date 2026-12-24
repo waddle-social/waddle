@@ -837,9 +837,10 @@ pub struct TenantFederationSpec {
     /// fully qualified, canonical lower-case DNS names (A-labels, no trailing dot, not an
     /// IP address) that are not this tenant's own `tenantId`, `muc.<tenantId>` or
     /// `spaces.<tenantId>`. The list is this tenant's own; other tenants of the same
-    /// `WaddleServer` honour none of it. Domains of tenants hosted by the server are
-    /// not trusted homes: they federate like any remote server. When omitted, the
-    /// tenant trusts no remote home.
+    /// `WaddleServer` honour none of it. The domain of another tenant hosted
+    /// by the server may be listed: its accounts can then own, administer and moderate
+    /// rooms of this tenant, but hold no role in its Spaces. When omitted, the tenant
+    /// trusts no remote home.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 64), inner(length(max = 253)))]
     #[x_kube(
