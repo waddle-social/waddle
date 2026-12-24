@@ -85,6 +85,8 @@ pub mod threads;
 pub use waddle_db::db_params;
 pub use waddle_db::time;
 pub mod vcard;
+/// Which home a visitor's owner or admin standing was granted to.
+pub mod visitor_standings;
 
 pub use config::{ServerConfig, ServerMode};
 

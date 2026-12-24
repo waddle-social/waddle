@@ -300,6 +300,7 @@ pub const CATALOG: &[TableSpec] = &[
     destination_only("call_admission"),
     destination_only("call_active_notices"),
     destination_only("call_revoked_tokens"),
+    destination_only("visitor_standings"),
     // Never infer an audit trail's tenant from its subject or a migration
     // fallback. Audit records were introduced on tenant-local databases.
     destination_only("audit_records"),

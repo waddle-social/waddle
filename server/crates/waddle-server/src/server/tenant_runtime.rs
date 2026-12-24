@@ -36,6 +36,7 @@ use waddle_xmpp::muc::room_registry_actor::RoomRegistryActor;
 use waddle_xmpp::pubsub::PubSubStorage;
 
 use crate::channel_space_links::ChannelSpaceLinkStore;
+use crate::db::lineage::LineageUuid;
 use crate::db::DatabasePool;
 use crate::permissions::PermissionActor;
 use crate::server::routes::webhook_delivery::DatabaseWebhookDeliveryStore;
@@ -88,6 +89,13 @@ impl TenantRuntime {
     /// The tenant this runtime serves.
     pub fn tenant_id(&self) -> &TenantId {
         &self.tenant_id
+    }
+
+    /// The lineage of the tenant's own database. `None` while it is not
+    /// verified, and for a tenant that shares the deployment's database: the
+    /// deployment's lineage is never another tenant's.
+    pub fn lineage(&self) -> Option<LineageUuid> {
+        self.services.as_ref()?.lineage()
     }
 
     /// The tenant's XEP-0313 archive. `None` only before startup has bound

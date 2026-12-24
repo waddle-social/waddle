@@ -215,6 +215,7 @@ pub mod tenant_storage_startup;
 pub mod tenants_dir_watch;
 pub mod terminalize_effect_writer;
 pub mod test_sql_route_gate;
+pub mod visitor_standings;
 pub mod waddle_dnd_pep_push_gating_ws;
 pub mod waddle_status_preference_pep_sync_ws;
 pub mod waddle_threads_query_ws;

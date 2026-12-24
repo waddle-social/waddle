@@ -46,6 +46,7 @@ use crate::audit_trail::AuditTrailStore;
 use crate::call_binding::CallBindingStore;
 use crate::call_teardown_outbox::{CallTeardownOutboxError, CallTeardownOutboxStore};
 use crate::channel_space_links::{ChannelSpaceLinkError, DatabaseChannelSpaceLinkStore};
+use crate::db::lineage::LineageUuid;
 use crate::db::{Database, DatabaseMamStorage, DatabasePool};
 use crate::inbox::DatabaseInboxStorage;
 use crate::ingress::IngressAuthority;
@@ -137,6 +138,9 @@ pub struct TenantServices {
     /// verified; dropped (and drained by whoever releases the tenant) with
     /// these services.
     ingress: std::sync::OnceLock<Arc<IngressAuthority>>,
+    /// The lineage this database was verified under. Unset while it is not
+    /// verified: the default tenant may serve before it is enrolled.
+    lineage: std::sync::OnceLock<LineageUuid>,
 }
 
 impl TenantServices {
@@ -206,7 +210,19 @@ impl TenantServices {
             spaces_metadata_store,
             channel_space_link_store,
             ingress: std::sync::OnceLock::new(),
+            lineage: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Keep the lineage this database was verified under. The first stays: a
+    /// lineage changes only between two openings.
+    pub(crate) fn note_lineage(&self, lineage: LineageUuid) {
+        let _ = self.lineage.set(lineage);
+    }
+
+    /// The lineage this database was verified under, if it was.
+    pub fn lineage(&self) -> Option<LineageUuid> {
+        self.lineage.get().copied()
     }
 
     /// The tenant's ingress authority, if it was derived.

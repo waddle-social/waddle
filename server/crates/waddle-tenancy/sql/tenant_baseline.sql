@@ -2325,3 +2325,22 @@ WHEN OLD.ended_at_ms IS NULL AND NEW.ended_at_ms IS NOT NULL
 BEGIN
     DELETE FROM call_admission WHERE binding_id = NEW.binding_id;
 END;
+
+-- Whose a visitor's owner or admin standing is: the lineage of the database
+-- its home tenant had when the standing was granted (#3349). A standing
+-- without a matching row does not count. scope_id is the channel id of a room.
+CREATE TABLE visitor_standings (
+    tenant_id TEXT NOT NULL CHECK (tenant_id <> ''),
+    scope_kind TEXT NOT NULL CHECK (scope_kind IN ('room', 'space')),
+    scope_id TEXT NOT NULL CHECK (scope_id <> ''),
+    account TEXT NOT NULL CHECK (account <> '' AND instr(account, '/') = 0),
+    standing TEXT NOT NULL CHECK (standing IN ('owner', 'admin')),
+    home_lineage TEXT NOT NULL CHECK (length(home_lineage) = 36),
+    PRIMARY KEY (tenant_id, scope_kind, scope_id, account)
+);
+
+CREATE TRIGGER visitor_standings_end_with_room
+AFTER DELETE ON channels
+BEGIN
+    DELETE FROM visitor_standings WHERE tenant_id = OLD.tenant_id AND scope_kind = 'room' AND scope_id = OLD.id;
+END;
