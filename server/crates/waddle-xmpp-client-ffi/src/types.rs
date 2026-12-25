@@ -1239,8 +1239,7 @@ pub enum WaddleCallSessionTerminateOutcome {
 // ── External Service Discovery (XEP-0215) ───────────────────────────────────
 
 /// Service type of a XEP-0215 `<service type='…'/>` entry. `Turns` is
-/// TLS-protected TURN (XEP-0215 §3.6.5) — the shape Waddle's own server
-/// advertises.
+/// TLS-protected TURN (XEP-0215 §3.6.5), as advertised by the call mixer.
 #[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaddleExternalServiceType {
     Stun,
@@ -1255,7 +1254,7 @@ pub enum WaddleExternalServiceTransport {
     Tcp,
 }
 
-/// One external service (TURN/STUN) advertised by the user's server
+/// One external service (TURN/STUN) advertised by the call mixer
 /// over `urn:xmpp:extdisco:2`, surfaced by `fetch_external_services`.
 /// The app maps a list of these to WebRTC ICE servers for LiveKit's
 /// RTC configuration (RFC 7064/7065 URI mapping happens app-side, web

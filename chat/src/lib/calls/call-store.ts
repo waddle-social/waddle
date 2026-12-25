@@ -1214,13 +1214,7 @@ export function clearPendingDmCallTerminate(): void {
  * account's) with a `<muji room='…'/>` payload — the wire shape every
  * other conformant client expects.
  */
-export type RawIqSender = {
-  /**
-   * The group-call mixer serving `room_jid`, or `null` when the room's
-   * deployment advertises none (no group calls there). Discovered by
-   * the shared Rust client and cached for the session.
-   */
-  room_call_service?: (room_jid: string) => Promise<string | null>;
+export type RawIqSender = Pick<CallWireSender, "room_call_service"> & {
   /**
    * Send the XEP-0272 Muji-bearing Jingle `session-initiate` IQ
    * to `mixer_jid`, the room's SFU mixer. Resolves when the
@@ -1278,11 +1272,19 @@ export async function resolveRoomCallService(
 }
 
 /**
- * The mixer each Muji session was initiated with, by Jingle sid, so its
- * terminate goes to the same mixer. A session restored after a reload
- * is not in here; its room's mixer is discovered again.
+ * The mixer each Muji session was initiated with, keyed by Jingle sid so
+ * later requests reach the service holding that session.
  */
 const mujiSessionMixers = new Map<string, string>();
+
+export async function resolveMujiSessionMixer(
+  sender: Pick<RawIqSender, "room_call_service"> | null,
+  roomJid: string,
+  sid: string,
+): Promise<string | null> {
+  // A session restored after reload needs fresh discovery.
+  return mujiSessionMixers.get(sid) ?? await resolveRoomCallService(sender, roomJid);
+}
 
 /**
  * XEP-0166 §6.3 + XEP-0272 separate-IQ accept flow:
@@ -1394,7 +1396,7 @@ export async function sendMujiSessionTerminate(
       "wasm client does not expose send_muji_session_terminate; rebuild the wasm bundle",
     );
   }
-  const mixerJid = mujiSessionMixers.get(sid) ?? await resolveRoomCallService(rawSender, roomJid);
+  const mixerJid = await resolveMujiSessionMixer(rawSender, roomJid, sid);
   if (!mixerJid) {
     throw new Error(`No huddle service is known for ${roomJid}; cannot end its Muji session`);
   }

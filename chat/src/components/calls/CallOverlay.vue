@@ -8,10 +8,7 @@ import {
 } from "@/lib/calls/call-store";
 import type { CallWireSender } from "@/lib/calls/outbound";
 import { useCallEngine } from "@/lib/calls/use-call-engine";
-import {
-  iceServerBundleFromExternalServices,
-  type IceServerBundle,
-} from "@/lib/calls/ice-servers";
+import { resolveCallIceServers } from "@/lib/calls/call-ice-servers";
 import { connectionStore } from "@/lib/connection-store";
 import {
   $callConnecting,
@@ -23,6 +20,7 @@ import { resetCallViewState } from "@/lib/calls/call-view-state";
 import { refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
 import { $ownRoomRoleByRoom } from "@/stores/own-room-role";
 import { bareJidKey } from "@/lib/xmpp/jid";
+import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
 
 /**
  * Engine lifecycle host for the call subsystem.
@@ -46,16 +44,6 @@ const { engine } = useCallEngine();
 
 function getSender(): CallWireSender | null {
   return connectionStore.client?.callWireSender() ?? null;
-}
-
-// XEP-0215: ask our own server for its advertised TURN/STUN before connecting
-// so LiveKit negotiates ICE over the XMPP-native, client-controlled path.
-// Resolves to an empty bundle on any failure (the wrapper never throws) — the
-// engine then connects with LiveKit's default servers instead of an empty list.
-async function resolveIceServers(): Promise<IceServerBundle> {
-  const client = connectionStore.client;
-  if (!client) return { servers: [], earliestExpiryMs: null };
-  return iceServerBundleFromExternalServices(await client.fetchExternalServices());
 }
 
 // Connect to LiveKit when a fresh `active` phase appears with a new
@@ -92,11 +80,11 @@ watch(
     // Stage presentation starts each call in Gallery with nothing pinned —
     // a previous call's Speaker view or pin must not leak across.
     resetCallViewState();
+    const client = connectionStore.client;
+    const resolveIceServers = () => resolveCallIceServers(client, active);
     try {
       const iceServerBundle = await resolveIceServers();
-      // The ICE fetch can block for up to 10s. Re-confirm this is still the
-      // same active call before connecting — a hang-up + redial during the
-      // fetch would otherwise open a LiveKit session against a stale join/sid.
+      // Discovery can outlive the call. Recheck the sid before using its ICE servers.
       const current = state.value;
       if (cancelled || current.phase !== "active" || current.sid !== sid) return;
       await engine.connect(current.join, {
@@ -114,20 +102,16 @@ watch(
     } catch (err) {
       const current = $callState.get();
       if (cancelled || current.phase !== "active" || current.sid !== sid) return;
-      // Only GENUINE join failures reach here now — failures that happen
-      // BEFORE or DURING room.connect(): an invalid LiveKit grant, or a
-      // dead/rejected transport. Capture (mic/cam) runs AFTER connect and
-      // is best-effort, so "no device / permission denied" is no longer
-      // fatal — it surfaces as the non-blocking media notice instead and
-      // never reaches this catch. Run the full hangup path so
-      // SFU/session/Muji presence state rolls back before the slot goes.
+      // Roll back the XMPP call state if relay admission or media connect fails.
       // Media first, protocol second (#1446): release any capture the
       // partial join grabbed, with the bounded wire teardown running
       // concurrently in the background — neither stalls the other.
       const engineDisconnected = engine.disconnect();
       void tearDownActiveCall(getSender(), "gone").catch(reportCallError);
       await engineDisconnected.catch(reportCallError);
-      reportCallError(err);
+      reportCallError(stanzaErrorContext(err).condition === "forbidden"
+        ? new Error(stanzaErrorText(err) ?? "You can’t join this call.")
+        : err);
     } finally {
       if (!cancelled) $callConnecting.set(false);
     }

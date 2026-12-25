@@ -20,8 +20,8 @@ use waddle_xmpp_client::xep::xep0215::{parse_external_services, NS_EXT_DISCO};
 use waddle_xmpp_client::{ClientError, StanzaError, StanzaErrorType};
 
 use crate::calls::{
-    classify_terminate_result, extdisco_reply_from_own_server, external_service_to_ffi,
-    in_call_reaction_stanza, session_terminate_iq,
+    classify_terminate_result, external_service_to_ffi, in_call_reaction_stanza,
+    session_terminate_iq,
 };
 use crate::stanza::message_with_jmi;
 use crate::{
@@ -453,49 +453,12 @@ mod xep0166 {
 mod xep0215 {
     use super::*;
 
-    /// RFC 6120 §8.1.2.1 defense-in-depth ported from the wasm client:
-    /// a stamped `from` MUST match the queried server domain
-    /// (case-insensitively); an absent `from` is our own server.
     #[test]
-    fn reply_from_guard_accepts_own_server_and_absent_from() {
-        let own: Element = "<iq xmlns='jabber:client' type='result' from='waddle.test' id='e1'/>"
-            .parse()
-            .expect("valid xml");
-        assert!(extdisco_reply_from_own_server(&own, "waddle.test"));
-
-        let case_insensitive: Element =
-            "<iq xmlns='jabber:client' type='result' from='WADDLE.TEST' id='e1'/>"
-                .parse()
-                .expect("valid xml");
-        assert!(extdisco_reply_from_own_server(
-            &case_insensitive,
-            "waddle.test"
-        ));
-
-        let absent: Element = "<iq xmlns='jabber:client' type='result' id='e1'/>"
-            .parse()
-            .expect("valid xml");
-        assert!(extdisco_reply_from_own_server(&absent, "waddle.test"));
-    }
-
-    #[test]
-    fn reply_from_guard_rejects_foreign_sender() {
-        let foreign: Element =
-            "<iq xmlns='jabber:client' type='result' from='evil.example' id='e1'/>"
-                .parse()
-                .expect("valid xml");
-        assert!(!extdisco_reply_from_own_server(&foreign, "waddle.test"));
-    }
-
-    /// XEP-0215 §3.2 request wire shape as the FFI emits it: IQ-get to
-    /// the user's own server domain with an EMPTY `<services/>` (which
-    /// requests every advertised service type per §3.6.1).
-    #[test]
-    fn extdisco_request_targets_own_server_with_empty_services() {
-        let domain = crate::boundary_convert::jid_domain("alice@waddle.test");
-        let iq = waddle_xmpp_client::xep::xep0215::build_extdisco_services_iq(domain, "req-1");
+    fn extdisco_request_targets_the_mixer_with_empty_services() {
+        let mixer: Jid = "calls.waddle.test".parse().expect("mixer JID");
+        let iq = waddle_xmpp_client::xep::xep0215::build_extdisco_services_iq(&mixer, "req-1");
         assert_eq!(iq.attr("type"), Some("get"));
-        assert_eq!(iq.attr("to"), Some("waddle.test"));
+        assert_eq!(iq.attr("to"), Some("calls.waddle.test"));
         let services = iq
             .get_child("services", NS_EXT_DISCO)
             .expect("services payload");
@@ -554,7 +517,18 @@ mod xep0215 {
     async fn fetch_external_services_throws_not_connected() {
         let listener = RecordingListener::default();
         let client = test_client(listener);
-        let result = client.fetch_external_services().await;
+        let result = client
+            .fetch_external_services("calls.waddle.test".into())
+            .await;
         assert!(matches!(result, Err(crate::WaddleError::NotConnected)));
+    }
+
+    #[tokio::test]
+    async fn fetch_external_services_refuses_invalid_mixer_jids() {
+        let client = test_client(RecordingListener::default());
+        for invalid in ["", "alice@waddle.test", "calls.waddle.test/resource"] {
+            let result = client.fetch_external_services(invalid.into()).await;
+            assert!(matches!(result, Err(crate::WaddleError::InvalidJid)));
+        }
     }
 }
