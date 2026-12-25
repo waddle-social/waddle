@@ -2,11 +2,11 @@
 @MainActor final class CallSessionController {
     private enum Failure: Error { case invalidGrant }
     private let media: any CallMediaController
-    private let fetchExternalServices: @MainActor () async -> [ExternalService]
+    private let fetchExternalServices: @MainActor (BareJID?) async -> Result<[ExternalService], CallRelayRefusal>
     private let mediaConnected: @MainActor (String) -> Void
     private let phaseChanged: @MainActor (String, CallMediaPhase) -> Void
     /// The flag is true when the SFU ended the session, which is not a failure.
-    private let hangUp: @MainActor (String, JingleReason, Bool) async -> Void
+    private let hangUp: @MainActor (String, JingleReason, Bool, CallRelayRefusal?) async -> Void
     private var targetSid: String?
     private var connectedSid: String?
     /// Media flows: not while it is still connecting, nor while it reconnects.
@@ -19,10 +19,10 @@
 
     init(
         media: any CallMediaController,
-        fetchExternalServices: @escaping @MainActor () async -> [ExternalService],
+        fetchExternalServices: @escaping @MainActor (BareJID?) async -> Result<[ExternalService], CallRelayRefusal>,
         mediaConnected: @escaping @MainActor (String) -> Void,
         phaseChanged: @escaping @MainActor (String, CallMediaPhase) -> Void,
-        hangUp: @escaping @MainActor (String, JingleReason, Bool) async -> Void
+        hangUp: @escaping @MainActor (String, JingleReason, Bool, CallRelayRefusal?) async -> Void
     ) {
         self.media = media
         self.fetchExternalServices = fetchExternalServices
@@ -77,9 +77,10 @@
             }
             do {
                 guard call.join.grantDefect == nil else { throw Failure.invalidGrant }
-                let services = await fetchExternalServices()
+                let relay = await fetchExternalServices(call.room)
                 // Hang-up or replacement can supersede a suspended fetch.
                 guard revision == expectedRevision, !Task.isCancelled else { return }
+                let services = try relay.get()
                 try await media.connect(join: call.join, media: call.media, iceServers: IceServer.servers(from: services))
                 if revision != expectedRevision || Task.isCancelled {
                     await media.disconnect()
@@ -96,7 +97,7 @@
                 media.onFailure = nil
                 media.onPhaseChange = nil
                 await media.disconnect()
-                endCall(call.sid, reason: .gone, revision: expectedRevision)
+                endCall(call.sid, reason: .gone, revision: expectedRevision, refusal: error as? CallRelayRefusal)
             }
         }
     }
@@ -126,21 +127,24 @@
 
     /// Runs in its own task: the hang-up changes the slot, and must not
     /// cancel its own terminate and finish sends through the media task.
-    private func endCall(_ sid: String, reason: JingleReason, revision expectedRevision: Int, endedByServer: Bool = false) {
+    private func endCall(
+        _ sid: String, reason: JingleReason, revision expectedRevision: Int, endedByServer: Bool = false,
+        refusal: CallRelayRefusal? = nil
+    ) {
         guard revision == expectedRevision else { return }
         Task {
             guard revision == expectedRevision else { return }
-            await hangUp(sid, reason, endedByServer)
+            await hangUp(sid, reason, endedByServer, refusal)
         }
     }
 }
 
 private extension CallState {
     /// Both engines hand the same credentials and agreed tracks to media.
-    var mediaSession: (sid: String, join: CallJoin, media: CallMedia)? {
+    var mediaSession: (sid: String, join: CallJoin, media: CallMedia, room: BareJID?)? {
         switch self {
-        case .active(let call): (call.sid, call.join, call.media)
-        case .inGroup(let call): (call.sid, call.join, call.media)
+        case .active(let call): (call.sid, call.join, call.media, nil)
+        case .inGroup(let call): (call.sid, call.join, call.media, call.room)
         case .idle, .incoming, .outgoing, .joiningGroup, .ended: nil
         }
     }

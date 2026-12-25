@@ -1,4 +1,9 @@
 public extension CallEndReason {
+    internal static func relayRefused(text: String?) -> Self {
+        if let text, !text.allSatisfy(\.isWhitespace) { return .refused(text) }
+        return .refused("You can’t join this call.")
+    }
+
     /// Why the call ended, in a few plain words for the person on it. Each
     /// XEP-0166 condition reads as what it means to them, as on Android.
     var summary: String {

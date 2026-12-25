@@ -16,6 +16,8 @@ import Testing
         #expect(f.port.externalServicesFetchCount == 0)
         f.echo()
         await eventually { f.port.callSends.last == .groupInitiate(groupRoom, callOwn, "g1", false) }
+        f.port.defaultGroupCallMixer = BareJID(parsing: "changed-mixer.test")
+        #expect(f.port.externalServicesTargets.isEmpty)
         // The mixer names video too, but the agreed capture remains audio.
         f.accept()
         #expect(await joining.value)
@@ -24,7 +26,22 @@ import Testing
             IceServer(url: "stun:stun.test:3478"),
             IceServer(url: "turns:relay.test:443?transport=tcp", username: "u", credential: "p")])])
         #expect(f.port.externalServicesFetchCount == 1)
+        #expect(f.port.externalServicesTargets == ["calls.waddle.test"])
         #expect(f.store.state == .inGroup(GroupCall(room: groupRoom, sid: "g1", media: callAudio, join: groupJoin, nick: "alice")))
+        f.store.clear()
+    }
+
+    @Test func forbiddenRelayLookupLeavesAndTerminatesTheRoomCall() async {
+        let media = RecordingCallMedia()
+        let f = GroupFixture(media: media)
+        f.port.externalServicesError = CallRelayRefusal(text: "The host ended admission.")
+        await f.activate()
+        await eventually { f.port.callSends.last == .groupTerminate(groupRoom, "g1") }
+        #expect(media.calls == [.disconnect])
+        #expect(f.store.state == .ended(sid: "g1", reason: .refused("The host ended admission.")))
+        #expect(Array(f.port.callSends.suffix(2)) == [
+            .groupPresence(groupRoom, "alice", .init(state: .left)), .groupTerminate(groupRoom, "g1")])
+        #expect(f.port.groupMixersAddressed.map(\.description) == ["calls.waddle.test", "calls.waddle.test"])
         f.store.clear()
     }
 

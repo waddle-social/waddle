@@ -10,19 +10,23 @@ extension CallStore {
     ///
     /// Nobody chose this ending, so the slot keeps it on show as an ended
     /// call instead of going idle.
-    public func hangUpActive(ifSid sid: String, reason: JingleReason, cause: CallLifecycleTracker.Exit = .remote(own: false)) async {
+    public func hangUpActive(
+        ifSid sid: String, reason: JingleReason, cause: CallLifecycleTracker.Exit = .remote(own: false),
+        refusal: CallRelayRefusal? = nil
+    ) async {
+        let ending = refusal.map { CallEndReason.relayRefused(text: $0.text) } ?? .finished(reason)
         if case .inGroup(let current) = state, current.sid == sid {
             let epoch = generation
             cancelTimers()
             exitCause = cause
-            transition(.ended(sid: sid, reason: .finished(reason)))
+            transition(.ended(sid: sid, reason: ending))
             await teardownGroup(.inGroup(current), identity: ownJID(), epoch: epoch)
             return
         }
         guard case .active(let current) = state, current.sid == sid else { return }
         cancelTimers()
         exitCause = cause
-        transition(.ended(sid: sid, reason: .finished(reason)))
+        transition(.ended(sid: sid, reason: ending))
         await terminate(current, reason: reason, epoch: generation)
     }
 

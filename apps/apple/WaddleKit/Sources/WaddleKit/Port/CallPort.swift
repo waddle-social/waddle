@@ -3,9 +3,10 @@ public protocol CallPort: AnyObject, Sendable {
     /// Each outcome is attempted once; delivery never retries a report.
     func reportCallLifecycle(_ report: CallLifecycleReport) async -> CallLifecycleReportResult
 
-    /// XEP-0215 STUN/TURN advertisement; failure returns an empty list so
-    /// media keeps the SDK's signaling-provided servers.
-    func fetchExternalServices() async -> [ExternalService]
+    /// The account's advertised call service handles 1:1 calls.
+    func accountCallMixer() async throws -> BareJID?
+    /// Throws `CallRelayRefusal` when the mixer forbids access.
+    func fetchExternalServices(from mixer: BareJID) async throws -> [ExternalService]
 
     /// XEP-0272 room presence; false means the stanza was not written.
     func updateGroupCallPresence(_ presence: GroupCallPresenceUpdate, in room: BareJID, nick: String) async -> Bool
@@ -40,6 +41,12 @@ public protocol CallPort: AnyObject, Sendable {
     func sendCallSessionInitiate(to peer: JID, initiator: JID, sid: String, media: CallMedia) async -> Bool
     func sendCallSessionAccept(to peer: JID, responder: JID, sid: String, media: CallMedia) async -> Bool
     func sendCallSessionTerminate(to peer: JID, sid: String, reason: JingleReason?) async -> CallTerminateOutcome
+}
+
+public struct CallRelayRefusal: Error {
+    public let text: String?
+
+    public init(text: String?) { self.text = text }
 }
 
 /// Acknowledgement precedes the separate Jingle session-accept.

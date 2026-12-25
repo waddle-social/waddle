@@ -304,13 +304,15 @@ impl WaddleWindow {
             // this, so the call is shown as ended.
             MediaEvent::Failed { .. } => {
                 let effects = self
-                    .with_engine(|engine| engine.media_ended(&sid, JingleReason::Gone))
+                    .with_engine(|engine| engine.media_ended(&sid, JingleReason::Gone, None))
                     .unwrap_or_default();
                 return self.run_effects(effects);
             }
             MediaEvent::Lost { .. } => {
                 let effects = self
-                    .with_engine(|engine| engine.media_ended(&sid, JingleReason::ConnectivityError))
+                    .with_engine(|engine| {
+                        engine.media_ended(&sid, JingleReason::ConnectivityError, None)
+                    })
                     .unwrap_or_default();
                 return self.run_effects(effects);
             }
@@ -432,12 +434,28 @@ impl WaddleWindow {
                 let generation = self.imp().generation.get();
                 // The lookup must not hold up the signalling behind it.
                 glib::spawn_future_local(async move {
-                    let ice = call_media::ice_servers(&session.ice_services().await);
-                    if window.imp().generation.get() != generation
-                        || !matches!(window.call_state(), CallState::Active(call) if call.sid == sid)
-                    {
+                    let is_current = || {
+                        window.imp().generation.get() == generation
+                            && matches!(window.call_state(), CallState::Active(call) if call.sid == sid)
+                    };
+                    if !is_current() {
                         return;
                     }
+                    let services = session.ice_services().await;
+                    if !is_current() {
+                        return;
+                    }
+                    let ice = match services {
+                        Ok(services) => call_media::ice_servers(&services),
+                        Err(message) => {
+                            let effects = window
+                                .with_engine(|engine| {
+                                    engine.media_ended(&sid, JingleReason::Gone, Some(message))
+                                })
+                                .unwrap_or_default();
+                            return window.run_effects(effects);
+                        }
+                    };
                     let imp = window.imp();
                     let mut calls = imp.calls.borrow_mut();
                     let Some(events) = calls.media_events.clone() else {

@@ -63,7 +63,7 @@ enum Command {
     Close,
 }
 
-/// A XEP-0215 STUN or TURN service the server advertises.
+/// A XEP-0215 STUN or TURN service the call mixer advertises.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IceService {
     pub kind: IceKind,

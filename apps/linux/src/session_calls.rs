@@ -2,18 +2,21 @@
 //! (XEP-0353 invitations, XEP-0166 sessions, XEP-0215 ICE services), and
 //! the translation of its call events into `crate::call`'s types.
 
+use std::future::Future;
 use std::sync::Arc;
 
 use jid::{BareJid, Jid};
 use waddle_xmpp_client_ffi::{
-    WaddleCallEvent, WaddleCallEventKind, WaddleCallMedia, WaddleCallSessionTerminateOutcome,
-    WaddleExternalService, WaddleExternalServiceTransport, WaddleExternalServiceType,
-    WaddleJingleReason, WaddleLiveKitJoin, WaddleMessage,
+    WaddleAccountServices, WaddleCallEvent, WaddleCallEventKind, WaddleCallMedia,
+    WaddleCallSessionTerminateOutcome, WaddleError, WaddleExternalService,
+    WaddleExternalServiceTransport, WaddleExternalServiceType, WaddleJingleReason,
+    WaddleLiveKitJoin, WaddleMessage,
 };
 
 use crate::call::{CallEvent, CallEventKind, CallJoin, CallMedia, JingleReason};
 use crate::call_engine::Wire;
 use crate::call_media::{IceKind, IceService, IceTransport};
+use crate::call_screen::JOIN_REFUSED;
 use crate::runtime;
 use crate::session::Session;
 
@@ -189,6 +192,34 @@ fn ice_service_from(service: WaddleExternalService) -> IceService {
     }
 }
 
+async fn fetch_call_ice_services<F>(
+    account: Option<WaddleAccountServices>,
+    fetch: impl FnOnce(String) -> F,
+) -> Result<Vec<IceService>, String>
+where
+    F: Future<Output = Result<Vec<WaddleExternalService>, WaddleError>>,
+{
+    let Some(mixer) = account.and_then(|services| services.calls) else {
+        return Ok(Vec::new());
+    };
+    call_ice_services(fetch(mixer).await)
+}
+
+fn call_ice_services(
+    result: Result<Vec<WaddleExternalService>, WaddleError>,
+) -> Result<Vec<IceService>, String> {
+    match result {
+        Ok(services) => Ok(services.into_iter().map(ice_service_from).collect()),
+        Err(WaddleError::Stanza { condition, text }) if condition == "forbidden" => Err(text
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| JOIN_REFUSED.into())),
+        Err(error) => {
+            tracing::debug!(?error, "external services lookup failed");
+            Ok(Vec::new())
+        }
+    }
+}
+
 impl Session {
     /// This device's bound address: the initiator of calls it places and
     /// the responder of calls it answers.
@@ -318,24 +349,99 @@ impl Session {
         }
     }
 
-    /// The server's STUN and TURN services for the call's media. A failed
-    /// lookup is not a failed call: the SFU supplies its own servers.
-    pub async fn ice_services(&self) -> Vec<IceService> {
+    /// Get the account mixer's STUN and TURN services for this admitted 1:1 call.
+    /// If discovery fails, LiveKit supplies its own servers. A refusal ends the call.
+    pub async fn ice_services(&self) -> Result<Vec<IceService>, String> {
         let client = Arc::clone(&self.client);
-        match runtime::spawn(async move { client.fetch_external_services().await }).await {
-            Ok(Ok(services)) => services.into_iter().map(ice_service_from).collect(),
-            Ok(Err(error)) => {
-                tracing::debug!(?error, "external services lookup failed");
-                Vec::new()
-            }
-            Err(_) => Vec::new(),
-        }
+        runtime::spawn(async move {
+            let account = client.account_services().await.ok();
+            fetch_call_ice_services(account, |mixer| client.fetch_external_services(mixer)).await
+        })
+        .await
+        .unwrap_or_else(|_| Ok(Vec::new()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn relay_lookup_uses_the_account_call_service_for_each_call() {
+        let mut requests = Vec::new();
+        let account = WaddleAccountServices {
+            muc: "rooms.example.org".into(),
+            spaces: "spaces.example.org".into(),
+            push: None,
+            community: None,
+            calls: Some("relay.example.net".into()),
+            discovered_muc: None,
+            discovered_spaces: None,
+            components: vec![],
+        };
+        for _ in 0..2 {
+            fetch_call_ice_services(Some(account.clone()), |mixer| {
+                requests.push(mixer);
+                std::future::ready(Ok(Vec::new()))
+            })
+            .await
+            .expect("relay lookup");
+        }
+        assert_eq!(requests, ["relay.example.net", "relay.example.net"]);
+    }
+
+    #[tokio::test]
+    async fn relay_lookup_without_a_call_service_allows_livekit_defaults() {
+        let mut requested = false;
+        let services = fetch_call_ice_services(None, |_| {
+            requested = true;
+            std::future::ready(Ok(Vec::new()))
+        })
+        .await
+        .expect("call can proceed");
+        assert!(!requested);
+        assert!(services.is_empty());
+    }
+
+    #[test]
+    fn relay_refusal_preserves_the_mixers_text() {
+        let error = WaddleError::Stanza {
+            condition: "forbidden".into(),
+            text: Some("The host closed the call.".into()),
+        };
+        assert_eq!(
+            call_ice_services(Err(error)).expect_err("forbidden"),
+            "The host closed the call."
+        );
+    }
+
+    #[test]
+    fn relay_refusal_without_text_uses_the_call_message() {
+        let error = WaddleError::Stanza {
+            condition: "forbidden".into(),
+            text: None,
+        };
+        assert_eq!(
+            call_ice_services(Err(error)).expect_err("forbidden"),
+            "You can’t join this call."
+        );
+    }
+
+    #[test]
+    fn relay_failures_other_than_forbidden_allow_livekit_defaults() {
+        for error in [
+            WaddleError::Timeout,
+            WaddleError::Transport,
+            WaddleError::Stanza {
+                condition: "service-unavailable".into(),
+                text: Some("The relay is offline.".into()),
+            },
+        ] {
+            assert!(call_ice_services(Err(error))
+                .expect("call can proceed")
+                .is_empty());
+        }
+    }
 
     #[test]
     fn room_removal_notice_is_personal_live_and_from_a_joined_room() {

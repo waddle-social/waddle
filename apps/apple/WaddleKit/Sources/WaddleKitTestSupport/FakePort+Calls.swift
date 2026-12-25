@@ -87,13 +87,19 @@ extension FakePort {
         return await recordCall(.groupTerminate(room, sid))
     }
 
-    func fetchExternalServices() async -> [ExternalService] {
-        externalServicesFetchCount += 1
-        let result = externalServices
+    func accountCallMixer() async throws -> BareJID? {
+        BareJID(parsing: accountCallMixerJID)
+    }
+
+    func fetchExternalServices(from mixer: BareJID) async throws -> [ExternalService] {
+        externalServicesTargets.append(mixer.description)
+        let services = externalServices
+        let error = externalServicesError
         if holdExternalServicesFetch {
             await withCheckedContinuation { heldExternalServicesFetches.append($0) }
         }
-        return result
+        if let error { throw error }
+        return services
     }
 
     func releaseExternalServicesFetches() {

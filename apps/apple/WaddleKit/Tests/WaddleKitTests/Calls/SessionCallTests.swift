@@ -8,6 +8,7 @@ import Testing
 struct SessionCallTests {
     @Test func injectedMediaFollowsTheSessionCallStore() async {
         let port = FakePort()
+        port.accountCallMixerJID = "direct.voice.test"
         let media = RecordingCallMedia()
         let coordinator = SessionCoordinator(
             account: AccountIdentity(jid: callOwn.bare, nick: "alice", resource: callOwn.resource),
@@ -16,10 +17,12 @@ struct SessionCallTests {
         port.emit(.call(CallEvent(from: callPeer, sid: "c-media", kind: .propose(callAudio))))
         await eventually { coordinator.calls.state != .idle }
         #expect(await coordinator.calls.acceptIncoming())
+        #expect(port.externalServicesTargets.isEmpty)
         port.emit(.call(CallEvent(from: callPeer, sid: "c-media", kind: .sessionInitiate(join: callJoin, media: callAudio))))
         await eventually { media.calls == [.connect(callJoin, callAudio)] }
         #expect(media.calls == [.connect(callJoin, callAudio)])
         #expect(port.externalServicesFetchCount == 1)
+        #expect(port.externalServicesTargets == ["direct.voice.test"])
         await coordinator.stop()
         await eventually { media.calls.last == .disconnect }
         #expect(media.calls == [.connect(callJoin, callAudio), .disconnect])
