@@ -6,6 +6,7 @@ use opentelemetry::trace::TraceId;
 use waddle_sfu::{CallId, Identity};
 use waddle_xmpp::xep::xep_waddle_call_admission::KnockStatus;
 
+use super::expiry::Ending;
 use super::{refusal, signal, AccountStanding};
 use crate::audit_trail::{AuditActor, AuditRecord, AuditTrailStore, CallAuditEvent};
 use crate::call_binding::{
@@ -161,7 +162,7 @@ pub(crate) fn decide(
         let AuditActor::Participant(subject) = &request.actor else {
             return Err(CallBindingError::InvalidRecord);
         };
-        super::expiry::expire(tx, &binding, subject, now_ms, trace, true)?;
+        super::expiry::close_elapsed(tx, &binding, subject, now_ms, trace, Ending::Unanswered)?;
     }
 
     let mut started_at_ms = now_ms;
@@ -216,13 +217,13 @@ pub(crate) fn decide(
     tx.execute(
         "INSERT INTO call_waiting_room
          (binding_id, account, state, changed_at_ms, waiting_device, expires_at_ms, last_wait_at_ms,
-          waiter_notice, waiter_device, moderator_notice)
-         VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, 'waiting', ?4, 'waiting')
+          waiter_notice, waiter_device)
+         VALUES (?1, ?2, 'waiting', ?3, ?4, ?5, ?6, 'waiting', ?4)
          ON CONFLICT (binding_id, account) DO UPDATE SET state='waiting',
          changed_at_ms=excluded.changed_at_ms, waiting_device=excluded.waiting_device,
          expires_at_ms=excluded.expires_at_ms, last_wait_at_ms=excluded.last_wait_at_ms,
          waiter_notice=excluded.waiter_notice, waiter_device=excluded.waiter_device,
-         moderator_notice=excluded.moderator_notice,
+         moderator_notice=NULL,
          previous_wait_at_ms=call_waiting_room.last_wait_at_ms,
          oldest_wait_at_ms=call_waiting_room.previous_wait_at_ms",
         crate::db_params![

@@ -149,10 +149,14 @@ Personal notices (`urn:waddle:call-notice:0`), sent from the room's bare JID.
 | `admission-unanswered` | The device that waits | The knock timed out |
 | `admission-call-ended` | The device that waits | The call ended |
 
-A moderator who enters the room while somebody waits is told as well. The body of
+These moderators are looked up for as long as the person waits. If the last
+moderator leaves the call, those in the room are told. A moderator who joins the
+call or enters the room while somebody waits is told as well. Nobody is told twice.
+Somebody the room refuses meanwhile, by a ban for example, is sent nothing more. The body of
 `admission-unanswered` says that nobody was available. If the person is no longer
 held when the knock times out, because the level or its role changed, it gets
-`admission-granted` instead. In a locked call, or after a removal, it gets
+`admission-granted` instead. That is not an admission: if the level is raised
+before the person joins, the person has to knock again. In a locked call, or after a removal, it gets
 `admission-unanswered` whatever the level is. The same two notices, `admission-granted` and
 `knock-closed`, are owed when the account passes the gate from another device
 while it waits.

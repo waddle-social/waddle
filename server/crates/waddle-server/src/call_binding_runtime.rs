@@ -17,7 +17,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use dashmap::DashMap;
-use jid::{BareJid, DomainPart};
+use jid::{BareJid, DomainPart, FullJid};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
@@ -979,6 +979,20 @@ impl CallBindingManager {
                 })
             })
             .collect()
+    }
+
+    /// [`Self::audit_subjects`] for one device.
+    pub(crate) fn audit_subject(
+        &self,
+        call_id: &CallId,
+        device: &FullJid,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+    ) -> Result<CallParticipant, CallBindingManagerError> {
+        let identity = Identity::from_jid(device.clone());
+        self.audit_subjects(call_id, &[identity], None, occupant_secret)?
+            .pop()
+            .map(|resolved| resolved.subject)
+            .ok_or(CallBindingManagerError::UnknownParticipantTenant)
     }
 
     fn audit_subject_is_current(

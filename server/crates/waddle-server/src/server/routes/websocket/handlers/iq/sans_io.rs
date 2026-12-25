@@ -744,18 +744,11 @@ async fn confirm_held_muji_binding(
     let mut refusal = None;
     let current = if let Some(manager) = state.deps.app_state.call_binding_manager() {
         let identities = [Identity::from_jid(full_jid.clone())];
-        let standing = match manager.audit_subjects(
-            call_id,
-            &identities,
-            None,
-            &state.deps.occupant_id_secret,
-        ) {
-            Ok(subjects) => match subjects.as_slice() {
-                [subject] => standing_for_device(state, room, full_jid, &subject.subject).await,
-                _ => None,
-            },
-            Err(_) => None,
-        };
+        let standing =
+            match manager.audit_subject(call_id, full_jid, &state.deps.occupant_id_secret) {
+                Ok(subject) => standing_for_device(state, room, full_jid, &subject).await,
+                Err(_) => None,
+            };
         let admitted = match standing {
             Some(standing) => {
                 manager
@@ -769,7 +762,7 @@ async fn confirm_held_muji_binding(
                     )
                     .await
             }
-            None => Err(crate::call_binding_runtime::CallBindingManagerError::ConfigurationChanged),
+            None => Err(crate::call_binding_runtime::CallBindingManagerError::StandingUnavailable),
         };
         match admitted {
             Ok(binding) => {

@@ -2565,7 +2565,7 @@ async fn v21_validates_admission_notices_and_settles_owed_answers_at_the_end() {
           last_wait_at_ms, denial_count, waiter_notice, waiter_device, moderator_notice)
          VALUES
           ('binding', 'ana@example', 'waiting', 30, 'ana@example/web', 300030,
-           30, 0, 'waiting', 'ana@example/web', 'waiting'),
+           30, 0, 'waiting', 'ana@example/web', NULL),
           ('binding', 'bea@example', 'waiting', 30, 'bea@example/phone', 300030,
            30, 0, NULL, NULL, NULL),
           ('binding', 'cal@example', 'admitted', 35, NULL, NULL,
@@ -2593,6 +2593,7 @@ async fn v21_validates_admission_notices_and_settles_owed_answers_at_the_end() {
         "UPDATE call_waiting_room SET waiter_notice='unknown' WHERE account='ana@example'",
         "UPDATE call_waiting_room SET waiter_notice='granted' WHERE account='ana@example'",
         "UPDATE call_waiting_room SET moderator_notice='unknown' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET moderator_notice='waiting' WHERE account='ana@example'",
         "UPDATE call_waiting_room SET moderator_notice='denied' WHERE account='ana@example'",
         "UPDATE call_waiting_room SET waiter_notice='waiting' WHERE account='cal@example'",
         "UPDATE call_waiting_room SET moderator_notice='waiting' WHERE account='cal@example'",

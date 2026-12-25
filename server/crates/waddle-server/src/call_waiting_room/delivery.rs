@@ -1,8 +1,6 @@
 //! Deliver waiting-room notices from the owning tenant's durable state.
 
-mod store;
-
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use jid::{BareJid, DomainPart, FullJid};
 use tokio::sync::Mutex;
@@ -12,10 +10,11 @@ use waddle_xmpp::muc::room_registry_actor::{CheckRoomActorClaim, GetRoom};
 use waddle_xmpp::muc::MucRoom;
 use waddle_xmpp::{Affiliation, Role};
 use waddle_xmpp_core::OccupancySessionGeneration;
+use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
 
-use self::store::{Due, Owed, Version, NOTICE_MS};
 use super::expiry;
-use crate::audit_trail::CallParticipant;
+use super::notice_store::{self as store, Due, Owed, Version, NOTICE_MS};
+use super::AccountStanding;
 use crate::call_binding::{CallBindingError, CallBindingStore};
 use crate::call_binding_runtime::CallBindingManager;
 use crate::call_notices::admission::{KnockNotice, ModeratorNotice, WaiterNotice};
@@ -30,7 +29,6 @@ use crate::server::routes::websocket::room_standing::{
 use crate::server::routes::websocket::WebSocketState;
 use crate::time::now_ms;
 
-const JOIN_BATCH: usize = 4;
 const MODERATOR_BATCH: usize = 32;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -45,12 +43,28 @@ struct Joined {
     at: i64,
 }
 
-/// What decides a notice could not be read. The next pass tries again.
+/// The room or a standing in it could not be read. The next pass tries again.
 struct Unreadable;
+
+/// Why an account has no standing to go by.
+enum NoStanding {
+    /// The room refuses the account.
+    Barred,
+    Unreadable,
+}
+
+/// The moderators in a room now.
+struct Moderators {
+    all: Vec<Device>,
+    /// Those in the call, or all of them if none is.
+    to_tell: Vec<Device>,
+    /// Whether every standing could be read.
+    complete: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct NoticeDelivery {
-    joined: Mutex<VecDeque<Joined>>,
+    joined: Mutex<Vec<Joined>>,
     pass: Mutex<DeliveryPass>,
 }
 
@@ -65,39 +79,29 @@ struct DeliveryPass {
 }
 
 impl NoticeDelivery {
-    /// A moderator entered `room`. The next pass looks whether somebody waits
-    /// there, so that a join does not wait for the database.
+    /// A moderator entered `room` and is to hear who waits there already, also
+    /// while another moderator is in the call. The next pass sees to it, so
+    /// that a join does not wait for the database.
     pub(crate) async fn joined(
         &self,
         room: BareJid,
         jid: FullJid,
         generation: OccupancySessionGeneration,
     ) {
-        self.joined.lock().await.push_back(Joined {
+        self.joined.lock().await.push(Joined {
             room,
             device: Device { jid, generation },
             at: now_ms(),
         });
     }
 
-    /// The moderators to tell in this pass. Those in a room where nobody waits
-    /// are dropped: a wait that starts later is owed to them as occupants, and
-    /// only if no moderator is in the call.
-    async fn take_joined(&self, db: &Database, now: i64) -> Result<Vec<Joined>, CallBindingError> {
-        let mut joined = std::mem::take(&mut *self.joined.lock().await);
-        if joined.is_empty() {
-            return Ok(Vec::new());
-        }
-        let rooms = store::waiting_rooms(db, now).await;
-        if let Ok(rooms) = &rooms {
-            joined.retain(|join| join.at > now - NOTICE_MS && rooms.contains(&join.room));
-        }
-        let batch = match rooms {
-            Ok(_) => joined.drain(..joined.len().min(JOIN_BATCH)).collect(),
-            Err(_) => Vec::new(),
-        };
-        self.joined.lock().await.append(&mut joined);
-        rooms.map(|_| batch)
+    async fn joined_in(&self, room: &BareJid) -> Vec<(Device, i64)> {
+        let joined = self.joined.lock().await;
+        joined
+            .iter()
+            .filter(|join| join.room == *room)
+            .map(|join| (join.device.clone(), join.at))
+            .collect()
     }
 
     pub(crate) async fn pass(
@@ -121,16 +125,18 @@ impl NoticeDelivery {
             .retain(|(version, _, _)| version.changed > cutoff);
         pass.moderator_sent
             .retain(|(version, _), _| version.changed > cutoff);
-        for join in self.take_joined(db, now).await? {
-            let delivered = pass
-                .catch_up(state, db, &join)
+        self.joined.lock().await.retain(|join| join.at > cutoff);
+        let mut rooms: HashMap<BareJid, Vec<Version>> = HashMap::new();
+        for (room, wait) in store::open_waits(db, now).await? {
+            rooms.entry(room).or_default().push(wait);
+        }
+        for (room, waits) in rooms {
+            let joined = self.joined_in(&room).await;
+            if let Err(error) = pass
+                .tell_waiting(state, manager, db, &room, &waits, &joined)
                 .await
-                .inspect_err(|error| {
-                    tracing::debug!(%error, "Could not tell a moderator who is waiting");
-                })
-                .unwrap_or(false);
-            if !delivered {
-                self.joined.lock().await.push_back(join);
+            {
+                tracing::debug!(%error, "Could not tell moderators who is waiting");
             }
         }
 
@@ -164,36 +170,46 @@ impl DeliveryPass {
         let call =
             CallId::try_new(due.room.as_str()).map_err(|_| CallBindingError::InvalidRecord)?;
         let subject = manager
-            .audit_subjects(
-                &call,
-                &[Identity::from_jid(due.device.clone())],
-                None,
-                &state.deps.occupant_id_secret,
-            )
-            .ok()
-            .and_then(|subjects| subjects.into_iter().next().map(|resolved| resolved.subject));
-        let standing = match &subject {
-            Some(subject)
-                if closed_to(&state.deps.app_state.tenant_resolver, &due.room, &account)
-                    .is_none()
-                    && self.snapshot(state, &due.room).await.is_ok() =>
-            {
-                call_knock_standing(
-                    state,
-                    &due.room,
-                    &due.device,
-                    matches!(subject, CallParticipant::Visitor(_)),
-                )
-                .await
-                .ok()
-            }
-            _ => None,
+            .audit_subject(&call, &due.device, &state.deps.occupant_id_secret)
+            .ok();
+        let closed = closed_to(&state.deps.app_state.tenant_resolver, &due.room, &account);
+        let standing = if subject.is_some() && closed.is_none() {
+            self.standing(state, &due.room, &due.device).await.ok()
+        } else {
+            None
         };
         let tenant = tenant.clone();
         db.write(move |tx| {
             expiry::timeout(tx, due.binding, &tenant, due.device, subject, standing, now)
         })
         .await
+    }
+
+    /// What `device`'s account is in `room`, by the checks that a join makes.
+    async fn standing(
+        &mut self,
+        state: &WebSocketState,
+        room: &BareJid,
+        device: &FullJid,
+    ) -> Result<AccountStanding, NoStanding> {
+        if self.silent.contains(room) {
+            return Err(NoStanding::Unreadable);
+        }
+        let resolver = &state.deps.app_state.tenant_resolver;
+        let visitor = resolver.host_of_visitor(room, &device.to_bare()).is_some();
+        call_knock_standing(state, room, device, visitor)
+            .await
+            .map_err(|refusal| match refusal.defined_condition {
+                DefinedCondition::Forbidden | DefinedCondition::RegistrationRequired => {
+                    NoStanding::Barred
+                }
+                _ => {
+                    if refusal.type_ == ErrorType::Wait {
+                        self.silent.insert(room.clone());
+                    }
+                    NoStanding::Unreadable
+                }
+            })
     }
 
     /// The room now, or [`Unreadable`] at once if it was silent in this pass.
@@ -227,6 +243,16 @@ impl DeliveryPass {
         }
         let notices = CallNotices::new(state);
         if let Some(waiter) = row.waiter {
+            if matches!(
+                self.standing(state, &row.room, &waiter.device).await,
+                Err(NoStanding::Barred)
+            ) {
+                // Who may not enter the room learns nothing about its call.
+                store::clear(db, row.version.clone(), Some(waiter), None).await?;
+                return self
+                    .settle_moderators(state, manager, db, row.version, &row.room, row.moderator)
+                    .await;
+            }
             let can_send = state
                 .deps
                 .app_state
@@ -251,69 +277,135 @@ impl DeliveryPass {
                 store::clear(db, row.version.clone(), Some(waiter), None).await?;
             }
         }
-        let moderator = match row.moderator {
-            Some(kind)
-                if self
-                    .deliver_moderators(state, manager, db, &row.version, &row.room, kind)
-                    .await? =>
-            {
-                Some(kind)
-            }
-            _ => None,
-        };
-        if let Some(kind) = moderator {
-            store::clear(db, row.version.clone(), None, Some(kind)).await?;
-            if kind != ModeratorNotice::Waiting {
-                self.moderator_sent.remove(&(row.version, kind));
-            }
-        }
-        Ok(())
+        self.settle_moderators(state, manager, db, row.version, &row.room, row.moderator)
+            .await
     }
 
-    async fn deliver_moderators(
+    /// Tell moderators that a wait ended, and clear the notice once all know.
+    async fn settle_moderators(
         &mut self,
         state: &WebSocketState,
         manager: &CallBindingManager,
         db: &Database,
-        version: &Version,
+        version: Version,
         room: &BareJid,
-        kind: ModeratorNotice,
-    ) -> Result<bool, CallBindingError> {
-        if kind == ModeratorNotice::Waiting && !store::still_waits(db, version, now_ms()).await? {
-            return Ok(true);
-        }
+        owed: Option<ModeratorNotice>,
+    ) -> Result<(), CallBindingError> {
+        let Some(kind) = owed else {
+            return Ok(());
+        };
         let call = CallId::try_new(room.as_str()).map_err(|_| CallBindingError::InvalidRecord)?;
-        let Some(binding) = CallBindingStore::new(db.clone())
+        let live = CallBindingStore::new(db.clone())
             .active_binding(&call)
             .await?
-            .filter(|binding| {
+            .is_some_and(|binding| {
                 binding.id == version.binding && binding.termination_requested_at_ms.is_none()
-            })
-        else {
-            return Ok(true);
-        };
-        let snapshot = match self.snapshot(state, room).await {
-            Ok(Some(snapshot)) => snapshot,
-            Ok(None) => return Ok(true),
-            Err(Unreadable) => return Ok(false),
-        };
-        let (mut recipients, complete) = moderators(state, room, &snapshot).await;
-        if let Some(provider) = manager.router().bound_sfu(&call, binding.id) {
-            let in_call = |device: &Device| {
-                provider
-                    .session_registration(
-                        &call,
-                        &Identity::from_jid(device.jid.clone()),
-                        device.generation,
-                    )
-                    .is_some()
+            });
+        if live {
+            let Ok(moderators) = self.moderators(state, manager, room, &call, &version).await
+            else {
+                return Ok(());
             };
-            if recipients.iter().any(in_call) {
-                recipients.retain(in_call);
+            let told = self
+                .tell(state, db, room, &version, kind, moderators.to_tell)
+                .await?;
+            if !told || !moderators.complete {
+                return Ok(());
             }
         }
+        store::clear(db, version.clone(), None, Some(kind)).await?;
+        self.moderator_sent.remove(&(version, kind));
+        Ok(())
+    }
+
+    /// Tell who waits in `room` to its moderators that do not know yet: those
+    /// that a knock is for now, and those that entered while the person waited.
+    async fn tell_waiting(
+        &mut self,
+        state: &WebSocketState,
+        manager: &CallBindingManager,
+        db: &Database,
+        room: &BareJid,
+        waits: &[Version],
+        joined: &[(Device, i64)],
+    ) -> Result<(), CallBindingError> {
+        let call = CallId::try_new(room.as_str()).map_err(|_| CallBindingError::InvalidRecord)?;
+        let Some(first) = waits.first() else {
+            return Ok(());
+        };
+        let Ok(moderators) = self.moderators(state, manager, room, &call, first).await else {
+            return Ok(());
+        };
+        for wait in waits {
+            let mut recipients = moderators.to_tell.clone();
+            for (device, at) in joined {
+                if *at >= wait.changed
+                    && moderators.all.contains(device)
+                    && !recipients.contains(device)
+                {
+                    recipients.push(device.clone());
+                }
+            }
+            self.tell(state, db, room, wait, ModeratorNotice::Waiting, recipients)
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn moderators(
+        &mut self,
+        state: &WebSocketState,
+        manager: &CallBindingManager,
+        room: &BareJid,
+        call: &CallId,
+        wait: &Version,
+    ) -> Result<Moderators, Unreadable> {
+        let Some(snapshot) = self.snapshot(state, room).await? else {
+            return Ok(Moderators {
+                all: Vec::new(),
+                to_tell: Vec::new(),
+                complete: true,
+            });
+        };
+        let (all, complete) = moderators_in(state, room, &snapshot).await;
+        let in_call: Vec<_> = match manager.router().bound_sfu(call, wait.binding) {
+            Some(provider) => all
+                .iter()
+                .filter(|device| {
+                    let identity = Identity::from_jid(device.jid.clone());
+                    provider
+                        .session_registration(call, &identity, device.generation)
+                        .is_some()
+                })
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        let to_tell = if in_call.is_empty() {
+            all.clone()
+        } else {
+            in_call
+        };
+        Ok(Moderators {
+            all,
+            to_tell,
+            complete,
+        })
+    }
+
+    /// Send `kind` to a batch of `recipients` that do not have it. Whether all
+    /// of them have it now.
+    async fn tell(
+        &mut self,
+        state: &WebSocketState,
+        db: &Database,
+        room: &BareJid,
+        version: &Version,
+        kind: ModeratorNotice,
+        mut recipients: Vec<Device>,
+    ) -> Result<bool, CallBindingError> {
         if recipients.is_empty() {
-            return Ok(complete);
+            return Ok(true);
         }
         recipients.sort_unstable_by(|a, b| a.jid.as_str().cmp(b.jid.as_str()));
         let offset = self.moderator_offset % recipients.len();
@@ -328,11 +420,15 @@ impl DeliveryPass {
             .take(MODERATOR_BATCH)
             .collect();
         for device in batch {
-            if !store::current(db, version)
-                .await?
-                .is_some_and(|owed| owed.moderator == Some(kind))
-                || version.changed <= now_ms() - NOTICE_MS
-            {
+            let owed = if kind == ModeratorNotice::Waiting {
+                store::still_waits(db, version, now_ms()).await?
+            } else {
+                version.changed > now_ms() - NOTICE_MS
+                    && store::current(db, version)
+                        .await?
+                        .is_some_and(|owed| owed.moderator == Some(kind))
+            };
+            if !owed {
                 break;
             }
             let notice = KnockNotice {
@@ -347,68 +443,9 @@ impl DeliveryPass {
                 accepted.insert(device.clone());
             }
         }
-        Ok(complete
-            && recipients
-                .iter()
-                .all(|device| already_told(accepted, kind, device)))
-    }
-
-    async fn catch_up(
-        &mut self,
-        state: &WebSocketState,
-        db: &Database,
-        join: &Joined,
-    ) -> Result<bool, CallBindingError> {
-        let snapshot = match self.snapshot(state, &join.room).await {
-            Ok(Some(snapshot)) => snapshot,
-            Ok(None) => return Ok(true),
-            Err(Unreadable) => return Ok(false),
-        };
-        let Some(occupant) = snapshot.find_occupant_by_real_jid(&join.device.jid) else {
-            return Ok(true);
-        };
-        if snapshot.session_generation(&join.device.jid) != Some(join.device.generation) {
-            return Ok(true);
-        }
-        match counts(
-            state,
-            &join.room,
-            &join.device.jid.to_bare(),
-            occupant.affiliation,
-            occupant.role,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => return Ok(true),
-            Err(Unreadable) => return Ok(false),
-        }
-        let kind = ModeratorNotice::Waiting;
-        for version in &store::waits(db, &join.room, join.at, now_ms()).await? {
-            if !store::still_waits(db, version, now_ms()).await? {
-                continue;
-            }
-            let notice = KnockNotice {
-                account: &version.account,
-                kind,
-            };
-            let accepted = self
-                .moderator_sent
-                .entry((version.clone(), kind))
-                .or_default();
-            if accepted.contains(&join.device) {
-                continue;
-            }
-            if CallNotices::new(state)
-                .send_personal(&join.room, &join.device.jid, &notice)
-                .await
-                .is_err()
-            {
-                return Ok(false);
-            }
-            accepted.insert(join.device.clone());
-        }
-        Ok(true)
+        Ok(recipients
+            .iter()
+            .all(|device| already_told(accepted, kind, device)))
     }
 }
 
@@ -452,7 +489,7 @@ async fn snapshot(state: &WebSocketState, room: &BareJid) -> Result<Option<MucRo
 }
 
 /// The devices of the moderators in `room`, and whether that is all of them.
-async fn moderators(
+async fn moderators_in(
     state: &WebSocketState,
     room: &BareJid,
     snapshot: &MucRoom,

@@ -2,7 +2,7 @@
 
 use jid::{BareJid, FullJid, Jid};
 use minidom::Element;
-use waddle_sfu::{CallId, Identity};
+use waddle_sfu::CallId;
 use waddle_xmpp::xep::xep_waddle_call_admission::{Request, NS_CALL_ADMISSION};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
@@ -123,20 +123,12 @@ async fn ask_call(
     };
     let call = CallId::try_new(room.as_str())
         .map_err(|_| bad_request_iq_error("Invalid room call address."))?;
-    let subjects = manager
-        .audit_subjects(
-            &call,
-            &[Identity::from_jid(sender.clone())],
-            None,
-            &state.deps.occupant_id_secret,
-        )
+    let subject = manager
+        .audit_subject(&call, sender, &state.deps.occupant_id_secret)
         .map_err(|error| {
             tracing::warn!(%error, "Could not resolve call admission account");
             unavailable()
         })?;
-    let Some(subject) = subjects.into_iter().next() else {
-        return Err(unavailable());
-    };
     manager
         .answer_knock(
             call,
@@ -144,7 +136,7 @@ async fn ask_call(
                 action,
                 device: sender.clone(),
                 standing,
-                actor: AuditActor::Participant(subject.subject),
+                actor: AuditActor::Participant(subject),
             },
         )
         .await

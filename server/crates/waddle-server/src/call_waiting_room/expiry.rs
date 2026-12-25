@@ -11,21 +11,30 @@ use crate::audit_trail::{
 use crate::call_binding::{BindingId, CallBinding, CallBindingError, CallBindingStore};
 use crate::db::WriteTransaction;
 
-pub(super) fn expire(
+/// What an elapsed wait comes to.
+#[derive(Clone, Copy)]
+pub(super) enum Ending {
+    /// Nobody answered.
+    Unanswered,
+    /// The account needs no answer any more. This is not an admission.
+    NoLongerHeld,
+}
+
+pub(super) fn close_elapsed(
     tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     subject: &CallParticipant,
     now: i64,
     trace: Option<TraceId>,
-    held: bool,
+    ending: Ending,
 ) -> Result<(), CallBindingError> {
     let account = match subject {
         CallParticipant::Member(subject) | CallParticipant::Visitor(subject) => &subject.account,
         CallParticipant::Guest(_) => return Err(CallBindingError::InvalidRecord),
     };
     let actor = AuditActor::Service(AuditService::WaitingRoom);
-    let (sql, event) = if held {
-        (
+    let (sql, event) = match ending {
+        Ending::Unanswered => (
             "UPDATE call_waiting_room SET state='expired', waiter_device=waiting_device,
              waiter_notice='unanswered', moderator_notice='expired', waiting_device=NULL,
              expires_at_ms=NULL, changed_at_ms=MAX(changed_at_ms, ?)
@@ -34,9 +43,8 @@ pub(super) fn expire(
                 actor,
                 subject: subject.clone(),
             },
-        )
-    } else {
-        (
+        ),
+        Ending::NoLongerHeld => (
             "UPDATE call_waiting_room SET state='withdrawn', waiter_device=waiting_device,
              waiter_notice='granted', moderator_notice='withdrawn', waiting_device=NULL,
              expires_at_ms=NULL, changed_at_ms=MAX(changed_at_ms, ?)
@@ -45,7 +53,7 @@ pub(super) fn expire(
                 actor,
                 subject: Some(subject.clone()),
             },
-        )
+        ),
     };
     if tx.execute(
         sql,
@@ -86,7 +94,12 @@ pub(crate) fn timeout(
         Some(subject) => subject,
         None => original_subject(tx, id, &account)?,
     };
-    expire(tx, &binding, &subject, now, None, held)
+    let ending = if held {
+        Ending::Unanswered
+    } else {
+        Ending::NoLongerHeld
+    };
+    close_elapsed(tx, &binding, &subject, now, None, ending)
 }
 
 // A wait keeps its audit identity when the account's home is no longer served.

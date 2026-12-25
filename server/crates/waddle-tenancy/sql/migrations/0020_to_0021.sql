@@ -43,7 +43,7 @@ CREATE TABLE call_waiting_room (
     CHECK (
         moderator_notice IS NULL
         OR (last_wait_at_ms IS NOT NULL AND CASE state
-            WHEN 'waiting' THEN moderator_notice = 'waiting'
+            WHEN 'waiting' THEN 0
             WHEN 'admitted' THEN moderator_notice IN ('admitted', 'withdrawn')
             WHEN 'denied' THEN moderator_notice = 'denied'
             WHEN 'expired' THEN moderator_notice = 'expired'

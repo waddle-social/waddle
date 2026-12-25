@@ -571,18 +571,14 @@ async fn eject_waiting_participant(
     if observed.binding_id != Some(binding.id) || observed.participant_sid.is_none() {
         return Ok(false);
     }
-    let standing = match manager.audit_subjects(
+    let standing = match manager.audit_subject(
         &binding.call_id,
-        std::slice::from_ref(identity),
-        None,
+        identity.as_jid(),
         &state.deps.occupant_id_secret,
     ) {
-        Ok(subjects) => {
-            let [subject] = subjects.as_slice() else {
-                return Err(CallBindingManagerError::UnknownParticipantTenant);
-            };
+        Ok(subject) => {
             let Some(standing) =
-                standing_for_device(state, &room, identity.as_jid(), &subject.subject).await
+                standing_for_device(state, &room, identity.as_jid(), &subject).await
             else {
                 // Refuse the report, so that the SFU sends it again.
                 return Err(CallBindingManagerError::StandingUnavailable);

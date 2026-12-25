@@ -933,3 +933,64 @@ async fn answers_owed_to_absent_devices_do_not_block_later_ones() {
     pass(&visit.fixture).await;
     notice(&mut bob.0, "admission-denied", DENIED, &[]).await;
 }
+
+#[tokio::test]
+async fn a_moderator_in_the_room_hears_a_wait_once_no_moderator_is_in_the_call() {
+    let (visit, mut host) = live().await;
+    let mut occupant = visit.fixture.client("occupant").await;
+    join_room(&mut occupant, "occupant").await;
+    join_call(&mut occupant, "occupant").await;
+    set_affiliation(&mut host, "moderator@example.com", Affiliation::Admin).await;
+    let mut moderator = visit.fixture.client("moderator").await;
+    join_room(&mut moderator, "moderator").await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    pass(&visit.fixture).await;
+    waiting(&mut host.0).await;
+    assert_no_admission_notice(&mut moderator).await;
+
+    hang_up(&mut host, "host", None).await;
+    pass(&visit.fixture).await;
+    waiting(&mut moderator).await;
+    pass(&visit.fixture).await;
+    tokio::join!(
+        assert_no_admission_notice(&mut host.0),
+        assert_no_admission_notice(&mut moderator)
+    );
+}
+
+#[tokio::test]
+async fn a_moderator_who_joins_the_call_hears_an_open_wait() {
+    let (visit, mut host) = live().await;
+    set_affiliation(&mut host, "moderator@example.com", Affiliation::Admin).await;
+    let mut moderator = visit.fixture.client("moderator").await;
+    join_room(&mut moderator, "moderator").await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    pass(&visit.fixture).await;
+    waiting(&mut host.0).await;
+
+    join_call(&mut moderator, "moderator").await;
+    pass(&visit.fixture).await;
+    waiting(&mut moderator).await;
+    assert_no_admission_notice(&mut host.0).await;
+}
+
+#[tokio::test]
+async fn an_account_banned_while_it_waits_hears_nothing_more_of_the_call() {
+    for ends in [false, true] {
+        let (visit, mut host) = live().await;
+        let mut bob = visit.visitor("bob").await;
+        status(&ask(&mut bob, "set", "knock").await, "waiting");
+        pass(&visit.fixture).await;
+        notice(&mut bob.0, "admission-waiting", WAITING, &[]).await;
+        set_affiliation(&mut host, BOB, Affiliation::Outcast).await;
+        if ends {
+            end_after_last_hangup(&visit, &mut host).await;
+        } else {
+            expire(&visit, BOB).await;
+        }
+        pass(&visit.fixture).await;
+        assert_no_admission_notice(&mut bob.0).await;
+    }
+}

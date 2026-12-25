@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+//! The notices that the waiting room still owes, as its rows hold them.
 
 use jid::{BareJid, FullJid};
 
@@ -7,7 +7,9 @@ use crate::call_notices::admission::{ModeratorNotice, WaiterNotice};
 use crate::db::{Database, Row};
 use crate::db_params;
 
+/// Rows that one pass reads of each kind.
 pub(super) const BATCH: i64 = 32;
+/// How long a notice is tried after the change that it tells.
 pub(super) const NOTICE_MS: i64 = 300_000;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -161,56 +163,27 @@ pub(super) async fn current(db: &Database, v: &Version) -> Result<Option<Owed>, 
         .filter(|row| row.version == *v))
 }
 
-/// The rooms whose live call has somebody waiting.
-pub(super) async fn waiting_rooms(
+/// Everybody who waits for a live call, oldest wait first.
+pub(super) async fn open_waits(
     db: &Database,
     now: i64,
-) -> Result<HashSet<BareJid>, CallBindingError> {
-    let mut rows = db
-        .guard()
-        .await?
-        .query(
-            "SELECT DISTINCT b.call_id
-             FROM call_waiting_room w JOIN call_sfu_bindings b USING (binding_id)
-             WHERE w.state='waiting' AND w.expires_at_ms>?
-             AND b.ended_at_ms IS NULL AND b.termination_requested_at_ms IS NULL",
-            db_params![now],
-        )
-        .await?;
-    let mut rooms = HashSet::new();
-    while let Some(row) = rows.next_row() {
-        rooms.insert(
-            row.get::<String>(0)?
-                .parse()
-                .map_err(|_| CallBindingError::InvalidRecord)?,
-        );
-    }
-    Ok(rooms)
-}
-
-/// Who waits in `room` now and began to by `started_by`, oldest first.
-pub(super) async fn waits(
-    db: &Database,
-    room: &BareJid,
-    started_by: i64,
-    now: i64,
-) -> Result<Vec<Version>, CallBindingError> {
+) -> Result<Vec<(BareJid, Version)>, CallBindingError> {
     let mut rows = db
         .guard()
         .await?
         .query(
             &format!(
-                "{RECORD} WHERE b.call_id=? AND w.state='waiting' AND w.expires_at_ms>?
-         AND w.last_wait_at_ms<=? AND b.ended_at_ms IS NULL
-         AND b.termination_requested_at_ms IS NULL
-         ORDER BY w.last_wait_at_ms, w.account LIMIT 50"
+                "{RECORD} WHERE w.state='waiting' AND w.expires_at_ms>?
+         AND b.ended_at_ms IS NULL AND b.termination_requested_at_ms IS NULL
+         ORDER BY w.last_wait_at_ms, w.account"
             ),
-            db_params![room.as_str(), now, started_by],
+            db_params![now],
         )
         .await?;
     let mut waits = Vec::new();
     while let Some(row) = rows.next_row() {
-        waits.push(decode(&row)?.version);
+        let wait = decode(&row)?;
+        waits.push((wait.room, wait.version));
     }
     Ok(waits)
 }

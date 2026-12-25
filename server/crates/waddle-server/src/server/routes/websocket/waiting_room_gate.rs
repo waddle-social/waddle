@@ -107,16 +107,8 @@ pub(crate) async fn check_marker(
     };
     let call = CallId::try_new(room.as_str()).map_err(|_| CallBindingManagerError::UnknownOwner)?;
     let identity = Identity::from_jid(device.clone());
-    let subjects = manager.audit_subjects(
-        &call,
-        std::slice::from_ref(&identity),
-        None,
-        &state.deps.occupant_id_secret,
-    )?;
-    let [subject] = subjects.as_slice() else {
-        return Err(CallBindingManagerError::UnknownParticipantTenant);
-    };
-    let standing = account_standing(state, room, &subject.subject, affiliation, role).await;
+    let subject = manager.audit_subject(&call, device, &state.deps.occupant_id_secret)?;
+    let standing = account_standing(state, room, &subject, affiliation, role).await;
     manager
         .check_marker(call, room.clone(), identity, standing)
         .await
