@@ -510,6 +510,22 @@ describe("a waiting person's connection", () => {
     }
   });
 
+  test("an old tab leaves a newer wait of another device alone", async () => {
+    const { room, sender, client } = await waiting();
+    $callWait.set(null);
+    const sent = room.sent.length;
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now + 20 * 60_000);
+    try {
+      restoreCallWait({ getTransport: () => sender, getSelfFullJid: () => client.fullJid }, async () => true);
+      await settled();
+      expect(room.sent.slice(sent).map((xml) => /type="(\w+)"/.exec(xml)?.[1])).toEqual(["get"]);
+      expect($callWait.get()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test("a wait that ended is not brought back by a reload", async () => {
     const { sender, client, notice } = await waiting();
     notice("admission-denied");

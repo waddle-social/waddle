@@ -110,6 +110,11 @@ function transportOf(account: string): XmppSendIq | null {
   return bareJidKey(connection.getSelfFullJid() ?? "") === account ? connection.getTransport() : null;
 }
 
+/** The wait ran out a while ago, as when a laptop wakes up or an old tab reloads. */
+function isLongOver(): boolean {
+  return deadline !== null && Date.now() > deadline + LOOK_AGAIN_MS;
+}
+
 /** Held by the waiting room: knock, and join once somebody lets us in. */
 export async function askToJoin(
   options: Connection & { roomJid: string; media: CallMedia; join: JoinCall },
@@ -205,6 +210,8 @@ async function lookAfterWait(xmpp: XmppSendIq, room: string): Promise<Answer> {
   const state = await readKnock(xmpp, room);
   // Cancelled meanwhile: a knock now would be a new one.
   if (state.status !== "waiting" || asked !== generation) return state;
+  // Our own knock is over, so this one is another device's.
+  if (isLongOver()) return { status: "none" };
   try {
     return await knock(xmpp, room);
   } catch (error) {
@@ -253,11 +260,10 @@ function refused(error: unknown, question: Question, attempt: number): void {
 
 /**
  * Let in: straight into the call, unless another one is going on. Long after
- * the wait, as when a laptop wakes up, the person joins by hand.
+ * the wait, the person joins by hand.
  */
 function enter(wait: CallWait): void {
-  const late = deadline !== null && Date.now() > deadline + LOOK_AGAIN_MS;
-  if (late || $callInProgress.get() || !transportOf(wait.account)) end("admitted");
+  if (isLongOver() || $callInProgress.get() || !transportOf(wait.account)) end("admitted");
   else void joinAdmitted();
 }
 
