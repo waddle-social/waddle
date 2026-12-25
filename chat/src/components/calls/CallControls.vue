@@ -5,6 +5,7 @@ import { badge, btn, huddleCtl } from "styled-system/recipes";
 import { useStore } from "@nanostores/vue";
 import { $callLockOffer, $callLockPending, runRoomCallLock } from "@/lib/calls/call-mute-all";
 import CallRemoveControl from "./CallRemoveControl.vue";
+import CallWaitingRoomControl from "./CallWaitingRoomControl.vue";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 import AppTooltip from "@/components/ui/AppTooltip.vue";
 import { menuClasses } from "@/ui/menu-classes";
@@ -568,6 +569,7 @@ onBeforeUnmount(() => {
         <LockOpen v-else aria-hidden="true" />
       </button>
     </AppTooltip>
+    <CallWaitingRoomControl v-if="roomCommands" :transport="roomCommands" :button-class="ctlClass" />
     <CallRemoveControl v-if="roomCommands" :transport="roomCommands" :button-class="ctlClass" />
     <AppTooltip v-if="muteAllAvailable" label="Mute all">
       <button

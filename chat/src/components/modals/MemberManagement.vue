@@ -6,6 +6,7 @@ import { X, Search } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
 import { iconbtn, input, seg, waddle } from "styled-system/recipes";
 import { nextTick, ref, watch } from "vue";
+import RoomWaitingLevel from "@/components/chat/RoomWaitingLevel.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import ConfirmDialog from "@/components/ui/ConfirmDialog.vue";
 import { dialogParts } from "@/ui/part-classes";
@@ -13,6 +14,7 @@ import { formClasses as f } from "@/components/modals/form-classes";
 import UserAvatar from "@/components/ui/UserAvatar.vue";
 import type { MemberSummary, UserSearchResult } from "@/lib/chat-types";
 import type { EditableAffiliation } from "@/lib/chat-ui";
+import type { WaitingRoomLevel } from "@/lib/waiting-room-level";
 import type { RoomPresence } from "@/lib/xmpp-client";
 import type { MemberLoadState } from "@/waddles/directory";
 import { memberIdentityLabel } from "@/waddles/remote-community-presentation";
@@ -26,6 +28,8 @@ const props = defineProps<{
   focusSearch?: boolean;
   /** The room whose members are shown, for the title. */
   roomName?: string | null;
+  /** Who waits before joining the room's huddles, when the room says so. */
+  waitingRoom?: WaitingRoomLevel;
   members: MemberSummary[];
   inferredMemberJids: Set<string>;
   memberState: MemberLoadState;
@@ -81,6 +85,7 @@ function confirmChange() {
   pendingChange.value = null;
   if (change) emit("updateAffiliation", change.member, change.affiliation);
 }
+const infoSection = css({ px: "6", py: "3", borderBottom: "1px solid {colors.border.soft}" });
 const addSection = css({ display: "flex", flexDirection: "column", gap: "3", px: "6", pt: "4", pb: "4", borderBottom: "1px solid {colors.border.soft}" });
 const search = cx(input(), css({
   display: "flex",
@@ -112,6 +117,10 @@ const note = css({ py: "6", justifyContent: "center", textAlign: "center", textS
       <button :class="iconbtn()" type="button" aria-label="Close" @click="open = false">
         <X aria-hidden="true" />
       </button>
+    </div>
+
+    <div v-if="waitingRoom" :class="infoSection">
+      <RoomWaitingLevel :level="waitingRoom" />
     </div>
 
     <!-- Search -->

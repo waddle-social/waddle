@@ -24,7 +24,8 @@ import {
   type HomeAddresses,
   type RoomHost,
 } from "./remote-address";
-import { FIELD_ARCHIVED, FIELD_PIN_PERMISSION } from "./protocol-helpers";
+import { waitingRoomLevel, type WaitingRoomLevel } from "@/lib/waiting-room-level";
+import { FIELD_ARCHIVED, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM } from "./protocol-helpers";
 import { stanzaErrorContext } from "./stanza-error-context";
 
 const NS_FORUMS_0 = "urn:xmpp:forums:0";
@@ -271,6 +272,12 @@ export async function discoverJoinedRoomFeatures(xmpp: HybridClient, roomJid: st
   const info = await sendDiscoInfo(xmpp, roomJid, undefined, { verifyRoom: true });
   if (!info || !hasDiscoIdentity(info, "conference", "text") || !hasDiscoFeature(info, NS_MUC)) return;
   return info.features;
+}
+
+/** The waiting-room level a room publishes now; `null` when it did not answer. */
+export async function discoverWaitingRoomLevel(xmpp: HybridClient, roomJid: string): Promise<WaitingRoomLevel | undefined | null> {
+  const info = await sendDiscoInfo(xmpp, roomJid).catch(() => null);
+  return info && waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM));
 }
 
 async function sendDiscoInfo(xmpp: HybridClient, to: string, node?: string, options?: { verifyRoom: boolean }): Promise<DiscoInfoData | null> {
@@ -546,6 +553,7 @@ export function applyDiscoInfoToChannel(
 ): DiscoveredChannel {
   const parentSpaceId = roomParentSpaceId(info, spacesServiceJid);
   const pinPermission = pinPermissionFromDiscoFields(info.fields);
+  const waitingRoom = waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM));
   return {
     ...room,
     channelType: channelTypeFromInfo(info),
@@ -553,6 +561,7 @@ export function applyDiscoInfoToChannel(
     ...(parentSpaceId ? { spaceId: parentSpaceId, standalone: false } : {}),
     ...(info.features.length ? { features: info.features } : {}),
     ...(pinPermission ? { pinPermission } : {}),
+    ...(waitingRoom ? { waitingRoom } : {}),
     ...(archivedFromDiscoFields(info.fields) ? { archived: true } : {}),
   };
 }

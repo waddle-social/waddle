@@ -46,10 +46,7 @@ import { createCallTransportRecovery } from "@/lib/calls/call-transport-recovery
 import type { CallWireSender } from "@/lib/calls/outbound";
 import type { CallEvent, CallState, ExternalService } from "@/lib/calls/types";
 import { coerceExternalServices } from "@/lib/calls/ice-servers";
-import {
-  isInCallReactionForActiveCall,
-  receiveInCallReaction,
-} from "@/lib/calls/in-call-reactions";
+import { acceptInCallReaction } from "@/lib/calls/in-call-reactions";
 import { bareJidKey, barePeerJid, fullJidIdentityKey, jidDomain, jidLocalpart, resourceOf, roomBareJidFor } from "./jid";
 import { TypedEventBus } from "./client-events";
 import type {
@@ -4553,11 +4550,11 @@ export class BrowserXmppClient {
       return;
     }
     if (message.in_call?.kind === "reaction") {
-      if (!isInCallReactionForActiveCall($callState.get(), message.in_call.sid)) return;
-      receiveInCallReaction({
+      acceptInCallReaction($callState.get(), {
         sid: message.in_call.sid,
         emoji: message.in_call.emoji,
         from: message.from ?? "",
+        isGroupchat: message.message_type === "groupchat",
       });
       return;
     }
@@ -4569,7 +4566,7 @@ export class BrowserXmppClient {
     if (
       message.call_notice
       && this.isBareRoomJid(message.from)
-      && (consumeAdmissionNotice(message, this.fullJid) || consumeKnockNotice(message, this.fullJid))
+      && (consumeAdmissionNotice(message, this.fullJid) || consumeKnockNotice(message, this.fullJid, () => this.callCommandTransport()))
     ) return;
     if (
       message.call_notice?.code === MUTED_BY_MODERATOR_CODE

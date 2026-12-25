@@ -5,6 +5,7 @@ import { css, cx } from "styled-system/css";
 import { floe, kicker } from "styled-system/recipes";
 import MobilePageHeader from "@/components/ui/MobilePageHeader.vue";
 import AppDrawer from "@/components/ui/AppDrawer.vue";
+import RoomWaitingLevel from "@/components/chat/RoomWaitingLevel.vue";
 import { extensionRouteIconComponent, extensionRouteRailItems } from "./extension-route-rail-model";
 import type { DiscoveredExtensionRoute } from "@/lib/xmpp/extension-commands";
 import type { ChatAppController } from "@/shell/chat-app-controller";
@@ -54,6 +55,7 @@ const rowClass = css({
   _currentPage: { bg: "state.selected" },
   "& svg": { width: "20px", height: "20px", flex: "none", color: "fg.muted" },
 });
+const infoClass = css({ px: "3" });
 const growClass = css({ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
 const sectionClass = cx(kicker(), css({ margin: 0, padding: "{spacing.1.5} {spacing.1} 0" }));
 
@@ -97,6 +99,12 @@ function openExtensionRoute(route: DiscoveredExtensionRoute) {
             <ChevronRight aria-hidden="true" />
           </button>
         </div>
+
+        <RoomWaitingLevel
+          v-if="waddles.currentChannel.value?.waitingRoom"
+          :class="infoClass"
+          :level="waddles.currentChannel.value.waitingRoom"
+        />
 
         <template v-if="drawerExtensionRoutes.length > 0">
           <h3 :class="sectionClass">Extensions</h3>

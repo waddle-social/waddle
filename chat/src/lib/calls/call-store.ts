@@ -40,7 +40,7 @@ import {
   publishDmCallOutcomeAnchor,
   publishDmCallStartedAnchor,
 } from "./dm-call-anchor";
-import { barePeerJid, parseMucRoomJid, type MucRoomJid } from "../xmpp/jid";
+import { bareJidKey, barePeerJid, parseMucRoomJid, type MucRoomJid } from "../xmpp/jid";
 import { ARCHIVED_ROOM_REASON, meetingCondition } from "../xmpp/meeting-room";
 import type { IncomingCallAlertController } from "@/shell/audio-alerts";
 import { reportError as reportTelemetryError } from "../telemetry";
@@ -506,6 +506,26 @@ function emitRingingOnIncomingPropose(
   void outboundCalls
     .ringing(sender, event.from, event.sid)
     .catch((err) => reportCallError(err));
+}
+
+/** One room call of ours. */
+export interface MucCallRef {
+  /** Bare JID key of the room. */
+  room: string;
+  sid: string;
+  identity: string;
+}
+
+/** Whether the active call is still `call`. */
+export function isSameActiveMucCall(call: MucCallRef): boolean {
+  const current = $callState.get();
+  return (
+    current.phase === "active"
+    && current.kind === "muc"
+    && current.sid === call.sid
+    && current.join.identity === call.identity
+    && bareJidKey(current.peer) === call.room
+  );
 }
 
 /**

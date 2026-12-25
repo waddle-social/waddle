@@ -64,6 +64,10 @@ watch(ui.showWaddleSettings, (open) => {
 watch(ui.showMembers, (open) => {
   if (!open) ui.focusMemberSearch.value = false;
 });
+// Both show the room's waiting-room level.
+watch([ui.showMembers, ui.showMobileDetails], (open) => {
+  if (open.includes(true)) void waddles.refreshWaitingRoom();
+});
 // The Space whose settings are open is gone (deleted elsewhere, or dropped by
 // a reload): close, so Save and Delete have nothing to act on.
 watch(
@@ -158,6 +162,7 @@ const groupDmSeed = computed(() => {
       :focus-search="ui.focusMemberSearch.value"
       :error="ui.actionError.value"
       :room-name="waddles.currentChannel.value?.name"
+      :waiting-room="waddles.currentChannel.value?.waitingRoom"
       :members="displayedMembers"
       :inferred-member-jids="inferredMemberJids"
       :member-state="displayedMemberState"

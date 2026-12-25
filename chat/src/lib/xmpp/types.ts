@@ -1,5 +1,6 @@
 import type { WaddleChannelType } from "@/lib/channel-types";
 import type { PinPermission } from "@/lib/chat-types";
+import type { WaitingRoomLevel } from "@/lib/waiting-room-level";
 import type { CallThreadAnchor, ExtensionAnnotation } from "@/lib/chat-ui";
 import type { TimestampSource } from "@/lib/timeline-timestamps";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "./extensions/encrypted-file";
@@ -580,6 +581,8 @@ export interface DiscoveredChannel {
    * can render the Pin action correctly under the `anyone`
    * policy without needing owner-config access. */
   pinPermission?: PinPermission;
+  /** Who waits before entering the room's calls; absent when the room does not say. */
+  waitingRoom?: WaitingRoomLevel;
   /** The room is archived: a meeting room closed to new activity, still readable. */
   archived?: boolean;
   /** Canonical domain of the server that hosts the room, for a room outside this deployment. */

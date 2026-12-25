@@ -1,5 +1,6 @@
 import { shallowRef } from "vue";
 import type { PinPermission } from "@/lib/chat-types";
+import type { WaitingRoomLevel } from "@/lib/waiting-room-level";
 import type { SafetyScores } from "@/lib/safety-scores/types";
 import type { TimestampSource } from "@/lib/timeline-timestamps";
 import type { EncryptedFileHash, WaddleEncryptedFile } from "@/lib/xmpp/extensions/encrypted-file";
@@ -461,6 +462,10 @@ export interface ChannelEditFormData extends MucAccessFormData {
    * through the GET-then-SET unchanged. Once the user picks an
    * option from the dialog, this carries that explicit choice. */
   pinPermission?: PinPermission;
+  /** Who waits before entering calls, read from the owner form. Absent where it is not offered. */
+  waitingRoom?: WaitingRoomLevel;
+  /** The level to save. Unset leaves the field out, and the room keeps its level. */
+  newWaitingRoom?: WaitingRoomLevel;
 }
 
 // ── XEP-0392 Consistent Color Generation ────────────────────────────

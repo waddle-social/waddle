@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
 import { BrowserXmppClient, type LiveDmMessage } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
@@ -132,23 +132,121 @@ describe("who waits, as its moderators see it (#1562)", () => {
     expect(shown()).toEqual([]);
   });
 
-  test("the list is hidden while nobody is in the call, and goes with the session", () => {
+  test("the list goes with the session", () => {
     const { client, notice, shown } = moderator();
-    const host = (active: boolean) => applyMucCallPresence({
-      from: `${ROOM}/ana`, presence_type: "available", muc_jid: "ana@example.com/web", muji: { preparing: false, active },
-    });
-    host(true);
     notice("knock-waiting");
-    host(false);
-    expect(shown()).toEqual([]);
-    // The call was only empty for a moment, and the room tells nobody twice.
-    host(true);
-    expect(shown()).toEqual([BOB]);
-
     forgetWaiters("ana@example.com/another-device");
     expect(shown()).toEqual([BOB]);
     forgetWaiters(client.fullJid);
     expect(shown()).toEqual([]);
+  });
+});
+
+describe("the list after nobody was in the call (#3780)", () => {
+  const inCall = (active: boolean) => applyMucCallPresence({
+    from: `${ROOM}/ana`, presence_type: "available", muc_jid: "ana@example.com/web", muji: { preparing: false, active },
+  });
+  /** A moderator whose room answers with who waits there now. */
+  function moderated(waiting: string[]) {
+    const room = commands(waiting);
+    const seen = moderator();
+    seen.client.callCommandTransport = () => room.xmpp;
+    inCall(true);
+    return { ...seen, ...room };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  test("a new huddle shows nobody who waited only for the previous one", async () => {
+    const { notice, shown, waiting } = moderated([BOB]);
+    notice("knock-waiting");
+    inCall(false);
+    expect(shown()).toEqual([]);
+    waiting.length = 0;
+    inCall(true);
+    expect(shown()).toEqual([]);
+    await settle();
+    expect(shown()).toEqual([]);
+  });
+
+  test("somebody who knocked while the call was empty does not outlive it", async () => {
+    const { notice, shown, waiting } = moderated([BOB]);
+    inCall(false);
+    notice("knock-waiting");
+    waiting.length = 0;
+    inCall(true);
+    // Not while the room is asked either, however long that takes.
+    expect(shown()).toEqual([]);
+    await settle();
+    expect(shown()).toEqual([]);
+  });
+
+  test("people who still wait are shown again, and only they", async () => {
+    const { notice, shown, sent } = moderated([EVE]);
+    notice("knock-waiting");
+    notice("knock-waiting", EVE);
+    inCall(false);
+    inCall(true);
+    expect(shown()).toEqual([]);
+    await settle();
+    expect(shown()).toEqual([EVE]);
+    // Reading the list answers nobody and leaves no session open.
+    expect(sent.map((xml) => /action="(\w+)"/.exec(xml)?.[1])).toEqual(["execute", "cancel"]);
+    expect(sent.every((xml) => xml.includes(`node="${ADMIT}"`) && xml.includes(`to="${ROOM}"`))).toBe(true);
+  });
+
+  test("a knock during the check stays, though the answer is older", async () => {
+    const { notice, shown, waiting } = moderated([]);
+    notice("knock-waiting");
+    inCall(false);
+    waiting.length = 0;
+    inCall(true);
+    notice("knock-waiting");
+    await settle();
+    expect(shown()).toEqual([BOB]);
+  });
+
+  test("an answer about the previous huddle does not fill the next one", async () => {
+    const { client, notice, shown, xmpp, waiting } = moderated([BOB]);
+    notice("knock-waiting");
+    const held = Promise.withResolvers<void>();
+    client.callCommandTransport = () => ({
+      async send_raw_iq(xml: string) {
+        const answer = await xmpp.send_raw_iq(xml);
+        await held.promise;
+        return answer;
+      },
+    });
+    inCall(false);
+    inCall(true);
+    await settle();
+    client.callCommandTransport = () => xmpp;
+    waiting.length = 0;
+    inCall(false);
+    inCall(true);
+    held.resolve();
+    await settle();
+    expect(shown()).toEqual([]);
+  });
+
+  test("a failed check is tried again and shows nobody until it is answered", async () => {
+    const { client, notice, shown, xmpp } = moderated([BOB]);
+    notice("knock-waiting");
+    let failures = 1;
+    client.callCommandTransport = () => ({
+      send_raw_iq: (xml: string) => failures-- > 0 ? Promise.reject(new Error("timeout")) : xmpp.send_raw_iq(xml),
+    });
+    jest.useFakeTimers();
+    try {
+      inCall(false);
+      inCall(true);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(shown()).toEqual([]);
+      jest.advanceTimersByTime(1_000);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(shown()).toEqual([BOB]);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });
 
