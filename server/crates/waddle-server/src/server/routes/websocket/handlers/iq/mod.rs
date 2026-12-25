@@ -109,6 +109,7 @@ mod link_preview_resolver;
 mod muc_admin;
 pub(crate) mod muc_admin_host_grant;
 mod muc_avatar;
+mod relay_credentials;
 // XEP-0045 §7.8.2 (#1248): the members-only mediated-invite auto-add in
 // `handlers::message::muc_invite` persists the granted membership with
 // the exact same tuple write the admin affiliation path uses.

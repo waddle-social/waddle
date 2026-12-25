@@ -369,6 +369,7 @@ pub async fn build_websocket_state_for_test(
                 direct_unregistered_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_terminate_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 muji_pre_dispatch_action_rate_limit: Arc::new(MujiActionRateLimit::with_defaults()),
+                turn_credential_rate_limit: Arc::new(waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TurnCredentialRateLimit::with_defaults()),
                 call_token_refresh_rate_limit: Arc::new(TerminateRateLimit::with_defaults()),
                 meeting_invitation_rate_limit: Arc::new(
                     MeetingInvitationRateLimit::with_defaults(),

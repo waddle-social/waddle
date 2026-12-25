@@ -4611,6 +4611,17 @@ impl SfuService for LiveKitSfu {
             .collect()
     }
 
+    fn may_join_media(&self, call_id: &CallId, identity: &Identity) -> bool {
+        self.direct_call_parties(call_id).contains(identity)
+            && (self.participant_last_minted_at(call_id, identity).is_some()
+                || self.calls.get(call_id).is_some_and(|entry| {
+                    entry
+                        .participants
+                        .get(identity)
+                        .is_some_and(|participant| participant.participant_sid.is_some())
+                }))
+    }
+
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
         self.calls
             .get(call_id)

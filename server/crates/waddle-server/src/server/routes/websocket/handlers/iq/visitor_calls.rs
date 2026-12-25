@@ -21,7 +21,7 @@
 //!   requests are, before a request costs the owner anything.
 //!
 //! Switching visitors off closes calls to new visitors. It removes nobody:
-//! a visitor in a call stays in it and can hang up, but cannot rejoin.
+//! a visitor in a call stays in it and can renew its relay credentials or hang up.
 //!
 //! An S2S stream never reaches this module: the mixer stays refused to the
 //! accounts of other servers (`s2s::route::reach`).
@@ -40,6 +40,7 @@ use waddle_xmpp::protocol::ConnectionPhase;
 use waddle_xmpp::telemetry::attributes::{CallSetupFailureReason, TenantLabel};
 use waddle_xmpp::telemetry::call::record_call_setup_rejected;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
+use waddle_xmpp::xep::xep0215::NS_EXT_DISCO;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::{Action, Jingle, SessionId};
 use xmpp_parsers::stanza_error::StanzaError;
@@ -99,6 +100,16 @@ pub(super) async fn answer(
     *iq.from_mut() = Some(Jid::from(sender.clone()));
     let answered = if iq.to() == Some(&Jid::from(calls_mixer_jid(owner.domain()))) {
         match &iq {
+            Iq::Get { payload, .. } | Iq::Set { payload, .. } if payload.ns() == NS_EXT_DISCO => {
+                return super::relay_credentials::answer(
+                    &iq,
+                    Some(sender),
+                    owner,
+                    state,
+                    conn_state,
+                )
+                .await;
+            }
             Iq::Get { payload, .. } if payload.is("query", DISCO_INFO_NS) => {
                 describe(&iq, owner, state)
             }

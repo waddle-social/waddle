@@ -1311,6 +1311,9 @@ async fn create_websocket_state(
     // See `waddle_xmpp::protocol` for the state-machine design; any IQ
     // namespace registered here short-circuits the legacy string-matching
     // path in `routes::websocket::handle_iq`.
+    let turn_credential_rate_limit = Arc::new(
+        waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TurnCredentialRateLimit::with_defaults(),
+    );
     let mut stanza_dispatcher = waddle_xmpp::protocol::StanzaDispatcher::new();
     waddle_xmpp::protocol::handlers::register_default_handlers(&mut stanza_dispatcher);
     waddle_xmpp::protocol::handlers::register_default_message_handlers(&mut stanza_dispatcher);
@@ -1404,6 +1407,7 @@ async fn create_websocket_state(
         waddle_xmpp::protocol::handlers::register_call_handlers(
             &mut stanza_dispatcher,
             Arc::clone(&sfu),
+            Arc::clone(&turn_credential_rate_limit),
         );
         sfu_service = Some(sfu);
         sfu_reconciler = Some(reconciler);
@@ -1927,6 +1931,7 @@ async fn create_websocket_state(
                 muji_pre_dispatch_action_rate_limit: Arc::new(
                     waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit::with_defaults(),
                 ),
+                turn_credential_rate_limit,
                 call_token_refresh_rate_limit: Arc::new(
                     waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit::with_defaults(),
                 ),

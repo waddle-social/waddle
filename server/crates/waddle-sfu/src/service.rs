@@ -269,6 +269,15 @@ pub trait SfuService: Send + Sync + 'static {
         self.participants_for_call(call_id)
     }
 
+    /// Whether `identity` is a current party of `call_id` that may join its
+    /// media: it holds a join token from this process, or the SFU showed it
+    /// in the call. The caller of an unanswered 1:1 call is a party without
+    /// either.
+    fn may_join_media(&self, call_id: &CallId, identity: &Identity) -> bool {
+        self.direct_call_parties(call_id).contains(identity)
+            && self.participant_last_minted_at(call_id, identity).is_some()
+    }
+
     /// Wall-clock instant `identity`'s CURRENT registration in
     /// `call_id` was recorded, or `None` when not registered (or when
     /// the implementation does not track registration times). The

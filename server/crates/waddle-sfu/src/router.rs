@@ -758,6 +758,11 @@ impl SfuService for SfuRouter {
             .unwrap_or_default()
     }
 
+    fn may_join_media(&self, call_id: &CallId, identity: &Identity) -> bool {
+        self.with_service(call_id, |sfu| sfu.may_join_media(call_id, identity))
+            .unwrap_or(false)
+    }
+
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
         self.with_service(call_id, |sfu| sfu.has_call_participant(call_id, identity))
             .unwrap_or(false)

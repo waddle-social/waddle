@@ -585,6 +585,53 @@ fn participant_last_minted_at_tracks_the_current_registration() {
 }
 
 #[test]
+fn a_registered_party_may_join_only_with_its_own_token() {
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let call = CallId::try_new("c-may-join-token").expect("call id");
+    let caller = fixture_identity("alice");
+    let callee = fixture_identity("bob");
+    let mint = |identity: &Identity| {
+        sfu.issue_join_token(
+            &MintGrant::unchecked(&call, identity),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("token issued")
+    };
+
+    // An invitation registers both parties and mints for the callee only.
+    mint(&callee);
+    sfu.register_call_participant(&call, &caller);
+    sfu.register_call_participant(&call, &callee);
+    assert!(!sfu.may_join_media(&call, &caller));
+    assert!(sfu.may_join_media(&call, &callee));
+
+    let accepted = mint(&caller);
+    assert!(sfu.may_join_media(&call, &caller));
+
+    // An accept that never reached the caller takes its token back.
+    sfu.revoke_issued_token(&call, &caller, &accepted.jti);
+    assert!(!sfu.may_join_media(&call, &caller));
+}
+
+#[test]
+fn a_participant_seen_in_the_call_may_join_without_a_token_from_this_process() {
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let call = CallId::try_new("c-may-join-observed").expect("call id");
+    let alice = fixture_identity("alice");
+    let observed = observed_sids(Some("RM_observed"), Some("PA_observed"));
+    assert!(!sfu.may_join_media(&call, &alice));
+
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &observed),
+        SidObservationDisposition::Applied
+    );
+    assert!(sfu.may_join_media(&call, &alice));
+
+    sfu.note_participant_left(&call, &alice, Some(&observed));
+    assert!(!sfu.may_join_media(&call, &alice));
+}
+
+#[test]
 fn issue_turn_credentials_yields_time_limited_pair() {
     let sfu = LiveKitSfu::try_new(fixture_config()).expect("LiveKitSfu init in test");
     let identity = fixture_identity("alice");
