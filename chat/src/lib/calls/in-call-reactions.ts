@@ -1,4 +1,5 @@
 import { atom } from "nanostores";
+import { bareJidKey, fullJidIdentityKey } from "@/lib/xmpp/jid";
 import type { CallState } from "./types";
 
 const IN_CALL_REACTION_TTL_MS = 2_400;
@@ -52,11 +53,32 @@ export function reduceInCallReactions(
   }
 }
 
-export function isInCallReactionForActiveCall(
+const graphemes = new Intl.Segmenter();
+/** The longest emoji has about ten scalars; one "character" can have hundreds. */
+const LONGEST_EMOJI = 12;
+
+function isOneEmoji(text: string): boolean {
+  // A digit, "#" or "✌" is an emoji only with the emoji selector or a skin tone.
+  return /^(?:\p{Emoji_Presentation}|\p{Emoji}[\uFE0F\p{Emoji_Modifier}])/u.test(text)
+    && [...text].length <= LONGEST_EMOJI
+    && [...graphemes.segment(text)].length === 1;
+}
+
+/**
+ * Show a reaction that arrived, if it is for the active call. A 1:1 call
+ * shares one sid with its peer's device. In a room's call each device makes
+ * its own sid, so there the room it came through says which call it is for.
+ */
+export function acceptInCallReaction(
   callState: CallState,
-  sid: string,
-): boolean {
-  return callState.phase === "active" && callState.sid === sid;
+  reaction: { sid: string; emoji: string; from: string; isGroupchat: boolean },
+): void {
+  const { sid, emoji, from, isGroupchat } = reaction;
+  if (callState.phase !== "active" || !isOneEmoji(emoji)) return;
+  const belongs = callState.kind === "muc"
+    ? isGroupchat && from.includes("/") && bareJidKey(from) === bareJidKey(callState.peer)
+    : !isGroupchat && sid === callState.sid && fullJidIdentityKey(from) === fullJidIdentityKey(callState.peer);
+  if (belongs) receiveInCallReaction({ sid: callState.sid, emoji, from });
 }
 
 export function activeInCallReactions(
