@@ -763,6 +763,16 @@ impl SfuService for SfuRouter {
             .unwrap_or(false)
     }
 
+    fn has_joined(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        occupant: OccupancySessionGeneration,
+    ) -> bool {
+        self.with_service(call_id, |sfu| sfu.has_joined(call_id, identity, occupant))
+            .unwrap_or(false)
+    }
+
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
         self.with_service(call_id, |sfu| sfu.has_call_participant(call_id, identity))
             .unwrap_or(false)

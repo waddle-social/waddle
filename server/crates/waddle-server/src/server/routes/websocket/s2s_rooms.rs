@@ -29,8 +29,10 @@
 //! are rebuilt from an allowlist before the room sees them
 //! ([`reduced_presence`], [`reduced_message`]): what is not named there
 //! does not reach the room's pipeline, whose handlers act on payloads. An
-//! occupant of another tenant of this process keeps its call marker, since
-//! it may join the room's call; one a stream brought does not.
+//! occupant of another tenant of this process keeps its call marker and its
+//! in-call markers, since it may join the room's call; one a stream brought
+//! does not. A room names what it lets through at XEP-0045's "#traffic" node
+//! ([`allowed_traffic`]).
 //!
 //! Which rooms a remote principal reaches follows XEP-0045 alone, as for a
 //! local account: every room but a group conversation of this
@@ -69,19 +71,25 @@ use waddle_xmpp::xep::xep0115::NS_CAPS;
 use waddle_xmpp::xep::xep0272::{Muji, MujiContent, NS_MUJI};
 use waddle_xmpp::xep::xep0308::NS_MESSAGE_CORRECT;
 use waddle_xmpp::xep::xep0333::NS_CHAT_MARKERS;
-use waddle_xmpp::xep::xep0372::{add_reference, extract_references_from_message, has_references};
+use waddle_xmpp::xep::xep0372::{
+    add_reference, extract_references_from_message, has_references, NS_REFERENCE,
+};
 use waddle_xmpp::xep::xep0424::NS_MESSAGE_RETRACT;
 use waddle_xmpp::xep::xep0428::NS_FALLBACK;
 use waddle_xmpp::xep::xep0444::NS_REACTIONS;
+use waddle_xmpp::xep::xep0447::NS_SFS;
 use waddle_xmpp::xep::xep0461::NS_REPLY;
 use waddle_xmpp::xep::xep0513::{
     extract_explicit_mentions, mentions_exceed_threshold_from_parts, DEFAULT_MENTIONS_COUNT,
 };
 use waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION;
+use waddle_xmpp::xep::xep_waddle_in_call::{
+    build_in_call_presence_state_element, NS_WADDLE_IN_CALL,
+};
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::presence::MucPresenceErrorKind;
 use waddle_xmpp_core::xmpp_uri::xmpp_uri;
-use xmpp_parsers::disco::{DiscoInfoResult, DiscoItemsQuery, DiscoItemsResult};
+use xmpp_parsers::disco::{DiscoInfoResult, DiscoItemsQuery, DiscoItemsResult, Feature};
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::message::{Message, MessageType};
 use xmpp_parsers::presence::{Presence, Type as PresenceType};
@@ -92,13 +100,14 @@ use super::frame::{ResponseBatch, ResponseFrame};
 use super::handlers::iq::visitor_calls;
 use super::handlers::iq::{
     muc_admin_for_remote, muc_disco_info_for_remote, muc_owner_or_moderation_for_remote,
-    muc_rooms_for_remote, page_listing,
+    muc_rooms_for_remote, page_listing, NODE_MUC_TRAFFIC,
 };
 use super::handlers::muc_voice::{decide_voice_form, VoiceDecision, VoiceSender};
 use super::handlers::presence::{
-    get_managed_channel_for_room, handle_muc_join_with_ordered_relay, handle_muc_leave,
-    host_grant_read_still_admitted_as, principal_witness, resolve_muc_room_archive_access_as,
-    try_handle_muc_presence_update, MucJoinRequest, PresenceNickAuthority, RoomArchiveAccess,
+    extract_in_call_presence_state, get_managed_channel_for_room,
+    handle_muc_join_with_ordered_relay, handle_muc_leave, host_grant_read_still_admitted_as,
+    principal_witness, resolve_muc_room_archive_access_as, try_handle_muc_presence_update,
+    MucJoinRequest, PresenceNickAuthority, RoomArchiveAccess,
 };
 use super::interpret_loop::build_interpret_deps;
 use super::room_standing::privilege_counts;
@@ -509,7 +518,7 @@ fn carried_muji(presence: &Presence) -> Result<Option<Element>, Box<StanzaError>
 /// A remote occupant's presence as the room sees it: its availability
 /// (`show`, `status`, `priority`), its entity capabilities (XEP-0115) and,
 /// for an attempt to enter, the bare `muc` element. Every other payload is
-/// dropped, as XEP-0045 §17.1.1 lets a service do: the presence extensions
+/// dropped, as XEP-0045 §18.1.1 lets a service do: the presence extensions
 /// of this deployment (calls, hats) carry meaning only for its own
 /// sessions, and a history request is not honoured.
 ///
@@ -519,7 +528,8 @@ fn carried_muji(presence: &Presence) -> Result<Option<Element>, Box<StanzaError>
 /// of the room's presence to follow a seat.
 ///
 /// An occupant of another tenant of this process also brings its XEP-0272
-/// `<muji/>`, rebuilt ([`carried_muji`]): it may join the room's call
+/// `<muji/>`, rebuilt ([`carried_muji`]), and with it its raised hand and
+/// its mute (`urn:waddle:in-call:0`): it may join the room's call
 /// (`handlers::iq::visitor_calls`). `Err` when it sent one the room cannot
 /// take, which must not pass for a presence without one: that is leaving
 /// the call.
@@ -572,9 +582,16 @@ fn reduced_presence(
         }
         reduced.payloads.push(carried.build());
     }
-    let co_hosted = matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted());
-    if co_hosted && presence.type_ == PresenceType::None {
-        reduced.payloads.extend(carried_muji(presence)?);
+    if co_hosted(evidence) && presence.type_ == PresenceType::None {
+        if let Some(muji) = carried_muji(presence)? {
+            reduced.payloads.push(muji);
+            let in_call = extract_in_call_presence_state(presence);
+            if !in_call.is_empty() {
+                reduced
+                    .payloads
+                    .push(build_in_call_presence_state_element(&in_call));
+            }
+        }
     }
     Ok(reduced)
 }
@@ -617,23 +634,49 @@ fn with_request_id(mut replies: Vec<Stanza>, id: Option<&str>) -> Vec<Stanza> {
 /// any payload the room's pipeline has not been reviewed to act on for a
 /// remote principal.
 fn carried_in_message(payload: &Element) -> bool {
-    payload.is("origin-id", waddle_xmpp_core::xep0359::NS_SID)
-        || payload.is("replace", NS_MESSAGE_CORRECT)
-        || payload.is("retract", NS_MESSAGE_RETRACT)
-        || payload.is("reactions", NS_REACTIONS)
-        || payload.is("reply", NS_REPLY)
-        || payload.is("fallback", NS_FALLBACK)
-        || file_sharing_carried(payload)
-        || (payload.ns() == NS_CHAT_MARKERS
-            && matches!(
-                payload.name(),
-                "markable" | "received" | "displayed" | "acknowledged"
-            ))
-        || (payload.ns() == NS_CHATSTATES
-            && matches!(
-                payload.name(),
-                "active" | "composing" | "paused" | "inactive" | "gone"
-            ))
+    MESSAGE_EXTENSIONS
+        .iter()
+        .any(|(ns, names)| payload.ns() == *ns && names.contains(&payload.name()))
+        && (payload.ns() != NS_SFS || file_sharing_carried(payload))
+}
+
+/// The elements [`carried_in_message`] lets through, by namespace.
+const MESSAGE_EXTENSIONS: [(&str, &[&str]); 9] = [
+    (waddle_xmpp_core::xep0359::NS_SID, &["origin-id"]),
+    (NS_MESSAGE_CORRECT, &["replace"]),
+    (NS_MESSAGE_RETRACT, &["retract"]),
+    (NS_REACTIONS, &["reactions"]),
+    (NS_REPLY, &["reply"]),
+    (NS_FALLBACK, &["fallback"]),
+    (NS_SFS, &["file-sharing"]),
+    (
+        NS_CHAT_MARKERS,
+        &["markable", "received", "displayed", "acknowledged"],
+    ),
+    (
+        NS_CHATSTATES,
+        &["active", "composing", "paused", "inactive", "gone"],
+    ),
+];
+
+/// The namespaces a room lets through from the asker `evidence` speaks for:
+/// those of [`reduced_presence`] and [`reduced_message`].
+fn allowed_traffic(evidence: PrincipalEvidence) -> Vec<Feature> {
+    let of_co_hosted: &[&str] = if co_hosted(evidence) {
+        &[NS_MUJI, NS_WADDLE_IN_CALL, NS_REFERENCE]
+    } else {
+        &[]
+    };
+    std::iter::once(NS_CAPS)
+        .chain(MESSAGE_EXTENSIONS.iter().map(|(ns, _)| *ns))
+        .chain(of_co_hosted.iter().copied())
+        .map(Feature::new)
+        .collect()
+}
+
+/// Whether the account is one of another tenant of this process.
+fn co_hosted(evidence: PrincipalEvidence) -> bool {
+    matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
 }
 
 /// The most a remote occupant's `file-sharing` payload may serialise to.
@@ -736,7 +779,7 @@ fn reduced_message(message: &Message, evidence: PrincipalEvidence) -> Option<Mes
             reduced.payloads.push(payload.clone());
         }
     }
-    if matches!(evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted()) {
+    if co_hosted(evidence) {
         carry_personal_mentions(message, &mut reduced);
     }
     let carried =
@@ -879,11 +922,13 @@ impl Asked<'_> {
         let Iq::Get { payload, .. } = iq else {
             return self.refuse(unavailable());
         };
-        // No node of the service or of a room is described to remote
-        // askers.
-        if payload.attr("node").is_some() {
-            return self.refuse(no_such_room());
-        }
+        // A room's allowed traffic is the one node described to remote
+        // askers, to those the room itself is described to.
+        let traffic = match payload.attr("node") {
+            None => false,
+            Some(NODE_MUC_TRAFFIC) if iq.to().is_some_and(|to| to.node().is_some()) => true,
+            Some(_) => return self.refuse(no_such_room()),
+        };
         let requester = self.request.principal.full();
         let answered = muc_disco_info_for_remote(self.state, iq, requester.as_ref()).await;
         let described = match answered {
@@ -899,8 +944,17 @@ impl Asked<'_> {
         let Some(mut described) = described else {
             return self.refuse(internal());
         };
+        if traffic {
+            let allowed = DiscoInfoResult {
+                node: Some(NODE_MUC_TRAFFIC.to_owned()),
+                identities: Vec::new(),
+                features: allowed_traffic(self.evidence),
+                extensions: Vec::new(),
+            };
+            return RoomReplies::of(vec![result(iq, Some(Element::from(allowed)))]);
+        }
         // Call controls are offered only to accounts of this process.
-        let visitor_calls = matches!(self.evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
+        let visitor_calls = co_hosted(self.evidence)
             && iq
                 .to()
                 .and_then(|to| self.state.tenant_of(&to.to_bare()))

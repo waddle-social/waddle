@@ -6,9 +6,11 @@
 //! replica received that webhook.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use tracing::{debug, warn};
 use waddle_sfu::{CallBindingId, CallId, SfuReconciler};
 
+use super::websocket::handlers::presence::show_held_marker;
 use super::websocket::WebSocketState;
 
 /// Consecutive reconciliation passes a LiveKit participant must be
@@ -60,7 +62,7 @@ const ROOM_ACTOR_ASK_TIMEOUT: std::time::Duration = waddle_xmpp::muc::ROOM_REGIS
 /// occupants, and an `UpdateParticipant` only for occupants LiveKit
 /// actually reports as connected. Both are idempotent.
 pub(super) async fn reconcile_voice_grants(
-    state: &WebSocketState,
+    state: &Arc<WebSocketState>,
     reconciler: &dyn SfuReconciler,
     non_occupant_streaks: &mut NonOccupantStreaks,
     includes: impl Fn(&CallId) -> bool,
@@ -186,6 +188,16 @@ pub(super) async fn reconcile_voice_grants(
             crate::server::routes::websocket::muc_call_sfu::apply_voice_grants_via_sfu(
                 &exact_sfu, &room_jid, &session, voice,
             );
+            // The backstop for a join report that was lost, or that another
+            // node received. A room that is slow to show it does so without
+            // this pass.
+            let shown = show_held_marker(state, room_jid.clone(), session.clone());
+            if tokio::time::timeout(ROOM_ACTOR_ASK_TIMEOUT, shown)
+                .await
+                .is_err()
+            {
+                warn!(room = %room_jid, "showing a held call marker outlasts the reconciliation pass");
+            }
         }
         for session in evict {
             // Require the observation across consecutive passes before

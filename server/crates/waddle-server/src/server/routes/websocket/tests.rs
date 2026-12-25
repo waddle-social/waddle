@@ -639,6 +639,18 @@ impl waddle_sfu::SfuService for RecordingSfu {
             .contains_key(&(call_id.clone(), identity.clone()))
     }
 
+    fn has_joined(
+        &self,
+        _: &waddle_sfu::CallId,
+        identity: &waddle_sfu::Identity,
+        _: waddle_xmpp_core::OccupancySessionGeneration,
+    ) -> bool {
+        self.participants
+            .lock()
+            .expect("recording lock")
+            .contains(identity)
+    }
+
     fn participant_occupant_session(
         &self,
         call_id: &waddle_sfu::CallId,

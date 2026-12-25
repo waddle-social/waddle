@@ -6,17 +6,16 @@
 //! `<status/>`, and the XEP-0272 `<muji xmlns='urn:xmpp:jingle:muji:0'/>`
 //! extension among them) — to every occupant.
 //!
-//! The Waddle-specific gain is that the Muji advertisement reaches
-//! other occupants in real time: clicking "voice call" in a channel
-//! now lights up the "N in call" chip across the room without any
-//! second discovery round-trip.
+//! A `<muji/>` with contents says its sender is in the room's call. The
+//! others see it once LiveKit has the sender there, which lights up the
+//! "N in call" chip across the room without a second discovery
+//! round-trip; until then the room holds it (`call_marker`).
 //!
-//! Persistence: the room actor snapshots the latest `<muji/>` state
-//! per occupant in `MucRoom.muji_state`. Later joiners pick that up
-//! via the join-replay path (`handle_muc_join` appends each
-//! occupant's stored `<muji/>` extension to the replayed presence),
-//! so a user who arrives ten seconds after the call started still
-//! sees the chip.
+//! Persistence: the room actor keeps the latest `<muji/>` of each session
+//! in `MucRoom.muji_state`. Later joiners pick up the ones the room shows
+//! via the join-replay path (`handle_muc_join` appends each occupant's
+//! `<muji/>` to the replayed presence), so a user who arrives ten seconds
+//! after the call started still sees the chip.
 //!
 //! Conformance:
 //! - XEP-0045 §5.1.3 / §7.7 — room reflects in-room presence
@@ -27,43 +26,35 @@
 //!   `waddle_xmpp::muc::build_occupant_presence_update` builder
 //!   (server replaces `from`, strips server-controlled
 //!   `<x xmlns='muc#user'>` / hats / occupant-id, then re-adds them
-//!   from the room's trusted occupant table), preserving the
-//!   client's `<muji/>` payload as a regular extension child.
+//!   from the room's trusted occupant table). Its `<muji/>` and
+//!   `<in-call/>` are the room's own record, not the client's payload.
 //! - XEP-0421 — occupant-id is regenerated from the server-known
 //!   bare JID, not echoed from the client.
 
 use jid::{BareJid, FullJid};
 use tracing::{debug, warn};
-use waddle_xmpp::muc::build_occupant_presence_update;
 use waddle_xmpp::muc::presence::NS_MUC;
 use waddle_xmpp::muc::room_actor::{
-    ClearMujiPresence, GuardedMujiPresenceOutcome, UpsertInCallState, UpsertMujiPresence,
-    UpsertMujiPresenceGuardedAsync,
+    ClearMujiPresence, GuardedMujiPresenceOutcome, MarkerAdmission, UpsertInCallState,
+    UpsertMujiPresence, UpsertMujiPresenceGuardedAsync,
 };
-use waddle_xmpp::xep::xep0167::MediaKind;
-use waddle_xmpp::xep::xep0272::{find_muji, Muji, NS_MUJI};
-use waddle_xmpp::xep::xep0421::OccupantIdentity;
+use waddle_xmpp::xep::xep0272::{Muji, NS_MUJI};
 use waddle_xmpp::xep::{
-    build_call_thread_anchor, build_hint_element, build_in_call_presence_state_element,
-    parse_in_call_presence_state, replace_presence_nickname, CallThreadAnchor, CallThreadKind,
-    CallThreadMedia, Hint, InCallPresenceState, NS_WADDLE_CALL_THREAD, NS_WADDLE_IN_CALL,
+    parse_in_call_presence_state, replace_presence_nickname, InCallPresenceState, NS_WADDLE_IN_CALL,
 };
 use waddle_xmpp::Stanza;
-use waddle_xmpp_core::mam::ThreadId;
 use waddle_xmpp_core::presence::MucPresenceErrorKind;
-use waddle_xmpp_core::xep0201::{build_thread_element, ThreadInfo, CLIENT_STANZA_NS};
-use waddle_xmpp_core::xep0359::{build_origin_id_element, NS_SID};
-use xmpp_parsers::jingle::SessionId;
-use xmpp_parsers::message::{Lang, Message, MessageType};
 use xmpp_parsers::presence::Presence;
 
 use super::super::super::{get_room_actor, stanza_to_xml};
+use super::call_marker::{
+    joined_check, previous_call_is_ending, start_call_thread, MarkerReflection,
+};
 use crate::server::routes::call_thread_end::CallThreadRoomGuard;
 use crate::server::routes::websocket::handlers::iq::errors::service_unavailable_iq_error;
 use crate::server::routes::websocket::handlers::iq::visitor_calls;
-use crate::server::routes::websocket::interpret_loop::build_interpret_deps;
 use crate::server::routes::websocket::waiting_room_gate::{admission_error, check_marker};
-use crate::server::routes::websocket::{ActiveCallThread, WebSocketState};
+use crate::server::routes::websocket::WebSocketState;
 
 /// Whose XEP-0172 `<nick/>` a reflected in-room presence carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +85,7 @@ pub(super) fn extract_muji(presence: &Presence) -> Option<Muji> {
 /// `<in-call xmlns='urn:waddle:in-call:0'>` child (#1029), defaulting to
 /// the lowered state when the child is absent or fails to parse — a
 /// missing/malformed marker is a cleared hand, not an error.
-pub(super) fn extract_in_call_presence_state(presence: &Presence) -> InCallPresenceState {
+pub(crate) fn extract_in_call_presence_state(presence: &Presence) -> InCallPresenceState {
     presence
         .payloads
         .iter()
@@ -117,48 +108,6 @@ pub(crate) fn is_muc_join_presence(presence: &Presence) -> bool {
 /// marks an occupant's update, never a fresh join.
 pub(super) fn is_plain_muc_join_presence(presence: &Presence) -> bool {
     is_muc_join_presence(presence) && extract_muji(presence).is_none()
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ReflectedMujiEntry<'a> {
-    owner_jid: &'a FullJid,
-    muji: Option<&'a Muji>,
-}
-
-fn muji_reflection_rank(muji: Option<&Muji>) -> u8 {
-    match muji {
-        None => 0,
-        Some(muji) if muji.is_empty() => 0,
-        Some(muji) if muji.is_active() => 2,
-        Some(_) => 1,
-    }
-}
-
-fn reflected_muji_entries<'a>(
-    sender_jid: &'a FullJid,
-    sender_muji: Option<&'a Muji>,
-    session_mujis: &'a [(FullJid, Muji)],
-) -> Vec<ReflectedMujiEntry<'a>> {
-    let mut entries = vec![ReflectedMujiEntry {
-        owner_jid: sender_jid,
-        muji: sender_muji,
-    }];
-    entries.extend(
-        session_mujis
-            .iter()
-            .filter(|(owner_jid, _)| owner_jid != sender_jid)
-            .map(|(owner_jid, muji)| ReflectedMujiEntry {
-                owner_jid,
-                muji: Some(muji),
-            }),
-    );
-    entries.sort_by_key(|entry| {
-        (
-            muji_reflection_rank(entry.muji),
-            entry.owner_jid.to_string(),
-        )
-    });
-    entries
 }
 
 /// Why a Muji update is refused: the gate cannot decide for the room now.
@@ -354,10 +303,23 @@ pub(crate) async fn try_handle_muc_presence_update(
     } else {
         None
     };
-    let _thread_guard = if durable_muji.is_some() {
-        Some(CallThreadRoomGuard::acquire(state, room_jid).await)
-    } else {
+    // XEP-0172: one name for every reflection; sibling sessions in it
+    // belong to the same account as the sender.
+    let mut stanza = incoming.clone();
+    if nick_authority == PresenceNickAuthority::LocalAccount {
+        let account = sender_jid.to_bare();
+        let name = state
+            .deps
+            .app_state
+            .account_display_names
+            .resolve(&state.db_of(&account), &account)
+            .await;
+        replace_presence_nickname(&mut stanza, name.as_deref());
+    }
+    let _thread_guard = if clears_muji_presence {
         None
+    } else {
+        Some(CallThreadRoomGuard::acquire(state, room_jid).await)
     };
     let outcome = match muji {
         Some(muji) => {
@@ -366,43 +328,44 @@ pub(crate) async fn try_handle_muc_presence_update(
                 occupant: Some(occupancy_session),
                 muji,
             };
-            if let Some((store, call_id)) = durable_muji.as_ref() {
-                let (store, call_id) = (store.clone(), call_id.clone());
-                match actor.ask(UpsertMujiPresenceGuardedAsync {
+            let fence = durable_muji.clone();
+            // Asked when the room takes the marker, so a join reported later
+            // finds the marker held.
+            let has_joined = joined_check(state, room_jid, sender_jid);
+            let unconfirmed = upsert.muji.is_active().then(|| Box::new(stanza.clone()));
+            let admitted = actor
+                .ask(UpsertMujiPresenceGuardedAsync {
                     upsert,
-                    authorize: Box::new(move || Box::pin(async move {
-                        match store.terminal_muji_pending(&call_id).await {
-                            Ok(pending) => !pending,
-                            Err(error) => {
-                                warn!(%error, "terminal Muji cleanup admission check failed");
-                                false
+                    authorize: Box::new(move || {
+                        Box::pin(async move {
+                            if let Some((store, call_id)) = fence {
+                                if previous_call_is_ending(&store, &call_id).await {
+                                    return MarkerAdmission::Refuse;
+                                }
                             }
-                        }
-                    })),
-                }).await {
-                    Ok(GuardedMujiPresenceOutcome::Applied(outcome)) => *outcome,
-                    Ok(GuardedMujiPresenceOutcome::Superseded) => return Some(Vec::new()),
-                    Ok(GuardedMujiPresenceOutcome::Refused) | Err(_) => {
-                        return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
-                    }
+                            match unconfirmed {
+                                Some(stanza) if !has_joined(occupancy_session) => {
+                                    MarkerAdmission::Hold(stanza)
+                                }
+                                _ => MarkerAdmission::Show,
+                            }
+                        })
+                    }),
+                })
+                .await;
+            match admitted {
+                Ok(GuardedMujiPresenceOutcome::Applied(outcome)) => *outcome,
+                // The sender WAS an occupant a moment ago (the admin-context
+                // check above): it was removed or superseded by a
+                // replacement in between, a handled no-op, never a rejoin
+                // (#1703).
+                Ok(GuardedMujiPresenceOutcome::Superseded) => return Some(Vec::new()),
+                Ok(GuardedMujiPresenceOutcome::Refused) => {
+                    return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
                 }
-            } else {
-                match actor.ask(upsert).await {
-                    Ok(Some(outcome)) => outcome,
-                    // The sender WAS an occupant a moment ago (the admin-context check
-                    // above): a `None` now means it was removed or superseded by a
-                    // replacement in between — a handled no-op, never a rejoin (#1703).
-                    Ok(None) => return Some(Vec::new()),
-                    Err(error) => {
-                        warn!(
-                            room = %room_jid,
-                            nick = %nick,
-                            sender = %sender_jid,
-                            error = ?error,
-                            "Failed to upsert MUC Muji presence; falling back to join path"
-                        );
-                        return None;
-                    }
+                Err(error) => {
+                    warn!(room = %room_jid, sender = %sender_jid, ?error, "room actor took no call marker");
+                    return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
                 }
             }
         }
@@ -511,137 +474,34 @@ pub(crate) async fn try_handle_muc_presence_update(
     // successor; do not acknowledge it or create a fresh thread. Keep the
     // lock until returning so the pending sweep still owns that state.
     if let Some((store, call_id)) = durable_muji.as_ref() {
-        if !matches!(store.terminal_muji_pending(call_id).await, Ok(false)) {
+        if previous_call_is_ending(store, call_id).await {
             return Some(terminal_muji_refusal(room_jid, nick, sender_jid));
         }
     }
 
-    let from_room_jid = room_jid
-        .clone()
-        .with_resource_str(&outcome.update.sender_nick)
-        .unwrap_or_else(|_| sender_jid.clone());
-    let reflected_entries = reflected_muji_entries(
-        sender_jid,
-        outcome.sender_muji.as_ref(),
-        &outcome.session_mujis,
-    );
-    // Gate the entire call-thread lifecycle on the room's tenant offering
-    // calls. The `active_call_started` flag comes from client-driven Muji
-    // presence, not the SFU; without this gate a tenant without calls would
-    // build, broadcast, and persist a call-thread anchor whose end path
-    // (`maybe_broadcast_call_thread_ended` / the `call_threads` registry)
-    // is itself SFU-gated — leaving a permanent call-thread row and a
-    // false Join affordance that can never be ended. Per #918,
-    // call-thread tracking is disabled where no SFU serves the room.
-    let room_serves_calls = state
-        .tenant_for_domain(room_jid.domain().as_str())
-        .is_some_and(|tenant| state.serves_calls(tenant.domain()));
-    let call_thread_anchor = if outcome.active_call_started && room_serves_calls {
-        build_call_thread_anchor_message(
-            room_jid,
-            &sender_jid.to_bare(),
-            outcome.active_muji.as_ref(),
-            &outcome.update.sender_nick,
-        )
+    let reflection = MarkerReflection {
+        room: room_jid,
+        sender: sender_jid,
+        stanza: &stanza,
+        outcome: &outcome,
+        sender_in_call: in_call_state,
+        in_call_sessions: &in_call_sessions,
+    };
+    // A held marker being shown finishes telling the room before its sender's
+    // leave is told (`show_held_marker`).
+    let leave_guard = if clears_muji_presence {
+        Some(CallThreadRoomGuard::acquire(state, room_jid).await)
     } else {
         None
     };
-
-    // XEP-0172: one name for every reflection; sibling sessions in the
-    // entries below belong to the same account as the sender.
-    let stamped_nick = match nick_authority {
-        PresenceNickAuthority::LocalAccount => {
-            let account = sender_jid.to_bare();
-            Some(
-                state
-                    .deps
-                    .app_state
-                    .account_display_names
-                    .resolve(&state.db_of(&account), &account)
-                    .await,
-            )
-        }
-        PresenceNickAuthority::Remote => None,
-    };
-
-    // Author the canonical presence the server will reflect. Built
-    // ONCE here, cloned per recipient for the self vs other status
-    // bit. `build_occupant_presence_update` clones the incoming
-    // stanza, strips server-trusted payloads (`muc#user`, hats,
-    // occupant-id), then re-adds them from the room actor's
-    // authoritative table — so a malicious client cannot inject
-    // bogus `<x xmlns='muc#user'>` items.
-    let mut responses = Vec::new();
-    let mut fanout_batches: Vec<(FullJid, Vec<Stanza>)> =
-        Vec::with_capacity(outcome.update.recipients.len());
-    for recipient in &outcome.update.recipients {
-        let mut recipient_stanzas = Vec::new();
-        for entry in &reflected_entries {
-            // XEP-0045 §7.1: sessions sharing the owner bare JID
-            // receive status-110 for that occupant presence. Muji
-            // preparing state remains resource-owned, so reflections
-            // use the exact session JID that owns each `<muji/>`.
-            let owner_bare = entry.owner_jid.to_bare();
-            let identity = OccupantIdentity {
-                bare_jid: &owner_bare,
-                real_jid: Some(entry.owner_jid),
-                secret: &state.deps.occupant_id_secret,
-                hats: &state.deps.app_state.server_hats,
-            };
-            let is_self = recipient.to_bare() == owner_bare;
-            let mut presence = build_occupant_presence_update(
-                incoming,
-                &from_room_jid,
-                recipient,
-                outcome.update.sender_affiliation,
-                outcome.update.sender_role,
-                waddle_xmpp::muc::MucPresenceStatus::new(is_self, false),
-                &identity,
-            );
-            if let Some(stamped_nick) = &stamped_nick {
-                replace_presence_nickname(&mut presence, stamped_nick.as_deref());
-            }
-
-            // Replace the client-authored `<muji/>` with the room
-            // actor's authoritative per-session state. A `None` entry
-            // is still the sender's exact clear marker; sibling Muji
-            // entries then preserve any remaining preparing/active
-            // state under their real full JID.
-            presence
-                .payloads
-                .retain(|payload| !(payload.name() == "muji" && payload.ns() == NS_MUJI));
-            if let Some(muji) = entry.muji {
-                presence.payloads.push(muji.to_element());
-            }
-
-            // Replace any client-authored `<in-call>` with the room
-            // actor's authoritative per-session state (raised hand / mute),
-            // so a sibling resource's presence is never stamped with
-            // another session's hand/mute (#1029/#1030). The element sits
-            // alongside `<muji>`.
-            presence.payloads.retain(|payload| {
-                !(payload.name() == "in-call" && payload.ns() == NS_WADDLE_IN_CALL)
-            });
-            if let Some((_, owner_state)) = in_call_sessions
-                .iter()
-                .find(|(jid, _)| jid == entry.owner_jid)
-            {
-                presence
-                    .payloads
-                    .push(build_in_call_presence_state_element(owner_state));
-            }
-
-            if recipient == sender_jid {
-                responses.push(stanza_to_xml(&Stanza::Presence(presence)));
-            } else {
-                recipient_stanzas.push(Stanza::Presence(presence));
-            }
-        }
-        if !recipient_stanzas.is_empty() {
-            fanout_batches.push((recipient.clone(), recipient_stanzas));
-        }
-    }
-    let _ = super::muc::fan_out_room_presences(state, room_jid, fanout_batches, |_| {}).await;
+    // Every other session is told before the call's start is announced.
+    reflection.tell_others(state).await;
+    drop(leave_guard);
+    let responses = reflection
+        .seen_by(state, sender_jid)
+        .into_iter()
+        .map(|presence| stanza_to_xml(&Stanza::Presence(presence)))
+        .collect();
 
     if clears_muji_presence {
         // The durable completion retry is persisted INSIDE
@@ -655,118 +515,8 @@ pub(crate) async fn try_handle_muc_presence_update(
         .await;
     }
 
-    if let Some(CallThreadAnchorMessage {
-        message: anchor,
-        thread_id,
-    }) = call_thread_anchor
-    {
-        let marker = anchor
-            .payloads
-            .iter()
-            .find(|payload| {
-                payload.name() == "call-thread" && payload.ns() == NS_WADDLE_CALL_THREAD
-            })
-            .and_then(|payload| waddle_xmpp::xep::parse_call_thread_anchor(payload).ok());
-        let anchor_origin_id = anchor
-            .payloads
-            .iter()
-            .find(|payload| payload.name() == "origin-id" && payload.ns() == NS_SID)
-            .and_then(|payload| payload.attr("id"))
-            .map(str::to_owned);
-        let deps = build_interpret_deps(state, None);
-        let _ = crate::server::routes::interpret::broadcast_room_system_message(
-            &deps,
-            room_jid.clone(),
-            Box::new(anchor),
-        )
-        .await;
-        // The anchor only exists when an SFU is configured (gated at the
-        // build site above), so no inner SFU check is needed here.
-        if let Some((anchor_origin_id, marker)) = anchor_origin_id.zip(marker) {
-            state.deps.protocol.call_threads.insert(
-                room_jid.clone(),
-                ActiveCallThread {
-                    anchor_origin_id,
-                    initiator: marker.initiator,
-                    media: marker.media,
-                    started: marker.started,
-                    thread_id: thread_id.as_str().to_owned(),
-                },
-            );
-        }
-    }
-
-    // Silence unused-import warning when feature flags trim the path.
-    let _ = find_muji;
+    start_call_thread(state, room_jid, sender_jid, &outcome).await;
     Some(responses)
-}
-
-/// A freshly-built call-thread anchor system message together with the
-/// `urn:waddle:threads:0` thread id it was assigned. The thread id is
-/// surfaced so the caller can register it in
-/// [`ActiveCallThread`](crate::server::routes::websocket::ActiveCallThread),
-/// correlating the later `<call-thread-ended/>` fastening back to the
-/// inbox/threads rows for this exact thread.
-struct CallThreadAnchorMessage {
-    message: Message,
-    thread_id: ThreadId,
-}
-
-/// Build the call-thread anchor system message. Returns `None` only in
-/// the impossible case that a freshly generated UUID is empty — handled
-/// without panicking so the no-`expect` hard rule holds; the caller then
-/// simply skips anchoring this call.
-fn build_call_thread_anchor_message(
-    room_jid: &BareJid,
-    initiator: &BareJid,
-    active_muji: Option<&Muji>,
-    initiator_nick: &str,
-) -> Option<CallThreadAnchorMessage> {
-    let thread_id = ThreadId::try_new(uuid::Uuid::new_v4().to_string())?;
-    let sid = SessionId(uuid::Uuid::new_v4().to_string());
-    let media = media_from_muji(active_muji);
-    let body = format!("{initiator_nick} started a call");
-    let mut message = Message::new(Some(jid::Jid::from(room_jid.clone())));
-    message.from = Some(jid::Jid::from(room_jid.clone()));
-    message.type_ = MessageType::Groupchat;
-    message.bodies.insert(Lang(String::new()), body);
-    let thread = ThreadInfo::root(thread_id.clone());
-    message
-        .payloads
-        .push(build_thread_element(&thread, CLIENT_STANZA_NS));
-    message
-        .payloads
-        .push(build_origin_id_element(&uuid::Uuid::new_v4().to_string()));
-    message
-        .payloads
-        .push(build_call_thread_anchor(&CallThreadAnchor {
-            kind: CallThreadKind::Muc,
-            sid,
-            media,
-            initiator: initiator.clone(),
-            started: chrono::Utc::now(),
-        }));
-    message.payloads.push(build_hint_element(Hint::Store));
-    Some(CallThreadAnchorMessage { message, thread_id })
-}
-
-fn media_from_muji(active_muji: Option<&Muji>) -> CallThreadMedia {
-    let mut media = CallThreadMedia {
-        audio: false,
-        video: false,
-    };
-    if let Some(muji) = active_muji {
-        for content in &muji.contents {
-            match content.media {
-                MediaKind::Audio => media.audio = true,
-                MediaKind::Video => media.video = true,
-            }
-        }
-    }
-    if !media.audio && !media.video {
-        media.audio = true;
-    }
-    media
 }
 
 #[cfg(test)]
@@ -809,21 +559,6 @@ mod tests {
         assert!(muji.is_active());
         assert_eq!(muji.contents.len(), 1);
         assert_eq!(muji.contents[0].name.0, "audio");
-    }
-
-    #[test]
-    fn media_from_muji_uses_typed_rtp_media_not_content_name() {
-        let xml = "<muji xmlns='urn:xmpp:jingle:muji:0'>\
-                     <content creator='initiator' name='0'>\
-                       <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='video'/>\
-                     </content>\
-                   </muji>";
-        let element: Element = xml.parse().expect("muji XML parses");
-        let muji = Muji::try_from(&element).expect("typed video Muji parses");
-        let media = media_from_muji(Some(&muji));
-
-        assert!(!media.audio);
-        assert!(media.video);
     }
 
     #[test]
@@ -883,56 +618,5 @@ mod tests {
         presence.payloads.push(muji);
         assert!(extract_muji(&presence).is_none());
         let _ = NS_MUJI; // import sanity
-    }
-
-    #[test]
-    fn reflected_muji_entries_preserve_sibling_preparing_after_sender_clear() {
-        let sender: FullJid = "alice@example.com/mobile".parse().expect("sender");
-        let sibling: FullJid = "alice@example.com/desktop".parse().expect("sibling");
-        let session_mujis = vec![(sibling.clone(), Muji::preparing())];
-        let entries = reflected_muji_entries(&sender, None, &session_mujis);
-
-        assert_eq!(entries.len(), 2);
-        assert!(
-            entries[0].owner_jid == &sender && entries[0].muji.is_none(),
-            "the sender's exact clear is emitted first"
-        );
-        assert!(
-            entries[1].owner_jid == &sibling
-                && entries[1]
-                    .muji
-                    .is_some_and(|muji| muji.preparing && !muji.is_active()),
-            "remaining sibling preparing state is preserved with its exact owner"
-        );
-    }
-
-    #[test]
-    fn reflected_muji_entries_preserve_sender_and_sibling_state() {
-        let sender: FullJid = "alice@example.com/mobile".parse().expect("sender");
-        let sibling: FullJid = "alice@example.com/desktop".parse().expect("sibling");
-        let preparing = Muji::preparing();
-        let active = extract_muji(&presence_with_muji_contents()).expect("active fixture parses");
-        let session_mujis = vec![(sender.clone(), preparing.clone()), (sibling, active)];
-        let entries = reflected_muji_entries(&sender, Some(&preparing), &session_mujis);
-
-        assert_eq!(entries.len(), 2);
-        assert!(entries[0].muji.is_some_and(|muji| muji.preparing));
-        assert!(entries[1].muji.is_some_and(Muji::is_active));
-    }
-
-    #[test]
-    fn reflected_muji_entries_emit_active_state_last_for_legacy_clients() {
-        let sender: FullJid = "alice@example.com/web".parse().expect("sender");
-        let sibling: FullJid = "alice@example.com/zphone".parse().expect("sibling");
-        let active = extract_muji(&presence_with_muji_contents()).expect("active fixture parses");
-        let preparing = Muji::preparing();
-        let session_mujis = vec![(sender.clone(), active.clone()), (sibling, preparing)];
-        let entries = reflected_muji_entries(&sender, Some(&active), &session_mujis);
-
-        assert_eq!(entries.len(), 2);
-        assert!(
-            entries.last().is_some_and(|entry| entry.muji.is_some_and(Muji::is_active)),
-            "the final same-nick stanza must carry active Muji so non-occupant-id clients do not settle on preparing"
-        );
     }
 }

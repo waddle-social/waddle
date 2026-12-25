@@ -168,7 +168,7 @@ pub(crate) async fn clear_terminal_muji_room(
         }
         match outcome {
             Ok(Some(ClearMujiPresenceOutcome::Updated(outcome))) => {
-                broadcast_muji_clear(state, room_jid, &session, &outcome);
+                broadcast_muji_clear(state, room_jid, &session, &outcome).await;
             }
             Ok(Some(ClearMujiPresenceOutcome::Superseded)) | Ok(None) => {}
             Err(_) => return WebhookEffectOutcome::Retryable("room_registry_lookup_failed"),
@@ -394,7 +394,7 @@ pub(crate) async fn clear_muji_presence_only_bound(
     }
     match clear {
         Ok(Some(ClearMujiPresenceOutcome::Updated(outcome))) => {
-            broadcast_muji_clear(state, room_jid, full_jid, &outcome);
+            broadcast_muji_clear(state, room_jid, full_jid, &outcome).await;
         }
         Ok(Some(ClearMujiPresenceOutcome::Superseded)) => return WebhookEffectOutcome::Stale,
         Ok(None) => {}
@@ -672,7 +672,7 @@ pub(crate) async fn clear_muji_presence_for_departure_bound(
         }
     };
 
-    broadcast_muji_clear(state, room_jid, full_jid, &outcome);
+    broadcast_muji_clear(state, room_jid, full_jid, &outcome).await;
     record_participant_left(
         state,
         room_jid,
@@ -820,12 +820,15 @@ fn session_superseded(
 
 /// Broadcast a server-originated Muji-presence clear to every remaining
 /// occupant of the room.
-pub(crate) fn broadcast_muji_clear(
+pub(crate) async fn broadcast_muji_clear(
     state: &WebSocketState,
     room_jid: &BareJid,
     leaving_real_jid: &FullJid,
     outcome: &MujiPresenceUpdateOutcome,
 ) {
+    // A held marker being shown finishes telling the room before its clear
+    // is told (`show_held_marker`).
+    let _guard = super::call_thread_end::CallThreadRoomGuard::acquire(state, room_jid).await;
     let from_room_jid = room_jid
         .clone()
         .with_resource_str(&outcome.update.sender_nick)

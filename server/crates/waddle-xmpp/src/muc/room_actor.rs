@@ -62,10 +62,11 @@ pub use occupancy_handlers::{
     ClearMujiPresenceOutcome, GetActiveMujiSessions, GuardedMujiPresenceOutcome,
     InCallPresenceUpdateOutcome, JoinAffiliationGrant, JoinPassword, JoinWithAffiliation,
     JoinWithAffiliationIfAdmitted, JoinerDomain, LeaveAttemptId, LeaveByRealJid, LeaveDisposition,
-    LeaveOrigin, LeaveSessionSelector, MujiPresenceUpdateOutcome, OccupancyOrder, PingSelfCheck,
-    PresenceUpdateData, ReconcileChannelBackedRoom, RecoveredOccupant, RecoveredSeating,
-    ResolverAffiliationSyncOutcome, SeedRecoveredOccupants, SyncResolverAffiliation,
-    UpsertInCallState, UpsertMujiPresence, UpsertMujiPresenceGuardedAsync,
+    LeaveOrigin, LeaveSessionSelector, MarkerAdmission, MujiPresenceUpdateOutcome, OccupancyOrder,
+    PingSelfCheck, PresenceUpdateData, ReconcileChannelBackedRoom, RecoveredOccupant,
+    RecoveredSeating, ResolverAffiliationSyncOutcome, SeedRecoveredOccupants, ShowHeldMarker,
+    ShownMarker, SyncResolverAffiliation, UpsertInCallState, UpsertMujiPresence,
+    UpsertMujiPresenceGuardedAsync,
 };
 pub use occupancy_record::ReportOccupancy;
 pub use waddle_xmpp_core::OccupancySessionGeneration;

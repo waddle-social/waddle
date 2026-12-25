@@ -5,14 +5,15 @@ use super::{
     build_spaces_metadata_form_for_requester_with_owners, chrono, command_name_by_boundary,
     community_service_features, debug, extension_command_metadata_form,
     extension_features_for_disco, extension_route_disco_node, extension_route_metadata_form,
-    get_managed_channel_for_room, get_room_actor, info, internal_server_error_iq_error, iq_to_xml,
-    is_muc_room_jid, item_not_found_iq_error, muc_room_features, muc_service_features,
-    parse_disco_info_query, pep_features, push_service_features, room_space_link,
-    server_affiliation_for_requester, space_affiliation_for_requester, space_details_from_node,
-    spaces_service_bare_jid, spaces_service_features, upload_service_features, warn, Affiliation,
-    BareJid, CommandBoundary, ConnectionPhase, Element, Feature, FullJid, GetSnapshot, Identity,
-    IqHandlerContext, RoomSpaceLink, Session, WebSocketState, DATA_FORMS_NS,
-    EXTENSION_COMMAND_FORM_TYPE, EXTENSION_ROUTE_FORM_TYPE, NODE_COMMANDS, NS_CHANNEL_SEARCH,
+    feature_not_implemented_iq_error, get_managed_channel_for_room, get_room_actor, info,
+    internal_server_error_iq_error, iq_to_xml, is_muc_room_jid, item_not_found_iq_error,
+    muc_room_features, muc_service_features, parse_disco_info_query, pep_features,
+    push_service_features, room_space_link, server_affiliation_for_requester,
+    space_affiliation_for_requester, space_details_from_node, spaces_service_bare_jid,
+    spaces_service_features, upload_service_features, warn, Affiliation, BareJid, CommandBoundary,
+    ConnectionPhase, Element, Feature, FullJid, GetSnapshot, Identity, IqHandlerContext,
+    RoomSpaceLink, Session, WebSocketState, DATA_FORMS_NS, EXTENSION_COMMAND_FORM_TYPE,
+    EXTENSION_ROUTE_FORM_TYPE, NODE_COMMANDS, NS_CHANNEL_SEARCH,
 };
 use crate::server::routes::websocket::ResolvedPrincipal;
 
@@ -23,6 +24,7 @@ pub(super) use calls_mixer::calls_mixer_info;
 mod community;
 mod extensions;
 mod muc;
+pub(crate) use muc::NODE_MUC_TRAFFIC;
 mod server_info;
 mod services;
 mod spaces;
@@ -282,6 +284,24 @@ pub(super) async fn handle_disco_info_iq(
 
     if let Some(response) = muc::handle_muc_disco_info(&request, state).await {
         info!(id = %ctx.id, target = %target, handler = "muc", "disco#info answered");
+        // XEP-0045 §18.1.1: a room lets every extension of a local session
+        // through but those it authors itself (its hats), which a list of
+        // what is allowed cannot say.
+        let asks_traffic = request.node == Some(NODE_MUC_TRAFFIC)
+            && request
+                .request_iq
+                .to()
+                .is_some_and(|to| to.node().is_some());
+        if asks_traffic && matches!(response, DiscoInfoResponse::Iq(_)) {
+            return disco_info_xml(DiscoInfoResponse::error(
+                request.id,
+                request.response_from,
+                request.response_to,
+                feature_not_implemented_iq_error(
+                    "The room keeps no list of the extensions its own accounts may send.",
+                ),
+            ));
+        }
         return disco_info_xml(response);
     }
 

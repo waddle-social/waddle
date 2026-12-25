@@ -4622,6 +4622,23 @@ impl SfuService for LiveKitSfu {
                 }))
     }
 
+    fn has_joined(
+        &self,
+        call_id: &CallId,
+        identity: &Identity,
+        occupant: OccupancySessionGeneration,
+    ) -> bool {
+        self.calls.get(call_id).is_some_and(|entry| {
+            entry.participants.get(identity).is_some_and(|participant| {
+                participant.participant_sid.is_some()
+                    && participant
+                        .media_generation
+                        .or(participant.occupant_session)
+                        .is_none_or(|bound| bound == occupant)
+            })
+        })
+    }
+
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {
         self.calls
             .get(call_id)
