@@ -24,7 +24,8 @@ import {
   type HomeAddresses,
   type RoomHost,
 } from "./remote-address";
-import { FIELD_ARCHIVED, FIELD_PIN_PERMISSION } from "./protocol-helpers";
+import { waitingRoomLevel } from "@/lib/waiting-room-level";
+import { FIELD_ARCHIVED, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM } from "./protocol-helpers";
 import { stanzaErrorContext } from "./stanza-error-context";
 
 const NS_FORUMS_0 = "urn:xmpp:forums:0";
@@ -546,6 +547,7 @@ export function applyDiscoInfoToChannel(
 ): DiscoveredChannel {
   const parentSpaceId = roomParentSpaceId(info, spacesServiceJid);
   const pinPermission = pinPermissionFromDiscoFields(info.fields);
+  const waitingRoom = waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM));
   return {
     ...room,
     channelType: channelTypeFromInfo(info),
@@ -553,6 +555,7 @@ export function applyDiscoInfoToChannel(
     ...(parentSpaceId ? { spaceId: parentSpaceId, standalone: false } : {}),
     ...(info.features.length ? { features: info.features } : {}),
     ...(pinPermission ? { pinPermission } : {}),
+    ...(waitingRoom ? { waitingRoom } : {}),
     ...(archivedFromDiscoFields(info.fields) ? { archived: true } : {}),
   };
 }

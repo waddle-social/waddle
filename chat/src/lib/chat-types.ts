@@ -1,3 +1,5 @@
+import type { WaitingRoomLevel } from "@/lib/waiting-room-level";
+
 export interface SpaceSummary {
   id: string;
   /** PubSub service that hosts the Space node; `id` is the node on this service. */
@@ -31,6 +33,8 @@ export interface ChannelSummary {
    * `{urn:waddle:roomconfig}pinpermission` field. Default
    * `admins-only`. */
   pinPermission?: PinPermission;
+  /** Who waits before entering the room's calls; absent when the room does not say. */
+  waitingRoom?: WaitingRoomLevel;
   /**
    * The room is archived: a meeting room closed to new messages, calls
    * and planning changes. It can still be opened and read.

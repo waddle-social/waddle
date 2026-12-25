@@ -5,6 +5,7 @@ import { X } from "lucide-vue-next";
 import { btn, iconbtn } from "styled-system/recipes";
 import { css } from "styled-system/css";
 import RoomAccessFields from "@/components/modals/RoomAccessFields.vue";
+import WaitingRoomLevelOptions from "@/components/modals/WaitingRoomLevelOptions.vue";
 import AppDialog from "@/components/ui/AppDialog.vue";
 import { dialogParts } from "@/ui/part-classes";
 import { formClasses as f } from "@/components/modals/form-classes";
@@ -110,6 +111,14 @@ const strong = css({ color: "fg", fontWeight: 700 });
         @update="$emit('update:form', { ...form, ...$event })"
       />
       <p v-else-if="accessError" :class="f.caption" role="status">{{ accessError }}</p>
+
+      <WaitingRoomLevelOptions
+        v-if="form.waitingRoom"
+        id-prefix="edit-channel"
+        label="Who waits before joining a huddle"
+        :value="form.newWaitingRoom ?? form.waitingRoom"
+        @choose="$emit('update:form', { ...form, newWaitingRoom: $event })"
+      />
 
       <!-- XEP-0503 Space membership: a PubSub publish against the
            Spaces service, applied by Save after the room's own edits.

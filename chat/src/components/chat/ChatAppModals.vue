@@ -158,6 +158,7 @@ const groupDmSeed = computed(() => {
       :focus-search="ui.focusMemberSearch.value"
       :error="ui.actionError.value"
       :room-name="waddles.currentChannel.value?.name"
+      :waiting-room="waddles.currentChannel.value?.waitingRoom"
       :members="displayedMembers"
       :inferred-member-jids="inferredMemberJids"
       :member-state="displayedMemberState"

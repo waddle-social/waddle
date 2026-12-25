@@ -1,5 +1,6 @@
 import type { WaddleClient } from "@waddle/xmpp-client-wasm";
 import type { PinPermission } from "@/lib/chat-types";
+import { waitingRoomLevel, type WaitingRoomLevel } from "@/lib/waiting-room-level";
 import { NS_AVATAR_METADATA, spaceImageItemId, type SpaceImageKind } from "./space-images";
 import { buildIqXml, type XmlElementSpec } from "./xml-build";
 
@@ -17,6 +18,8 @@ type HybridClient = Partial<WaddleClient> & {
 };
 
 export const FIELD_PIN_PERMISSION = "{urn:waddle:roomconfig}pinpermission";
+/** Who waits before entering the room's calls (`server/docs/specs/waiting-room-level.md`). */
+export const FIELD_WAITING_ROOM = "{urn:waddle:roomconfig}waitingroom";
 /**
  * Read-only field of a meeting room's metadata form: `1` once the room is
  * archived, closed to new activity (`urn:waddle:meeting:0`). No form sets it.
@@ -45,6 +48,8 @@ export interface MucRoomAccessSettings {
   membersOnly: boolean | null;
   /** The secret itself is never returned, only whether one is set. */
   passwordProtected: boolean | null;
+  /** Absent where the form does not offer the level. */
+  waitingRoom?: WaitingRoomLevel;
 }
 
 function boolField(value: string | undefined): boolean | null {
@@ -78,6 +83,8 @@ interface ConfigureMucRoomParams extends MucRoomAccessParams {
   removePassword?: boolean;
   /** #415: per-room pin permission. */
   pinPermission?: PinPermission;
+  /** Only for a room whose owner form offers the level. */
+  waitingRoom?: WaitingRoomLevel;
 }
 interface CreateSpaceNodeParams { nodeId?: string; name: string; description?: string; }
 interface PublishMucToSpaceParams { name: string; autojoin?: boolean; }
@@ -167,6 +174,7 @@ export async function fetchMucRoomAccess(client: HybridClient, roomJid: string):
     isPublic: boolField(form.get(FIELD_PUBLIC_ROOM)),
     membersOnly: boolField(form.get(FIELD_MEMBERS_ONLY)),
     passwordProtected: boolField(form.get(FIELD_PASSWORD_PROTECTED)),
+    waitingRoom: waitingRoomLevel(form.get(FIELD_WAITING_ROOM)),
   };
 }
 
@@ -186,6 +194,7 @@ export async function configureMucRoom(
   current.set(FIELD_ROOM_NAME, params.name);
   if (params.description !== undefined) current.set(FIELD_ROOM_DESC, params.description);
   if (params.pinPermission) current.set(FIELD_PIN_PERMISSION, params.pinPermission);
+  if (params.waitingRoom) current.set(FIELD_WAITING_ROOM, params.waitingRoom);
   for (const field of accessFields(params)) current.set(field.name, field.value);
   if (params.removePassword && !params.password?.trim()) {
     current.set(FIELD_PASSWORD_PROTECTED, "0");

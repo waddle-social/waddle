@@ -469,6 +469,7 @@ export function useWaddleDirectory(
         // non-owners get correct Pin action visibility without owner
         // affiliation.
         ...(c.pinPermission ? { pinPermission: c.pinPermission } : {}),
+        ...(c.waitingRoom ? { waitingRoom: c.waitingRoom } : {}),
         ...(c.archived ? { archived: true } : {}),
         ...(c.remoteHost ? { remoteHost: c.remoteHost } : {}),
         ...(c.hasLeft ? { hasLeft: true } : {}),
@@ -829,6 +830,7 @@ export function useWaddleDirectory(
         name: editChannelForm.value.name.trim(),
         description: editChannelForm.value.description.trim(),
         pinPermission: editChannelForm.value.pinPermission,
+        waitingRoom: editChannelForm.value.newWaitingRoom,
         ...mucAccessParams(editChannelForm.value),
         removePassword: editChannelForm.value.remove_password,
       });
@@ -861,6 +863,7 @@ export function useWaddleDirectory(
           ...(editChannelForm.value.pinPermission !== undefined
             ? { pinPermission: editChannelForm.value.pinPermission }
             : {}),
+          ...(editChannelForm.value.newWaitingRoom ? { waitingRoom: editChannelForm.value.newWaitingRoom } : {}),
         };
       }
       return true;
@@ -886,6 +889,7 @@ export function useWaddleDirectory(
     try {
       const access = await fetchMucRoomAccess(client, channel.jid);
       if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
+      editChannelForm.value = { ...editChannelForm.value, waitingRoom: access.waitingRoom, newWaitingRoom: undefined };
       if (access.isPublic === null) return;
       editChannelForm.value = {
         ...editChannelForm.value,
