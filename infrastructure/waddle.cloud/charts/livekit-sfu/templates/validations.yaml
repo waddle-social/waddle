@@ -1,4 +1,7 @@
-{{- $coturn := .Values.coturn -}}
+{{- $coturn := .Values.coturn | default dict -}}
+{{- if and $coturn.enabled (not $coturn.image) -}}
+{{- fail "coturn.enabled=true needs the chart's coturn defaults: helm upgrade --reuse-values leaves them out, use --reset-then-reuse-values or pass the values file" -}}
+{{- end -}}
 {{- $embedded := include "livekit-sfu.embeddedTurnEnabled" . -}}
 {{- if .Values.fullnameOverride -}}
 {{- fail "fullnameOverride is not supported: resource names are scoped to the release" -}}

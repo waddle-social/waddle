@@ -59,7 +59,7 @@ spec:
             - port: {{ $turn.udp_port | quote }}
               protocol: UDP
             {{- end }}
-    {{- if .Values.coturn.enabled }}
+    {{- if include "livekit-sfu.coturnEnabled" . }}
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
@@ -114,7 +114,7 @@ spec:
             - port: {{ . | quote }}
               protocol: TCP
     {{- end }}
-    {{- if .Values.coturn.enabled }}
+    {{- if include "livekit-sfu.coturnEnabled" . }}
     - toEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}

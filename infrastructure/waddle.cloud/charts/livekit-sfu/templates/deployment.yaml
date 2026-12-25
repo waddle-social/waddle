@@ -1,4 +1,5 @@
 {{- $apiKeysEnabled := or .Values.apiKeys.existingSecret (gt (len .Values.apiKeys.values) 0) -}}
+{{- $coturn := include "livekit-sfu.coturnEnabled" . -}}
 {{- $embedded := include "livekit-sfu.embeddedTurnEnabled" . -}}
 {{- $turnTLS := and $embedded (gt (int (.Values.livekit.turn.tls_port | default 0)) 0) -}}
 {{- $turnTLSSecret := and $turnTLS (not .Values.livekit.turn.external_tls) -}}
@@ -122,7 +123,7 @@ spec:
             {{- toYaml .Values.probes.liveness | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled .Values.coturn.enabled }}
+          {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled $coturn }}
           volumeMounts:
             {{- if $apiKeysEnabled }}
             - name: api-keys
@@ -134,7 +135,7 @@ spec:
               mountPath: {{ .Values.turn.mountPath }}
               readOnly: true
             {{- end }}
-            {{- if .Values.coturn.enabled }}
+            {{- if $coturn }}
             - name: coturn-auth
               mountPath: /etc/livekit/coturn
               readOnly: true
@@ -144,7 +145,7 @@ spec:
               mountPath: {{ .Values.tmpDir.mountPath }}
             {{- end }}
           {{- end }}
-      {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled .Values.coturn.enabled }}
+      {{- if or $apiKeysEnabled $turnTLSSecret .Values.tmpDir.enabled $coturn }}
       volumes:
         {{- if $apiKeysEnabled }}
         - name: api-keys
@@ -166,7 +167,7 @@ spec:
               - key: {{ .Values.turn.keyKey }}
                 path: {{ .Values.turn.keyKey }}
         {{- end }}
-        {{- if .Values.coturn.enabled }}
+        {{- if $coturn }}
         - name: coturn-auth
           secret:
             secretName: {{ .Values.coturn.auth.existingSecret | quote }}

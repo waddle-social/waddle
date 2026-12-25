@@ -5,7 +5,7 @@
 {{- if and .Values.webhook.enabled .Values.webhook.apiKey (gt (len .Values.webhook.urls) 0) -}}
 {{- $_ := set $config "webhook" (dict "api_key" .Values.webhook.apiKey "urls" .Values.webhook.urls) -}}
 {{- end -}}
-{{- if .Values.coturn.enabled -}}
+{{- if include "livekit-sfu.coturnEnabled" . -}}
 {{- $_ := set $config "turn" (dict "enabled" false) -}}
 {{- $servers := list -}}
 {{- range $protocol := list "udp" "tls" -}}

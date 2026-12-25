@@ -1,4 +1,4 @@
-{{- if .Values.coturn.enabled }}
+{{- if include "livekit-sfu.coturnEnabled" . }}
 {{- $coturn := .Values.coturn }}
 apiVersion: apps/v1
 kind: Deployment

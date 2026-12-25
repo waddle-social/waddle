@@ -152,12 +152,20 @@ app.kubernetes.io/version: {{ splitList "@" .Values.coturn.image.tag | first | q
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{/*
+Read coturn.enabled through this helper: a release upgraded with
+--reuse-values from a chart before 0.7.0 has no coturn values at all.
+*/}}
+{{- define "livekit-sfu.coturnEnabled" -}}
+{{- if (.Values.coturn | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
 {{- define "livekit-sfu.embeddedTurnEnabled" -}}
-{{- if and (not .Values.coturn.enabled) .Values.livekit.turn.enabled -}}true{{- end -}}
+{{- if and (not (include "livekit-sfu.coturnEnabled" .)) .Values.livekit.turn.enabled -}}true{{- end -}}
 {{- end -}}
 
 {{- define "livekit-sfu.turnSelectorLabels" -}}
-{{- if .Values.coturn.enabled -}}
+{{- if include "livekit-sfu.coturnEnabled" . -}}
 {{- include "livekit-sfu.coturn.selectorLabels" . -}}
 {{- else -}}
 {{- include "livekit-sfu.selectorLabels" . -}}

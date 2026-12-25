@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"io"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -82,6 +84,54 @@ func TestCoturnOffPreservesLivekitManifest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// `helm upgrade --reuse-values` renders a new chart with the previous
+// version's defaults. A release from before coturn then has no coturn values.
+func livekitChartWithoutCoturnDefaults(t *testing.T) string {
+	t.Helper()
+	chart := t.TempDir()
+	if err := os.CopyFS(chart, os.DirFS(livekitChartPath)); err != nil {
+		t.Fatalf("copy chart: %v", err)
+	}
+	values := readYAML[map[string]any](t, filepath.Join(livekitChartPath, "values.yaml"))
+	if _, exists := values["coturn"]; !exists {
+		t.Fatal("values.yaml has no coturn defaults to remove")
+	}
+	delete(values, "coturn")
+	raw, err := yaml.Marshal(values)
+	if err != nil {
+		t.Fatalf("marshal values: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(chart, "values.yaml"), raw, 0o600); err != nil {
+		t.Fatalf("write values: %v", err)
+	}
+	return chart
+}
+
+func TestLivekitUpgradeWithReusedValuesKeepsTheManifest(t *testing.T) {
+	want, err := renderLivekitChart(t)
+	if err != nil {
+		t.Fatalf("render: %v\n%s", err, want)
+	}
+	got, err := renderLivekitReleaseOf(t, livekitChartWithoutCoturnDefaults(t), "livekit-sfu", livekitBaselineArgs...)
+	if err != nil {
+		t.Fatalf("render without coturn defaults: %v\n%s", err, got)
+	}
+	if got != want {
+		t.Fatal("the manifest changes when the coturn defaults are missing")
+	}
+}
+
+func TestCoturnWithReusedValuesNamesTheRightUpgradeFlag(t *testing.T) {
+	args := append([]string{}, livekitBaselineArgs...)
+	for _, value := range coturnTestValues {
+		args = append(args, "--set", value)
+	}
+	out, err := renderLivekitReleaseOf(t, livekitChartWithoutCoturnDefaults(t), "livekit-sfu", args...)
+	if err == nil || !strings.Contains(out, "--reset-then-reuse-values") {
+		t.Fatalf("wanted a render error naming --reset-then-reuse-values, got %v\n%s", err, out)
 	}
 }
 

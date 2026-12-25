@@ -1,4 +1,4 @@
-{{- if .Values.coturn.enabled }}
+{{- if include "livekit-sfu.coturnEnabled" . }}
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
