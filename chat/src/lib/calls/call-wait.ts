@@ -4,8 +4,7 @@ import type { WasmMessage } from "@/lib/xmpp/wasm-types";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
 import { knock, readKnock, withdrawKnock, type KnockState } from "./call-knock";
-import { $callState } from "./call-store";
-import { callCacheSessionStorage } from "./call-token-storage-migration";
+import { $callInProgress } from "./call-in-progress";
 import { normalizeMucCallRoomJid } from "./muc-call-presence";
 import type { CallMedia } from "./types";
 
@@ -53,6 +52,8 @@ const WAIT_MS = 5 * 60_000;
 /** How long after its end an answer may take before we ask for it. */
 const ANSWER_GRACE_MS = 5_000;
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
+/** How often we look after a wait whose state or device is in doubt. */
+const LOOK_AGAIN_MS = 30_000;
 
 const OPEN_PHASES: ReadonlySet<CallWaitPhase> = new Set(["asking", "waiting"]);
 
@@ -61,22 +62,41 @@ let joinCall: JoinCall = async () => false;
 // Every change of the wait makes answers to older questions void.
 let generation = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
+// The waiting account's own connection, also while another one is on screen.
+let line: XmppSendIq | null = null;
+// When the wait that the room confirmed is over by our clock.
+let deadline: number | null = null;
 // A join that is refused right after we were let in must not knock for ever.
 let joiningAfterAdmission = false;
 let askedAfterAdmission = false;
 
-/** Whether we have asked to join this room's call and wait for the answer. */
-export function isWaitingFor(wait: CallWait | null, roomJid: string): boolean {
-  return !!wait && OPEN_PHASES.has(wait.phase) && wait.roomJid === normalizeMucCallRoomJid(roomJid);
+/** Whether this account has asked to join the room's call and waits for the answer. */
+export function isWaitingFor(
+  wait: CallWait | null,
+  roomJid: string,
+  selfJid: string | null | undefined,
+): boolean {
+  return !!wait
+    && OPEN_PHASES.has(wait.phase)
+    && wait.roomJid === normalizeMucCallRoomJid(roomJid)
+    && wait.account === bareJidKey(selfJid ?? "");
 }
 
 function move(next: CallWait | null): number {
-  if (timer) clearTimeout(timer);
-  timer = null;
+  schedule(null);
   generation += 1;
   $callWait.set(next);
-  if (!next || !OPEN_PHASES.has(next.phase)) store(null);
+  if (!next || !OPEN_PHASES.has(next.phase)) {
+    deadline = null;
+    store(null);
+  }
   return generation;
+}
+
+/** One timer at a time belongs to the wait. */
+function schedule(run: (() => void) | null, delay = 0): void {
+  if (timer) clearTimeout(timer);
+  timer = run && setTimeout(run, delay);
 }
 
 function end(phase: CallWaitPhase, detail?: string): void {
@@ -99,10 +119,12 @@ export async function askToJoin(
   if (!account) return;
   const previous = $callWait.get();
   // One wait at a time: asking elsewhere takes back the earlier knock.
-  if (previous && isWaitingFor(previous, previous.roomJid) && previous.roomJid !== roomJid) {
-    void takeBack(previous);
+  if (previous && OPEN_PHASES.has(previous.phase) && (previous.roomJid !== roomJid || previous.account !== account)) {
+    void takeBack(previous.roomJid);
   }
   connection = options;
+  line = options.getTransport();
+  deadline = null;
   joinCall = options.join;
   askedAfterAdmission = joiningAfterAdmission;
   move({ phase: "asking", account, roomJid, media: options.media });
@@ -114,20 +136,23 @@ export async function askAgain(): Promise<void> {
   const wait = $callWait.get();
   if (!wait || (wait.phase !== "unanswered" && wait.phase !== "failed")) return;
   askedAfterAdmission = false;
+  line = transportOf(wait.account) ?? line;
   move({ phase: "asking", account: wait.account, roomJid: wait.roomJid, media: wait.media });
   await ask(knock);
 }
 
-async function ask(question: typeof knock, attempt = 0): Promise<void> {
+type Answer = KnockState & { elsewhere?: boolean };
+type Question = (xmpp: XmppSendIq, room: string) => Promise<Answer>;
+
+async function ask(question: Question, attempt = 0): Promise<void> {
   const wait = $callWait.get();
-  if (!wait) return;
+  if (!wait || !OPEN_PHASES.has(wait.phase)) return;
   const asked = generation;
-  const transport = transportOf(wait.account);
   // Without a connection, session-ready asks again.
-  if (!transport) return;
-  let answer: KnockState;
+  if (!line) return;
+  let answer: Answer;
   try {
-    answer = await question(transport, wait.roomJid);
+    answer = await question(line, wait.roomJid);
   } catch (error) {
     if (asked !== generation) return;
     refused(error, question, attempt);
@@ -136,10 +161,10 @@ async function ask(question: typeof knock, attempt = 0): Promise<void> {
   if (asked === generation) settle(answer, wait);
 }
 
-function settle(answer: KnockState, wait: CallWait): void {
+function settle(answer: Answer, wait: CallWait): void {
   switch (answer.status) {
     case "waiting":
-      keepWaiting(wait, answer.expiresAt);
+      keepWaiting(wait, answer.expiresAt, answer.elsewhere);
       return;
     case "admitted":
       if (askedAfterAdmission) end("failed", "We couldn’t join the call. Try again.");
@@ -157,21 +182,50 @@ function settle(answer: KnockState, wait: CallWait): void {
   }
 }
 
-function keepWaiting(wait: CallWait, expiresAt: number): void {
+function keepWaiting(wait: CallWait, expiresAt: number, elsewhere = false): void {
   askedAfterAdmission = false;
   move({ phase: "waiting", account: wait.account, roomJid: wait.roomJid, media: wait.media });
   store({ account: wait.account, roomJid: wait.roomJid, media: wait.media, expiresAt });
   // This clock may differ from the server's, so the wait is bounded by both.
   const left = Math.min(Math.max(expiresAt - Date.now(), 0), WAIT_MS);
-  timer = setTimeout(() => void ask(readKnock), left + ANSWER_GRACE_MS);
+  deadline = Date.now() + left + ANSWER_GRACE_MS;
+  const next = left + ANSWER_GRACE_MS;
+  // The answer may go to an earlier connection, so do not rely on it.
+  schedule(() => void ask(lookAfterWait), elsewhere ? Math.min(next, LOOK_AGAIN_MS) : next);
 }
 
-function refused(error: unknown, question: typeof knock, attempt: number): void {
-  const { condition } = stanzaErrorContext(error);
+/**
+ * Read our knock. The answer goes to the device that knocked last, and this
+ * connection may be a new one: knocking while waiting only moves the wait
+ * here. A room that refuses to move it, as when the call is locked, still
+ * holds the wait.
+ */
+async function lookAfterWait(xmpp: XmppSendIq, room: string): Promise<Answer> {
+  const state = await readKnock(xmpp, room);
+  if (state.status !== "waiting") return state;
+  try {
+    return await knock(xmpp, room);
+  } catch (error) {
+    if (stanzaErrorContext(error).condition === "item-not-found") throw error;
+    return { ...state, elsewhere: true };
+  }
+}
+
+function refused(error: unknown, question: Question, attempt: number): void {
+  const { condition, errorType } = stanzaErrorContext(error);
+  if (condition === "item-not-found") {
+    end("ended");
+    return;
+  }
+  // No condition: the connection failed, or the room's answer was unreadable.
+  const passing = !condition || errorType === "wait";
+  if (passing && deadline !== null) {
+    // The room holds our wait, whatever this one question came to.
+    if (Date.now() < deadline) schedule(() => void ask(question, attempt + 1), RETRY_DELAYS_MS[attempt] ?? LOOK_AGAIN_MS);
+    else end("failed", "We couldn’t find out whether you were let in. Try again.");
+    return;
+  }
   switch (condition) {
-    case "item-not-found":
-      end("ended");
-      return;
     case "not-allowed":
       end("denied", "You can’t ask again during this call.");
       return;
@@ -181,9 +235,10 @@ function refused(error: unknown, question: typeof knock, attempt: number): void 
     case "resource-constraint":
       end("failed", "Too many people are waiting right now. Try again in a moment.");
       return;
-    case "forbidden":
-      end("failed", stanzaErrorText(error) ?? "You can’t join this call.");
-      return;
+  }
+  if (!passing) {
+    end("failed", stanzaErrorText(error) ?? "You can’t join this call.");
+    return;
   }
   // The room may still be loading, as after a server restart.
   const delay = RETRY_DELAYS_MS[attempt];
@@ -191,24 +246,19 @@ function refused(error: unknown, question: typeof knock, attempt: number): void 
     end("failed", "We couldn’t ask to join. Try again.");
     return;
   }
-  timer = setTimeout(() => void ask(question, attempt + 1), delay);
-}
-
-function callIsBusy(): boolean {
-  const { phase } = $callState.get();
-  return phase !== "idle" && phase !== "ended";
+  schedule(() => void ask(question, attempt + 1), delay);
 }
 
 /** Let in: straight into the call, unless another one is going on. */
 function enter(wait: CallWait): void {
-  if (callIsBusy() || !transportOf(wait.account)) end("admitted");
+  if ($callInProgress.get() || !transportOf(wait.account)) end("admitted");
   else void joinAdmitted();
 }
 
 /** Join after being let in. */
 export async function joinAdmitted(): Promise<void> {
   const wait = $callWait.get();
-  if (!wait || callIsBusy() || !transportOf(wait.account)) return;
+  if (!wait || $callInProgress.get() || !transportOf(wait.account)) return;
   move(null);
   joiningAfterAdmission = true;
   try {
@@ -222,7 +272,7 @@ export async function joinAdmitted(): Promise<void> {
 export function cancelCallWait(): void {
   const wait = $callWait.get();
   if (!wait) return;
-  if (OPEN_PHASES.has(wait.phase)) void takeBack(wait);
+  if (OPEN_PHASES.has(wait.phase)) void takeBack(wait.roomJid);
   move(null);
 }
 
@@ -231,38 +281,26 @@ export function clearCallWait(roomJid: string): void {
   if ($callWait.get()?.roomJid === normalizeMucCallRoomJid(roomJid)) move(null);
 }
 
-async function takeBack(wait: CallWait): Promise<void> {
-  const transport = transportOf(wait.account);
-  if (!transport) return;
+async function takeBack(roomJid: string): Promise<void> {
+  if (!line) return;
   try {
-    await withdrawKnock(transport, wait.roomJid);
+    await withdrawKnock(line, roomJid);
   } catch {
     // The knock runs out by itself, and its answer finds nobody waiting.
   }
 }
 
 /** A connection is ready: find out what became of the wait meanwhile. */
-export async function resumeCallWait(transport: XmppSendIq, selfFullJid: string): Promise<void> {
+export function resumeCallWait(transport: XmppSendIq, selfFullJid: string): void {
   const wait = $callWait.get();
-  if (!wait || !isWaitingFor(wait, wait.roomJid) || wait.account !== bareJidKey(selfFullJid)) return;
-  const asked = generation;
-  let answer: KnockState;
-  try {
-    answer = await readKnock(transport, wait.roomJid);
-    // The answer goes to the device that knocked last, and this connection
-    // may be a new one. Knocking while waiting only moves the wait here.
-    if (answer.status === "waiting" && asked === generation) answer = await knock(transport, wait.roomJid);
-  } catch (error) {
-    if (asked === generation) refused(error, knockIfStillWaiting, 0);
-    return;
-  }
-  if (asked === generation) settle(answer, wait);
-}
-
-/** {@link readKnock}, moving a wait that is still open to this device. */
-async function knockIfStillWaiting(transport: XmppSendIq, room: string): Promise<KnockState> {
-  const state = await readKnock(transport, room);
-  return state.status === "waiting" ? knock(transport, room) : state;
+  if (!wait || wait.account !== bareJidKey(selfFullJid)) return;
+  line = transport;
+  if (!OPEN_PHASES.has(wait.phase)) return;
+  // Questions on the earlier connection are void.
+  schedule(null);
+  generation += 1;
+  // A knock that the room never confirmed may not have reached it.
+  void ask(deadline === null ? knock : lookAfterWait);
 }
 
 /**
@@ -280,19 +318,19 @@ export function restoreCallWait(
     return;
   }
   connection = from;
+  deadline = wait.expiresAt + ANSWER_GRACE_MS;
   joinCall = () => join(wait.roomJid, wait.media);
   // Not `move`: it is the same wait, and its record stays until it is read.
   $callWait.set({ phase: "asking", account: wait.account, roomJid: wait.roomJid, media: wait.media });
   const transport = transportOf(wait.account);
   const self = from.getSelfFullJid();
-  if (transport && self) void resumeCallWait(transport, self);
+  if (transport && self) resumeCallWait(transport, self);
 }
 
 function store(wait: StoredWait | null): void {
   try {
-    const storage = callCacheSessionStorage(STORAGE_KEY);
-    if (wait) storage?.setItem(STORAGE_KEY, JSON.stringify(wait));
-    else storage?.removeItem(STORAGE_KEY);
+    if (wait) window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(wait));
+    else window.sessionStorage.removeItem(STORAGE_KEY);
   } catch {
     // Without storage, a reload forgets the wait and the knock runs out.
   }
@@ -300,7 +338,7 @@ function store(wait: StoredWait | null): void {
 
 function readStored(): StoredWait | null {
   try {
-    const value: unknown = JSON.parse(callCacheSessionStorage(STORAGE_KEY)?.getItem(STORAGE_KEY) ?? "null");
+    const value: unknown = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? "null");
     if (typeof value !== "object" || value === null) return null;
     const { account, roomJid, media, expiresAt } = value as Partial<StoredWait>;
     if (typeof account !== "string" || typeof roomJid !== "string" || typeof expiresAt !== "number") return null;
@@ -331,9 +369,12 @@ export function consumeAdmissionNotice(message: WasmMessage, selfFullJid: string
     message.message_type !== "normal"
     || message.carbon
     || fullJidIdentityKey(message.to) !== fullJidIdentityKey(selfFullJid)
-    || !isWaitingFor(wait, message.from)
-    || wait?.account !== bareJidKey(selfFullJid)
+    || !wait
+    || wait.roomJid !== normalizeMucCallRoomJid(message.from)
+    || wait.account !== bareJidKey(selfFullJid)
   ) return true;
+  // Let in, but not yet joined: only the end of the call still matters.
+  if (!OPEN_PHASES.has(wait.phase) && !(wait.phase === "admitted" && outcome === "ended")) return true;
   // The answer to the knock already says that we wait, and until when.
   if (outcome === "waiting") return true;
   if (outcome === "granted") enter(wait);

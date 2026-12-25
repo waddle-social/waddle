@@ -73,11 +73,14 @@ describe("the card of somebody who waits (#1563)", () => {
     const html = await render("ConversationCallBanner", props);
     expect(html).toContain("waiting to be let in");
     expect(html).not.toContain('aria-label="Join team huddle"');
+    // Another of our accounts in the same room is not the one that waits.
+    expect(await render("ConversationCallBanner", { ...props, selfFullJid: "carol@example.com/web" }))
+      .toContain('aria-label="Join team huddle"');
   });
 });
 
 describe("the moderators' list (#1562)", () => {
-  const bob = { self: SELF, roomJid: ROOM, account: "bob@other.example", since: 0 };
+  const bob = { self: SELF, roomJid: ROOM, account: "bob@other.example" };
 
   test("names the account beside the chosen name and labels each answer", async () => {
     setOwnRoomRole(ROOM, "moderator");

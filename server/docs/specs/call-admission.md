@@ -221,11 +221,14 @@ the end of the call.
 - `admission-granted` starts an ordinary join, without moving the person to the
   room. During another call the client offers the join instead.
 - After a reconnect or a reload the client reads its knock. If it still waits, it
-  knocks again, which moves the wait to the new connection. It also reads the
-  knock when the wait should have run out and no notice came.
+  knocks again, which moves the wait to the new connection. If the room refuses
+  that, as while the call is locked, the wait goes on and the client looks again
+  every 30 seconds. It also reads the knock when the wait should have run out and
+  no notice came.
 - **Answering (#1562).** The list is built from `knock-waiting` and `knock-closed`,
   and is shown only while the room gives the device the role `moderator`. It is
-  emptied when the call ends and on a new session, after which the rooms tell it again.
+  hidden while nobody is in the call, and emptied on a new session, after which the
+  rooms tell it again.
   An answer runs the command and picks the option whose label is the account.
 
 ## Before the gate ships

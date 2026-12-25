@@ -135,7 +135,7 @@ export function seedCallPreview(c: ChatAppController, screen: string) {
       void c.selectChannel("design");
       $callWaiters.set(["bob@other.example", "margaret.hamilton@a-rather-long-community-name.example", "eve@waddle.test", "mika@waddle.test", "ola@other.example"]
         .slice(0, Number(q.get("people") ?? 2))
-        .map((account) => ({ self: SELF, roomJid: room("design"), account, since: Date.now() })));
+        .map((account) => ({ self: SELF, roomJid: room("design"), account })));
       break;
     case "call-incoming":
       $callState.set({ phase: "incoming", from: full("linus"), sid: "pv-in", media });

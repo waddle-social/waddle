@@ -1,4 +1,3 @@
-import { atom } from "nanostores";
 import {
   $callState,
   beginMucCall,
@@ -19,12 +18,10 @@ import {
 import type { CallMedia } from "./types";
 import type { CallWireSender } from "./outbound";
 import { reportFailedCallAttempt } from "./call-lifecycle-telemetry";
+import { $startingRoomCalls } from "./call-in-progress";
 import { knockRequired } from "./call-knock";
 import { askToJoin, clearCallWait } from "./call-wait";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
-
-// Joining the room can take place before the call enters muc-pending.
-export const $startingRoomCalls = atom(0);
 
 type MucCallStartActionOptions = {
   roomJid: string;

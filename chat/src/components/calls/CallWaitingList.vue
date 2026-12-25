@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useTemplateRef } from "vue";
+import { computed, nextTick, ref, useTemplateRef, watch } from "vue";
 import { useStore } from "@nanostores/vue";
 import { ChevronDown, ChevronUp } from "lucide-vue-next";
 import { css, cx } from "styled-system/css";
@@ -40,10 +40,14 @@ const rows = computed(() =>
   })));
 const title = computed(() =>
   rows.value.length === 1 ? "1 person is waiting" : `${rows.value.length} people are waiting`);
-const announcement = computed(() => {
-  const latest = rows.value.at(-1);
-  return latest ? `${latest.name} is waiting to join the huddle in ${latest.room}.` : "";
-});
+// Announces who came, never who was already there when somebody else left.
+const announcement = ref("");
+watch(rows, (now, before) => {
+  const known = new Set(before?.map(({ key }) => key));
+  const latest = now.findLast(({ key }) => !known.has(key));
+  if (latest) announcement.value = `${latest.name} is waiting to join the huddle in ${latest.room}.`;
+  else if (now.length === 0) announcement.value = "";
+}, { immediate: true });
 
 async function answer(waiter: CallWaiter, choice: WaitAnswer): Promise<void> {
   const transport = connectionStore.client?.callCommandTransport();

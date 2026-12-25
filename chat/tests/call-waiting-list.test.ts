@@ -132,7 +132,7 @@ describe("who waits, as its moderators see it (#1562)", () => {
     expect(shown()).toEqual([]);
   });
 
-  test("the list goes with the call and with the connection", () => {
+  test("the list is hidden while nobody is in the call, and goes with the session", () => {
     const { client, notice, shown } = moderator();
     const host = (active: boolean) => applyMucCallPresence({
       from: `${ROOM}/ana`, presence_type: "available", muc_jid: "ana@example.com/web", muji: { preparing: false, active },
@@ -141,8 +141,10 @@ describe("who waits, as its moderators see it (#1562)", () => {
     notice("knock-waiting");
     host(false);
     expect(shown()).toEqual([]);
+    // The call was only empty for a moment, and the room tells nobody twice.
+    host(true);
+    expect(shown()).toEqual([BOB]);
 
-    notice("knock-waiting");
     forgetWaiters("ana@example.com/another-device");
     expect(shown()).toEqual([BOB]);
     forgetWaiters(client.fullJid);

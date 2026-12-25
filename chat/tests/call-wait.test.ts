@@ -5,6 +5,7 @@ import type { WasmMessage, WasmPresence } from "../src/lib/xmpp/wasm-types";
 import { nullResumePersistence } from "../src/lib/xmpp/resume-persistence";
 import { $callState, $lastCallError, applyCallEvent, clearCallState, clearLastCallError, type RawIqSender } from "../src/lib/calls/call-store";
 import { $callWait, askAgain, cancelCallWait, joinAdmitted, restoreCallWait, resumeCallWait } from "../src/lib/calls/call-wait";
+import { $startingRoomCalls } from "../src/lib/calls/call-in-progress";
 import { startMucCallAction } from "../src/lib/calls/muc-call-actions";
 import { clearMucCallParticipants } from "../src/lib/calls/muc-call-presence";
 import type { CallMedia } from "../src/lib/calls/types";
@@ -31,10 +32,12 @@ const inFiveMinutes = () => new Date(Date.now() + 300_000).toISOString().replace
 const state = (status: string) =>
   `<iq xmlns="jabber:client" type="result" from="${ROOM}"><knock xmlns="${NS}" status="${status}"${
     status === "waiting" ? ` expires="${inFiveMinutes()}"` : ""}/></iq>`;
-const stanzaError = (condition: string, text?: string) => Object.assign(new Error(condition), { condition, text });
+const stanzaError = (condition: string, text?: string, errorType = "cancel") =>
+  Object.assign(new Error(condition), { condition, text, errorType });
 
 /** A room whose waiting room holds us until `open` is set. */
-function heldAt(answers: { set?: () => string; get?: () => string } = {}) {
+type Reply = () => string | Promise<string>;
+function heldAt(answers: { set?: Reply; get?: Reply } = {}) {
   const client = new BrowserXmppClient(session, nullResumePersistence);
   const room = { onScreen: null as string | null, open: false, locked: false, sent: [] as string[], joins: 0, answers };
   const presence = (value: Partial<WasmPresence>) =>
@@ -208,6 +211,57 @@ describe("waiting to be let into a room call (#1563)", () => {
     expect(room.joins).toBe(1);
   });
 
+  test("being let in while another join is starting offers this one", async () => {
+    const { room, notice } = await waiting();
+    room.open = true;
+    $startingRoomCalls.set(1);
+    try {
+      notice("admission-granted");
+      await settled();
+      expect($callWait.get()?.phase).toBe("admitted");
+      expect(room.joins).toBe(0);
+      // The call it was for may end before the person joins.
+      notice("admission-call-ended");
+      expect($callWait.get()?.phase).toBe("ended");
+    } finally {
+      $startingRoomCalls.set(0);
+    }
+  });
+
+  test("an answer that arrives after the wait was cancelled changes nothing", async () => {
+    let reply: (xml: string) => void = () => undefined;
+    await waiting({ set: () => new Promise((resolve) => { reply = resolve; }) });
+    expect($callWait.get()?.phase).toBe("asking");
+    cancelCallWait();
+    reply(state("waiting"));
+    await settled();
+    expect($callWait.get()).toBeNull();
+  });
+
+  test("a notice wins over an older answer that is still on its way", async () => {
+    let reply: (xml: string) => void = () => undefined;
+    const { notice } = await waiting({ set: () => new Promise((resolve) => { reply = resolve; }) });
+    notice("admission-denied");
+    reply(state("waiting"));
+    await settled();
+    expect($callWait.get()?.phase).toBe("denied");
+  });
+
+  test("somebody who may not enter the room reads why, without retries", async () => {
+    const { room } = await waiting({ set: () => { throw stanzaError("registration-required", "Members only.", "auth"); } });
+    expect($callWait.get()).toMatchObject({ phase: "failed", detail: "Members only." });
+    expect(room.sent).toHaveLength(1);
+  });
+
+  test("asking with another account takes back the first one's knock on its own connection", async () => {
+    const { room, join } = await waiting();
+    room.onScreen = "carol@example.com/web";
+    await join();
+    await settled();
+    expect(room.sent.filter((xml) => xml.includes("<withdraw"))).toHaveLength(1);
+    expect($callWait.get()).toMatchObject({ phase: "waiting", account: "carol@example.com" });
+  });
+
   test.each([
     ["admission-denied", "denied"],
     ["admission-unanswered", "unanswered"],
@@ -226,6 +280,7 @@ describe("waiting to be let into a room call (#1563)", () => {
     notice("admission-denied", { to: "bob@example.com/phone" });
     notice("admission-denied", { carbon: { received: true } as WasmMessage["carbon"] });
     notice("admission-denied", { message_type: "chat" });
+    notice("admission-denied", { from: `${ROOM}/mallory` });
     expect($callWait.get()?.phase).toBe("waiting");
   });
 
@@ -251,13 +306,13 @@ describe("waiting to be let into a room call (#1563)", () => {
   });
 
   test.each([
-    ["item-not-found", "ended"],
-    ["not-allowed", "denied"],
-    ["policy-violation", "failed"],
-    ["resource-constraint", "failed"],
-    ["forbidden", "failed"],
-  ] as const)("a knock refused with %s ends as %s", async (condition, phase) => {
-    await waiting({ set: () => { throw stanzaError(condition, "The call is locked."); } });
+    ["item-not-found", "ended", "cancel"],
+    ["not-allowed", "denied", "cancel"],
+    ["policy-violation", "failed", "wait"],
+    ["resource-constraint", "failed", "wait"],
+    ["forbidden", "failed", "auth"],
+  ] as const)("a knock refused with %s ends as %s", async (condition, phase, errorType) => {
+    await waiting({ set: () => { throw stanzaError(condition, "The call is locked.", errorType); } });
     expect($callWait.get()?.phase).toBe(phase);
   });
 
@@ -288,7 +343,8 @@ describe("waiting to be let into a room call (#1563)", () => {
 describe("a waiting person's connection", () => {
   test("a reconnect moves an open wait to the new connection", async () => {
     const { room, sender, client } = await waiting();
-    await resumeCallWait(sender, client.fullJid);
+    resumeCallWait(sender, client.fullJid);
+    await settled();
     expect(room.sent.map((xml) => /type="(\w+)"/.exec(xml)?.[1])).toEqual(["set", "get", "set"]);
     expect($callWait.get()?.phase).toBe("waiting");
   });
@@ -298,7 +354,7 @@ describe("a waiting person's connection", () => {
     async (status, phase) => {
       const { room, sender, client } = await waiting({ get: () => state(status) });
       room.open = true;
-      await resumeCallWait(sender, client.fullJid);
+      resumeCallWait(sender, client.fullJid);
       await settled();
       await settled();
       expect($callWait.get()?.phase ?? null).toBe(phase);
@@ -308,7 +364,8 @@ describe("a waiting person's connection", () => {
 
   test("another account's connection leaves the wait alone", async () => {
     const { room, sender } = await waiting();
-    await resumeCallWait(sender, "carol@example.com/web");
+    resumeCallWait(sender, "carol@example.com/web");
+    await settled();
     expect(room.sent).toHaveLength(1);
   });
 
@@ -319,11 +376,12 @@ describe("a waiting person's connection", () => {
       const { sender, client } = await waiting({
         get: () => {
           tries += 1;
-          if (tries === 1) throw stanzaError("service-unavailable");
+          if (tries === 1) throw stanzaError("service-unavailable", undefined, "wait");
           return state("denied");
         },
       });
-      await resumeCallWait(sender, client.fullJid);
+      resumeCallWait(sender, client.fullJid);
+      await settled();
       expect($callWait.get()?.phase).toBe("waiting");
       jest.advanceTimersByTime(1_000);
       await settled();
@@ -331,6 +389,79 @@ describe("a waiting person's connection", () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  test.each([
+    ["the call is locked meanwhile", "forbidden", "auth"],
+    ["the account sent too many requests", "policy-violation", "wait"],
+  ])("the room still holds the wait when %s", async (_why, condition, errorType) => {
+    jest.useFakeTimers();
+    try {
+      const { room, sender, client } = await waiting();
+      room.answers.set = () => { throw stanzaError(condition, "No.", errorType); };
+      resumeCallWait(sender, client.fullJid);
+      await settled();
+      expect($callWait.get()?.phase).toBe("waiting");
+
+      // Its answer may go to the lost connection, so we look for it soon.
+      room.open = true;
+      room.answers.get = () => state("admitted");
+      jest.advanceTimersByTime(30_000);
+      await settled();
+      await settled();
+      expect($callState.get()).toMatchObject({ phase: "active", peer: ROOM });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("an outage longer than the quick retries does not end a wait the room holds", async () => {
+    jest.useFakeTimers();
+    try {
+      const { room, sender, client } = await waiting();
+      room.answers.get = () => { throw stanzaError("service-unavailable", undefined, "wait"); };
+      resumeCallWait(sender, client.fullJid);
+      for (const delay of [1_000, 2_000, 4_000, 8_000, 30_000]) {
+        await settled();
+        jest.advanceTimersByTime(delay);
+      }
+      await settled();
+      expect($callWait.get()?.phase).toBe("waiting");
+      room.answers.get = () => state("denied");
+      jest.advanceTimersByTime(30_000);
+      await settled();
+      expect($callWait.get()?.phase).toBe("denied");
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a knock lost with its connection is sent again on the next one", async () => {
+    let lost = true;
+    const { room, sender, client } = await waiting({
+      set: () => lost ? new Promise<string>(() => undefined) : state("waiting"),
+      get: () => state("none"),
+    });
+    expect($callWait.get()?.phase).toBe("asking");
+    lost = false;
+    resumeCallWait(sender, client.fullJid);
+    await settled();
+    expect($callWait.get()?.phase).toBe("waiting");
+    expect(room.sent).toHaveLength(2);
+  });
+
+  test("of two resumes only the newer one's answer counts", async () => {
+    const { room, sender, client } = await waiting();
+    const replies: Array<(xml: string) => void> = [];
+    room.answers.get = () => new Promise((resolve) => { replies.push(resolve); });
+    resumeCallWait(sender, client.fullJid);
+    resumeCallWait(sender, client.fullJid);
+    replies[0]?.(state("none"));
+    await settled();
+    expect($callWait.get()?.phase).toBe("waiting");
+    replies[1]?.(state("denied"));
+    await settled();
+    expect($callWait.get()?.phase).toBe("denied");
   });
 
   test("a reload brings the wait back and joins once let in", async () => {

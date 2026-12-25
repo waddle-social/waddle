@@ -22,7 +22,8 @@ export interface CallWaiter {
   roomJid: string;
   /** Bare JID of the person who waits. */
   account: string;
-  since: number;
+  /** Nobody is in the call: it ended, or everybody left for a moment. */
+  callEmpty?: boolean;
 }
 
 export type WaitAnswer = "admit" | "deny";
@@ -35,6 +36,7 @@ const ANSWER_NODES: Record<WaitAnswer, string> = {
 const FORGET_AFTER_MS = 6 * 60_000;
 
 export const $callWaiters = atom<readonly CallWaiter[]>([]);
+const forgetting = new Map<string, ReturnType<typeof setTimeout>>();
 /** Keys of the people whose answer is on its way. */
 export const $answeringWaiters = atom<ReadonlySet<string>>(new Set());
 
@@ -49,7 +51,8 @@ export function shownWaiters(
   selfFullJid: string | null | undefined,
 ): CallWaiter[] {
   const self = fullJidIdentityKey(selfFullJid);
-  return waiters.filter((waiter) => waiter.self === self && roles[bareJidKey(waiter.roomJid)] === "moderator");
+  return waiters.filter((waiter) =>
+    waiter.self === self && !waiter.callEmpty && roles[bareJidKey(waiter.roomJid)] === "moderator");
 }
 
 function drop(gone: (waiter: CallWaiter) => boolean): void {
@@ -64,10 +67,18 @@ export function forgetWaiters(selfFullJid: string): void {
   drop((waiter) => waiter.self === self);
 }
 
-// Nobody is told about waits that end with their call.
+// Nobody is told about waits that end with their call, so an empty call hides
+// them. They are not dropped: a call outlives a moment without anybody in it,
+// and the room does not tell the same device twice.
 $mucCallParticipants.listen((rooms, before) => {
-  const ended = new Set(Object.keys(before).filter((room) => before[room]?.length && !rooms[room]?.length));
-  if (ended.size > 0) drop((waiter) => ended.has(waiter.roomJid));
+  const emptied = (room: string) => !!before[room]?.length && !rooms[room]?.length;
+  const joined = (room: string) => !before[room]?.length && !!rooms[room]?.length;
+  const current = $callWaiters.get();
+  if (!current.some(({ roomJid }) => emptied(roomJid) || joined(roomJid))) return;
+  $callWaiters.set(current.map((waiter) => {
+    if (emptied(waiter.roomJid)) return { ...waiter, callEmpty: true };
+    return joined(waiter.roomJid) ? { ...waiter, callEmpty: false } : waiter;
+  }));
 });
 
 /** Take a room's word on who waits. Returns true for every such notice. */
@@ -79,7 +90,7 @@ export function consumeKnockNotice(message: WasmMessage, selfFullJid: string): b
   if (message.message_type !== "normal" || message.carbon || !self || fullJidIdentityKey(to) !== self) return true;
   const account = bareJidKey(notice.values.find(({ name }) => name === "account")?.value ?? "");
   if (!account) return true;
-  const waiter: CallWaiter = { self, roomJid: normalizeMucCallRoomJid(from), account, since: Date.now() };
+  const waiter: CallWaiter = { self, roomJid: normalizeMucCallRoomJid(from), account };
   const key = waiterKey(waiter);
   if (notice.code === "knock-closed") {
     drop((known) => waiterKey(known) === key);
@@ -87,7 +98,11 @@ export function consumeKnockNotice(message: WasmMessage, selfFullJid: string): b
   }
   drop((known) => waiterKey(known) === key);
   $callWaiters.set([...$callWaiters.get(), waiter]);
-  setTimeout(() => drop((known) => known === waiter), FORGET_AFTER_MS);
+  clearTimeout(forgetting.get(key));
+  forgetting.set(key, setTimeout(() => {
+    forgetting.delete(key);
+    drop((known) => waiterKey(known) === key);
+  }, FORGET_AFTER_MS));
   return true;
 }
 

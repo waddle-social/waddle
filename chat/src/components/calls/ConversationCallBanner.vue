@@ -124,7 +124,7 @@ function groupCallBanner(): BannerView | null {
   const participantNoun = participantCount === 1 ? "person" : "people";
   const title = `${props.channelName || "This room"} has a live huddle`;
   const busy = isBusy(callState.value);
-  const waiting = !busy && isWaitingFor(callWait.value, roomJid);
+  const waiting = !busy && isWaitingFor(callWait.value, roomJid, props.selfFullJid);
   const retainedLocalResource = roomCall.localResourceInCall.value && !localGroupCallInThisRoom.value;
   const media = roomCall.media.value;
   const mediaLabel = media.video ? "Video huddle" : "Voice huddle";

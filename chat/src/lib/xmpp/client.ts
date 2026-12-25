@@ -22,7 +22,7 @@ import { handleCallEventSideEffect } from "@/lib/calls/call-effects";
 import {
   applyMucCallPresence,
   clearMucCallParticipants,
-  refuseMucCallPreparation,
+  cancelMucCallPreparationWaiters,
 } from "@/lib/calls/muc-call-presence";
 import {
   applyRaisedHandPresence,
@@ -1224,7 +1224,7 @@ export class BrowserXmppClient {
     // A delayed update refusal must not settle a later join for this nick.
     if (presence.muc_error_kind === "update") {
       const text = presence.error_text?.trim();
-      refuseMucCallPreparation(
+      cancelMucCallPreparationWaiters(
         barePeerJid(presence.from ?? ""),
         resourceOf(presence.from ?? ""),
         Object.assign(new Error(text || "The room did not let you join its call."), {
@@ -3937,8 +3937,6 @@ export class BrowserXmppClient {
     // terminate; deliver it now that a stream exists.
     void flushPendingDmCallTerminate(xmpp as unknown as CallWireSender);
     this.connected = true; this.reconnect.resetAttempts();
-    if (lifecycle.type === "fresh") forgetWaiters(this.fullJid);
-    void resumeCallWait(xmpp as unknown as XmppSendIq, this.fullJid);
     this.emitStatus({ state: "online", detail: this.outboundQueue.persistedCount() > 0 ? lifecycle.type === "fresh" ? "Reconnected — replaying queued messages" : "Connection resumed — replaying queued messages" : lifecycle.type === "fresh" ? "Connection ready" : "Connection resumed" });
     // Coalesce duplicate triggers. Three event hooks call
     // `handleSessionReady` on the same xmpp handle; only the first
@@ -3955,6 +3953,9 @@ export class BrowserXmppClient {
     // new handle gets its own session-setup + catch-up.
     if (this.sessionReadyHandledXmpp === xmpp) return;
     this.sessionReadyHandledXmpp = xmpp;
+    // Before the rejoin below: its rooms tell us again who waits.
+    if (lifecycle.type === "fresh") forgetWaiters(this.fullJid);
+    resumeCallWait(xmpp as unknown as XmppSendIq, this.fullJid);
     // A discovery of an earlier stream could not place rooms, and the lost
     // stream cancelled its retry (or the retry ran out of tries): try again
     // on this one, from the start of the backoff.
