@@ -22,7 +22,7 @@ import {
   retractSpaceLink,
 } from "@/lib/xmpp/protocol-helpers";
 import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
-import { mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
+import { discoverWaitingRoomLevel, mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
@@ -909,6 +909,16 @@ export function useWaddleDirectory(
     }
   }
 
+  /** Read the open room's waiting-room level again: nobody tells us when an owner changes it. */
+  async function refreshWaitingRoom(): Promise<void> {
+    const channel = currentChannel.value;
+    const client = xmppClient.value;
+    if (!channel?.jid || !client) return;
+    const level = await discoverWaitingRoomLevel(client, channel.jid);
+    // Set in place: a new channel object would reset the settings form.
+    if (level !== null) channel.waitingRoom = level;
+  }
+
   /** Destroy the selected room, then reload the structure so the selection moves off it. */
   async function deleteChannel(): Promise<boolean> {
     const generation = clientGeneration;
@@ -1131,6 +1141,7 @@ export function useWaddleDirectory(
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
+    refreshWaitingRoom,
     channelAccessError,
     currentSpace,
     isEmptyDeployment,

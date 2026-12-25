@@ -508,15 +508,23 @@ function emitRingingOnIncomingPropose(
     .catch((err) => reportCallError(err));
 }
 
-/** Whether the active call is still this one: `targetRoom` by its bare JID key. */
-export function isSameActiveMucCall(targetRoom: string, targetSid: string, identity: string): boolean {
+/** One room call of ours. */
+export interface MucCallRef {
+  /** Bare JID key of the room. */
+  room: string;
+  sid: string;
+  identity: string;
+}
+
+/** Whether the active call is still `call`. */
+export function isSameActiveMucCall(call: MucCallRef): boolean {
   const current = $callState.get();
   return (
     current.phase === "active"
     && current.kind === "muc"
-    && current.sid === targetSid
-    && current.join.identity === identity
-    && bareJidKey(current.peer) === targetRoom
+    && current.sid === call.sid
+    && current.join.identity === call.identity
+    && bareJidKey(current.peer) === call.room
   );
 }
 

@@ -1,12 +1,12 @@
 import { atom } from "nanostores";
 import { toast } from "@/ui/toaster";
-import { WAITING_ROOM_LEVELS, type WaitingRoomLevel } from "@/lib/waiting-room-level";
+import { WAITING_ROOM_LEVELS, type WaitingRoomChoice, type WaitingRoomLevel } from "@/lib/waiting-room-level";
 import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
 import { parseExtensionCommandForm } from "@/lib/xmpp/extension-commands/form-fields";
 import { requireRawIq } from "@/lib/xmpp/extension-commands/transport";
 import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 import { buildCommandIqXml, parseCommandIqResult } from "@/lib/xmpp/extension-commands/xml";
-import { isSameActiveMucCall } from "./call-store";
+import { isSameActiveMucCall, type MucCallRef } from "./call-store";
 
 /**
  * A moderator raises who waits, for one live call
@@ -15,17 +15,12 @@ import { isSameActiveMucCall } from "./call-store";
  */
 export const RAISE_COMMAND_NODE = "urn:waddle:call:waiting-room:0";
 
-interface RaiseOffer {
-  room: string;
-  sid: string;
-  identity: string;
-}
 /** Set while the active call's room offers us the command. */
-export const $raiseOffer = atom<RaiseOffer | null>(null);
+export const $raiseOffer = atom<MucCallRef | null>(null);
 
 export interface Raise {
   /** The levels above the one in force, as the room offers them. */
-  levels: typeof WAITING_ROOM_LEVELS;
+  levels: readonly WaitingRoomChoice[];
   /** Whether this is still about the call on screen. */
   current: () => boolean;
   complete: (level: WaitingRoomLevel) => Promise<void>;
@@ -36,8 +31,8 @@ export interface Raise {
 export async function beginRaise(xmpp: XmppSendIq): Promise<Raise | null> {
   const offer = $raiseOffer.get();
   if (!offer) return null;
-  const { room, sid, identity } = offer;
-  const current = () => $raiseOffer.get() === offer && isSameActiveMucCall(room, sid, identity);
+  const { room } = offer;
+  const current = () => $raiseOffer.get() === offer && isSameActiveMucCall(offer);
   let ended = false;
   try {
     const send = requireRawIq(xmpp);

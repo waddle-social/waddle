@@ -83,8 +83,8 @@ $mucCallParticipants.listen((rooms, before) => {
     $callWaiters.set(current.map((waiter) => emptied(waiter.roomJid) ? { ...waiter, callEmpty: true } : waiter));
   }
   const returned = current.filter(({ roomJid }) => joined(roomJid));
-  const list = ({ self, roomJid }: CallWaiter) => JSON.stringify([self, roomJid]);
-  for (const key of new Set(returned.map(list))) void recheck(returned.filter((waiter) => list(waiter) === key));
+  const roomKey = ({ self, roomJid }: CallWaiter) => JSON.stringify([self, roomJid]);
+  for (const key of new Set(returned.map(roomKey))) void recheck(returned.filter((waiter) => roomKey(waiter) === key));
 });
 
 /**

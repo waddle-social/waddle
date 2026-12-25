@@ -464,7 +464,7 @@ export interface ChannelEditFormData extends MucAccessFormData {
   pinPermission?: PinPermission;
   /** Who waits before entering calls, read from the owner form. Absent where it is not offered. */
   waitingRoom?: WaitingRoomLevel;
-  /** The level to save. Unset keeps the room's, also when another owner changed it meanwhile. */
+  /** The level to save. Unset leaves the field out, and the room keeps its level. */
   newWaitingRoom?: WaitingRoomLevel;
 }
 

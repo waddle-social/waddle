@@ -11,7 +11,7 @@ import {
   parseCommandIqResult,
 } from "@/lib/xmpp/extension-commands/xml";
 import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
-import { $callState, isSameActiveMucCall } from "./call-store";
+import { $callState, isSameActiveMucCall, type MucCallRef } from "./call-store";
 import { $raiseOffer, RAISE_COMMAND_NODE } from "./call-waiting-room-raise";
 import type { CallState } from "./types";
 
@@ -22,11 +22,8 @@ const LOCK_NODES = {
   unlock: "urn:waddle:call:unlock:0",
 } as const;
 type LockAction = keyof typeof LOCK_NODES;
-interface LockOffer {
+interface LockOffer extends MucCallRef {
   action: LockAction;
-  room: string;
-  sid: string;
-  identity: string;
 }
 export const $callLockOffer = atom<LockOffer | null>(null);
 export const $callLockPending = atom(false);
@@ -173,30 +170,28 @@ export async function refreshMuteAllAvailability(
   withdrawRemovalOffer();
   clearDiscoveryRetryTimer();
   if (callState.phase !== "active" || callState.kind !== "muc" || !xmpp) return;
-  const targetRoom = bareJidKey(callState.peer);
-  const targetSid = callState.sid;
-  const identity = callState.join.identity;
+  const target: MucCallRef = { room: bareJidKey(callState.peer), sid: callState.sid, identity: callState.join.identity };
   const retryDelays = options?.retryDelaysMs ?? DEFAULT_DISCOVERY_RETRY_DELAYS_MS;
 
   const attempt = async (retryIndex: number): Promise<void> => {
     try {
       const offered = await discoverHostCommands(xmpp, callState.peer);
       if (gen !== availabilityGen) return;
-      if (!isSameActiveMucCall(targetRoom, targetSid, identity)) {
+      if (!isSameActiveMucCall(target)) {
         $muteAllOffered.set(false);
         return;
       }
       $muteAllOffered.set(offered.has(MUTE_ALL_COMMAND_NODE));
       $removeOffered.set(offered.has(REMOVE_COMMAND_NODE));
-      if (offered.has(RAISE_COMMAND_NODE)) $raiseOffer.set({ room: targetRoom, sid: targetSid, identity });
+      if (offered.has(RAISE_COMMAND_NODE)) $raiseOffer.set({ ...target });
       const lock = offered.has(LOCK_NODES.lock);
       const unlock = offered.has(LOCK_NODES.unlock);
       if (lock !== unlock) {
-        $callLockOffer.set({ action: lock ? "lock" : "unlock", room: targetRoom, sid: targetSid, identity });
+        $callLockOffer.set({ action: lock ? "lock" : "unlock", ...target });
       }
     } catch {
       if (gen !== availabilityGen) return;
-      if (!isSameActiveMucCall(targetRoom, targetSid, identity)) {
+      if (!isSameActiveMucCall(target)) {
         $muteAllOffered.set(false);
         return;
       }
@@ -204,7 +199,7 @@ export async function refreshMuteAllAvailability(
       if (delay === undefined) return;
       discoveryRetryTimer = setTimeout(() => {
         discoveryRetryTimer = null;
-        if (gen !== availabilityGen || !isSameActiveMucCall(targetRoom, targetSid, identity)) {
+        if (gen !== availabilityGen || !isSameActiveMucCall(target)) {
           return;
         }
         void attempt(retryIndex + 1);
@@ -223,8 +218,8 @@ export async function runRoomCallMuteAll(
   if ($muteAllPending.get()) return;
   const command = ++commandGen;
   const gen = availabilityGen;
-  const targetRoom = bareJidKey(callState.peer);
-  const current = () => gen === availabilityGen && isSameActiveMucCall(targetRoom, callState.sid, callState.join.identity);
+  const target: MucCallRef = { room: bareJidKey(callState.peer), sid: callState.sid, identity: callState.join.identity };
+  const current = () => gen === availabilityGen && isSameActiveMucCall(target);
   $muteAllPending.set(true);
   try {
     const result = await executeRoomCallMuteAll(xmpp, callState.peer);
@@ -253,8 +248,8 @@ export async function runRoomCallMuteAll(
 export async function runRoomCallLock(xmpp: XmppSendIq, action: LockAction): Promise<void> {
   const offer = $callLockOffer.get();
   if (offer?.action !== action || $callLockPending.get()) return;
-  const { room, sid, identity } = offer;
-  const current = () => $callLockOffer.get() === offer && isSameActiveMucCall(room, sid, identity);
+  const { room } = offer;
+  const current = () => $callLockOffer.get() === offer && isSameActiveMucCall(offer);
   if (!current()) return;
   $callLockPending.set(true);
   try {

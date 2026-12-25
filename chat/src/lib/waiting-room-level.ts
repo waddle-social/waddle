@@ -1,8 +1,15 @@
 /** Who waits for a moderator before entering a room's call, lowest first. */
 export type WaitingRoomLevel = "off" | "outsiders" | "everyone";
 
-/** Each level with who waits and who walks in. Guests wait at every level. */
-export const WAITING_ROOM_LEVELS: ReadonlyArray<{ value: WaitingRoomLevel; label: string; hint: string }> = [
+export interface WaitingRoomChoice {
+  value: WaitingRoomLevel;
+  label: string;
+  /** Who waits and who walks in. */
+  hint: string;
+}
+
+/** Every level, lowest first. Guests wait at each of them. */
+export const WAITING_ROOM_LEVELS: readonly WaitingRoomChoice[] = [
   { value: "off", label: "Off", hint: "Only guests wait. Everyone else walks in." },
   {
     value: "outsiders",

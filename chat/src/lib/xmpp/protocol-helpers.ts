@@ -194,7 +194,9 @@ export async function configureMucRoom(
   current.set(FIELD_ROOM_NAME, params.name);
   if (params.description !== undefined) current.set(FIELD_ROOM_DESC, params.description);
   if (params.pinPermission) current.set(FIELD_PIN_PERMISSION, params.pinPermission);
+  // Left out, the server keeps the level; echoed, it could undo another owner's change.
   if (params.waitingRoom) current.set(FIELD_WAITING_ROOM, params.waitingRoom);
+  else current.delete(FIELD_WAITING_ROOM);
   for (const field of accessFields(params)) current.set(field.name, field.value);
   if (params.removePassword && !params.password?.trim()) {
     current.set(FIELD_PASSWORD_PROTECTED, "0");

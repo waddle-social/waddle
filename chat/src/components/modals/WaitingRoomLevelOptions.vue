@@ -2,7 +2,7 @@
 import { css, cx } from "styled-system/css";
 import { option } from "styled-system/recipes";
 import { formClasses as f } from "@/components/modals/form-classes";
-import { WAITING_ROOM_LEVELS, type WaitingRoomLevel } from "@/lib/waiting-room-level";
+import { WAITING_ROOM_LEVELS, type WaitingRoomChoice, type WaitingRoomLevel } from "@/lib/waiting-room-level";
 
 /** One choice between waiting-room levels, each with who waits and who walks in. */
 withDefaults(defineProps<{
@@ -10,7 +10,7 @@ withDefaults(defineProps<{
   idPrefix: string;
   label: string;
   value?: WaitingRoomLevel;
-  levels?: typeof WAITING_ROOM_LEVELS;
+  levels?: readonly WaitingRoomChoice[];
   disabled?: boolean;
 }>(), { value: undefined, levels: () => WAITING_ROOM_LEVELS });
 

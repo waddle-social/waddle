@@ -1,9 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
-import { ref } from "vue";
+import { nextTick, ref } from "vue";
 import { applyDiscoInfoToChannel } from "../src/lib/xmpp/discovery";
 import type { BrowserXmppClient } from "../src/lib/xmpp-client";
 import { useWaddleDirectory } from "../src/waddles/directory";
-import { withFakeDomParser, withFakeXmlDocument } from "./helpers/disco-xml";
+import { discoInfoXml, withFakeDomParser, withFakeXmlDocument } from "./helpers/disco-xml";
 import { renderVueComponentWithTeleports } from "./helpers/render-vue-sfc";
 
 // Wire shapes: server/docs/specs/waiting-room-level.md
@@ -34,11 +34,10 @@ describe("the level in Room settings (#3337)", () => {
   /** The open room's settings, over an owner form with `fields`. */
   async function settings(
     fields: string,
-    run: (w: ReturnType<typeof useWaddleDirectory>, submitted: () => string, owner: { fields: string }) => Promise<void>,
+    run: (w: ReturnType<typeof useWaddleDirectory>, submitted: () => string) => Promise<void>,
     onSet: () => string = () => '<iq type="result"/>',
   ) {
     await withFakeDomParser(() => withFakeXmlDocument(async () => {
-      const owner = { fields };
       const sent: string[] = [];
       const client = {
         listRoomMembers: mock(async () => []),
@@ -51,14 +50,14 @@ describe("the level in Room settings (#3337)", () => {
         async send_raw_iq(xml: string) {
           sent.push(xml);
           return xml.includes('type="get"')
-            ? `<iq type="result"><query xmlns="http://jabber.org/protocol/muc#owner"><x xmlns="jabber:x:data" type="form">${owner.fields}</x></query></iq>`
+            ? `<iq type="result"><query xmlns="http://jabber.org/protocol/muc#owner"><x xmlns="jabber:x:data" type="form">${fields}</x></query></iq>`
             : onSet();
         },
       } as unknown as BrowserXmppClient;
       const w = useWaddleDirectory(ref(client), ref(null), String, ref(""), () => {});
       await w.loadStructure();
       await w.loadChannelAccessSettings();
-      await run(w, () => sent.findLast((xml) => xml.includes('type="set"')) ?? "", owner);
+      await run(w, () => sent.findLast((xml) => xml.includes('type="set"')) ?? "");
     }));
   }
   const submits = (level: string) => `var="${FIELD}"><value>${level}</value>`;
@@ -75,11 +74,11 @@ describe("the level in Room settings (#3337)", () => {
     expect(w.currentChannel.value?.waitingRoom).toBe("everyone");
   }));
 
-  test("saving something else keeps what another owner chose meanwhile", () => settings(levelField("outsiders"), async (w, submitted, owner) => {
-    owner.fields = levelField("everyone");
+  test("saving something else sends no level, so another owner's change at that moment stands", () => settings(levelField("outsiders"), async (w, submitted) => {
     w.editChannelForm.value.name = "Renamed";
     expect(await w.updateChannel()).toBe(true);
-    expect(submitted()).toContain(submits("everyone"));
+    expect(submitted()).toContain("Renamed");
+    expect(submitted()).not.toContain(FIELD);
   }));
 
   test("a room whose form does not offer the level is never sent one", () => settings("", async (w, submitted) => {
@@ -99,6 +98,46 @@ async function render(path: string, props: Record<string, unknown>): Promise<str
   const { html, teleports } = await renderVueComponentWithTeleports(path, { open: true, ...props }, import.meta.url);
   return html + Object.values(teleports).join("");
 }
+
+describe("the level when the room's information is opened (#3337)", () => {
+  /** A room listed with `outsiders`, whose public information now says `answer`. */
+  async function opened(answer: () => string, run: (w: ReturnType<typeof useWaddleDirectory>) => Promise<void>) {
+    await withFakeDomParser(async () => {
+      const client = {
+        listRoomMembers: mock(async () => []),
+        listRoomBots: mock(async () => []),
+        discoverTopology: mock(async () => ({
+          spaces: [],
+          rooms: [{ id: "general", name: "General", jid: ROOM, channelType: "text", position: 0, waitingRoom: "outsiders" }],
+        })),
+        agent: null,
+        send_raw_iq: async () => answer(),
+      } as unknown as BrowserXmppClient;
+      const w = useWaddleDirectory(ref(client), ref(null), String, ref(""), () => {});
+      await w.loadStructure();
+      await run(w);
+    });
+  }
+
+  test("a level another owner set since is shown, and a form being edited is left alone", () =>
+    opened(() => discoInfoXml({ fields: { [FIELD]: "everyone" } }), async (w) => {
+      w.editChannelForm.value.name = "Half typed";
+      await w.refreshWaitingRoom();
+      await nextTick();
+      expect(w.currentChannel.value?.waitingRoom).toBe("everyone");
+      expect(w.editChannelForm.value.name).toBe("Half typed");
+    }));
+
+  test("a room that no longer says its level shows none", () => opened(() => discoInfoXml(), async (w) => {
+    await w.refreshWaitingRoom();
+    expect(w.currentChannel.value?.waitingRoom).toBeUndefined();
+  }));
+
+  test("an unanswered question keeps what was known", () => opened(() => { throw new Error("timeout"); }, async (w) => {
+    await w.refreshWaitingRoom();
+    expect(w.currentChannel.value?.waitingRoom).toBe("outsiders");
+  }));
+});
 
 describe("the level in the dialogs (#3337)", () => {
   const roomSettings = (form: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
