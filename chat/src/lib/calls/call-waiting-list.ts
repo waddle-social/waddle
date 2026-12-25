@@ -22,7 +22,7 @@ export interface CallWaiter {
   roomJid: string;
   /** Bare JID of the person who waits. */
   account: string;
-  /** Nobody is in the call: it ended, or everybody left for a moment. */
+  /** Nobody was in the call since, or the room has not yet said who still waits. */
   callEmpty?: boolean;
 }
 
@@ -36,6 +36,9 @@ const ANSWER_NODES: Record<WaitAnswer, string> = {
 const FORGET_AFTER_MS = 6 * 60_000;
 
 export const $callWaiters = atom<readonly CallWaiter[]>([]);
+/** The connection of each device that was told, by its full JID. */
+const transports = new Map<string, () => XmppSendIq | null>();
+const RECHECK_DELAYS_MS = [1_000, 2_000, 4_000];
 const forgetting = new Map<string, ReturnType<typeof setTimeout>>();
 /** Keys of the people whose answer is on its way. */
 export const $answeringWaiters = atom<ReadonlySet<string>>(new Set());
@@ -65,24 +68,55 @@ function drop(gone: (waiter: CallWaiter) => boolean): void {
 export function forgetWaiters(selfFullJid: string): void {
   const self = fullJidIdentityKey(selfFullJid);
   drop((waiter) => waiter.self === self);
+  transports.delete(self);
 }
 
-// Nobody is told about waits that end with their call, so an empty call hides
-// them. They are not dropped: a call outlives a moment without anybody in it,
-// and the room does not tell the same device twice.
+// Nobody is told about waits that end with their call, and the room does not
+// tell the same device twice. So an empty call hides its waiters, and when
+// somebody joins again the room's own list says who still waits: the call may
+// only have been empty for a moment, or this may be another one.
 $mucCallParticipants.listen((rooms, before) => {
   const emptied = (room: string) => !!before[room]?.length && !rooms[room]?.length;
   const joined = (room: string) => !before[room]?.length && !!rooms[room]?.length;
   const current = $callWaiters.get();
-  if (!current.some(({ roomJid }) => emptied(roomJid) || joined(roomJid))) return;
-  $callWaiters.set(current.map((waiter) => {
-    if (emptied(waiter.roomJid)) return { ...waiter, callEmpty: true };
-    return joined(waiter.roomJid) ? { ...waiter, callEmpty: false } : waiter;
-  }));
+  if (current.some(({ roomJid }) => emptied(roomJid))) {
+    $callWaiters.set(current.map((waiter) => emptied(waiter.roomJid) ? { ...waiter, callEmpty: true } : waiter));
+  }
+  const returned = current.filter(({ roomJid }) => joined(roomJid));
+  const list = ({ self, roomJid }: CallWaiter) => JSON.stringify([self, roomJid]);
+  for (const key of new Set(returned.map(list))) void recheck(returned.filter((waiter) => list(waiter) === key));
 });
 
+/**
+ * Keep those of `asked`, all in one room, whom the room still lists. A waiter
+ * that was told anew or hidden again meanwhile is another object, and is left
+ * alone. Without an answer the hidden ones stay hidden.
+ */
+async function recheck(asked: readonly CallWaiter[], attempt = 0): Promise<void> {
+  const [first] = asked;
+  if (!first || !$callWaiters.get().some((waiter) => asked.includes(waiter))) return;
+  try {
+    const xmpp = transports.get(first.self)?.();
+    if (!xmpp) throw new Error("Not connected");
+    const room = barePeerJid(first.roomJid);
+    const list = await offer(xmpp, room, ANSWER_NODES.admit);
+    if (list) abandon(requireRawIq(xmpp), room, ANSWER_NODES.admit, list.sessionId);
+    $callWaiters.set($callWaiters.get().flatMap((waiter) => {
+      if (!asked.includes(waiter)) return [waiter];
+      return choiceFor(list, waiter.account) === undefined ? [] : [{ ...waiter, callEmpty: false }];
+    }));
+  } catch {
+    const delay = RECHECK_DELAYS_MS[attempt];
+    if (delay !== undefined) setTimeout(() => void recheck(asked, attempt + 1), delay);
+  }
+}
+
 /** Take a room's word on who waits. Returns true for every such notice. */
-export function consumeKnockNotice(message: WasmMessage, selfFullJid: string): boolean {
+export function consumeKnockNotice(
+  message: WasmMessage,
+  selfFullJid: string,
+  transport: () => XmppSendIq | null,
+): boolean {
   const { call_notice: notice, from, to } = message;
   if (notice?.code !== "knock-waiting" && notice?.code !== "knock-closed") return false;
   if (!from || from.includes("/")) return false;
@@ -98,6 +132,7 @@ export function consumeKnockNotice(message: WasmMessage, selfFullJid: string): b
   }
   drop((known) => waiterKey(known) === key);
   $callWaiters.set([...$callWaiters.get(), waiter]);
+  transports.set(self, transport);
   clearTimeout(forgetting.get(key));
   forgetting.set(key, setTimeout(() => {
     forgetting.delete(key);

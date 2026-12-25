@@ -4566,7 +4566,7 @@ export class BrowserXmppClient {
     if (
       message.call_notice
       && this.isBareRoomJid(message.from)
-      && (consumeAdmissionNotice(message, this.fullJid) || consumeKnockNotice(message, this.fullJid))
+      && (consumeAdmissionNotice(message, this.fullJid) || consumeKnockNotice(message, this.fullJid, () => this.callCommandTransport()))
     ) return;
     if (
       message.call_notice?.code === MUTED_BY_MODERATOR_CODE
