@@ -11,7 +11,8 @@ import {
   parseCommandIqResult,
 } from "@/lib/xmpp/extension-commands/xml";
 import { stanzaErrorContext, stanzaErrorText } from "@/lib/xmpp/stanza-error-context";
-import { $callState } from "./call-store";
+import { $callState, isSameActiveMucCall } from "./call-store";
+import { $raiseOffer, RAISE_COMMAND_NODE } from "./call-waiting-room-raise";
 import type { CallState } from "./types";
 
 export const MUTE_ALL_COMMAND_NODE = "urn:waddle:call:mute-all:0";
@@ -67,6 +68,7 @@ export function resetMuteAllState(): void {
   availabilityGen += 1;
   $callLockOffer.set(null);
   $callLockPending.set(false);
+  $raiseOffer.set(null);
   clearDiscoveryRetryTimer();
   $muteAllOffered.set(false);
   $muteAllPending.set(false);
@@ -158,17 +160,6 @@ export async function executeRoomCallMuteAll(
   return { noteType, message };
 }
 
-function isSameActiveMucCall(targetRoom: string, targetSid: string, identity: string): boolean {
-  const current = $callState.get();
-  return (
-    current.phase === "active"
-    && current.kind === "muc"
-    && current.sid === targetSid
-    && current.join.identity === identity
-    && bareJidKey(current.peer) === targetRoom
-  );
-}
-
 export async function refreshMuteAllAvailability(
   xmpp: XmppSendIq | null,
   callState: CallState,
@@ -177,6 +168,7 @@ export async function refreshMuteAllAvailability(
   const gen = ++availabilityGen;
   $callLockOffer.set(null);
   $callLockPending.set(false);
+  $raiseOffer.set(null);
   $muteAllOffered.set(false);
   withdrawRemovalOffer();
   clearDiscoveryRetryTimer();
@@ -196,6 +188,7 @@ export async function refreshMuteAllAvailability(
       }
       $muteAllOffered.set(offered.has(MUTE_ALL_COMMAND_NODE));
       $removeOffered.set(offered.has(REMOVE_COMMAND_NODE));
+      if (offered.has(RAISE_COMMAND_NODE)) $raiseOffer.set({ room: targetRoom, sid: targetSid, identity });
       const lock = offered.has(LOCK_NODES.lock);
       const unlock = offered.has(LOCK_NODES.unlock);
       if (lock !== unlock) {
