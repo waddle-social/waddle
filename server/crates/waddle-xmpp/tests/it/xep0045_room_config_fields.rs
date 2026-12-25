@@ -3,6 +3,7 @@
 //! field Waddle adds to it must be namespaced with Clark notation
 //! (XEP-0068 §2) and must not borrow the `muc#roomconfig_` prefix.
 
+use minidom::Element;
 use waddle_xmpp::muc::{build_config_form, MucRoom, RoomConfig, WaitingRoomLevel, DATA_FORMS_NS};
 
 /// `muc#roomconfig_*` fields registered by XEP-0045 (and the XSF registry) that
@@ -31,7 +32,7 @@ const REGISTERED_ROOMCONFIG_FIELDS: &[&str] = &[
     "muc#maxhistoryfetch",
 ];
 
-fn form_vars() -> Vec<String> {
+fn owner_form() -> Element {
     let room = MucRoom::new(
         "room@muc.example.com".parse().expect("room jid"),
         "waddle-123".to_string(),
@@ -39,6 +40,10 @@ fn form_vars() -> Vec<String> {
         RoomConfig::default(),
     );
     build_config_form(&room, Some(WaitingRoomLevel::Outsiders))
+}
+
+fn form_vars() -> Vec<String> {
+    owner_form()
         .children()
         .filter(|c| c.is("field", DATA_FORMS_NS))
         .filter_map(|c| c.attr("var").map(str::to_owned))
@@ -68,4 +73,16 @@ fn every_unregistered_roomconfig_field_is_clark_namespaced() {
             "`{var}` is neither a registered field nor Clark-namespaced (XEP-0068 §2)"
         );
     }
+}
+
+/// A client that shows the server's labels must not tell an owner that a
+/// setting the server enforces does nothing (#3783).
+#[test]
+fn the_waiting_room_field_says_what_it_decides() {
+    let form = owner_form();
+    let field = form
+        .children()
+        .find(|field| field.attr("var") == Some("{urn:waddle:roomconfig}waitingroom"))
+        .expect("waiting-room field");
+    assert_eq!(field.attr("label"), Some("Who waits before joining a call"));
 }
