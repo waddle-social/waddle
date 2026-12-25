@@ -826,10 +826,10 @@ export function useWaddleDirectory(
       return false;
     }
     isSubmitting.value = true;
-    const typed = editChannelForm.value.description.trim();
+    const typed = editChannelForm.value.description;
     // The rooms list names no description. Sent only when changed, a save
     // before the owner form was read does not erase the room's.
-    const description = typed !== (channel.description ?? "") ? typed : undefined;
+    const description = typed !== (channel.description ?? "") ? typed.trim() : undefined;
     try {
       client.assertRoomIdAvailable?.(channel.id);
       await configureMucRoom(client.agent, channel.jid, {
