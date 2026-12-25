@@ -4,6 +4,7 @@
 mod call_token_refresh;
 mod host_mute;
 mod host_mute_visitors;
+mod participant_binding;
 pub(super) mod participant_notices;
 mod relay_credentials;
 mod shared_sfu_tenant_contracts;
