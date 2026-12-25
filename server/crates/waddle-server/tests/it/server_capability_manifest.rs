@@ -198,6 +198,9 @@ fn advertised_feature_claims_exist_in_runtime_feature_vectors() {
         ))
         .chain(call_features())
         .chain(calls_mixer_features())
+        .chain([waddle_xmpp::disco::Feature::new(
+            waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION,
+        )])
     {
         advertised.insert(feature.0);
     }

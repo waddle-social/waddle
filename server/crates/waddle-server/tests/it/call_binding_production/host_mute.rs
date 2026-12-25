@@ -3,7 +3,7 @@
 mod locking;
 pub(super) mod races;
 pub(super) mod removal;
-mod waiting_room;
+pub(super) mod waiting_room;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,6 +14,7 @@ use waddle_server::audit_trail::{
     AuditActor, AuditRecord, AuditTrailStore, CallAuditEvent, CallParticipant, RoomOccupant, SfuId,
 };
 use waddle_server::call_binding::{CallBinding, ProviderDescriptor};
+use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::db::Database;
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin,
@@ -323,7 +324,10 @@ async fn bind_dedicated(
         .bind_authorized_with_actor(
             call,
             now,
-            &[Identity::from_jid(host.clone())],
+            AdmissionRequest {
+                identities: &[Identity::from_jid(host.clone())],
+                gate: AdmissionGate::Room(AccountStanding::Moderator),
+            },
             &AuditActor::Participant(subject),
             None,
         )

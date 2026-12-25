@@ -47,6 +47,32 @@ export function stanzaErrorText(error: unknown): string | undefined {
   return typeof text === "string" && text.trim() ? text.trim() : undefined;
 }
 
+/** An application-specific condition (RFC 6120 §8.3.4), named by its element. */
+export interface ApplicationCondition {
+  namespace: string;
+  name: string;
+}
+
+/**
+ * The application-specific condition a refusal carries, if any. Reads a
+ * rejected IQ promise (`applicationCondition` and its namespace on the
+ * `Error`), and the `error` of a rejected message or an error presence
+ * (`application_condition`).
+ */
+export function applicationCondition(error: unknown): ApplicationCondition | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const source = error as {
+    applicationCondition?: unknown;
+    applicationConditionNamespace?: unknown;
+    application_condition?: { namespace?: unknown; name?: unknown } | null;
+  };
+  const nested = source.application_condition;
+  const [namespace, name] = nested
+    ? [nested.namespace, nested.name]
+    : [source.applicationConditionNamespace, source.applicationCondition];
+  return typeof namespace === "string" && typeof name === "string" ? { namespace, name } : undefined;
+}
+
 function isStanzaErrorType(value: unknown): value is XmppStanzaErrorType {
   return typeof value === "string" && STANZA_ERROR_TYPES.has(value);
 }

@@ -1,6 +1,7 @@
 //! The server-authored participant notice path. Features supply meaning and
 //! translations; this component owns localization, delivery and consent replay.
 
+pub(crate) mod admission;
 mod owner_end;
 
 use jid::{BareJid, FullJid};

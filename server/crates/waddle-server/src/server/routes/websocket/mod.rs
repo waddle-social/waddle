@@ -102,6 +102,7 @@ mod test_rebind;
 pub(crate) mod test_state;
 mod timers;
 mod transport_xml;
+pub(crate) mod waiting_room_gate;
 
 pub mod handlers;
 

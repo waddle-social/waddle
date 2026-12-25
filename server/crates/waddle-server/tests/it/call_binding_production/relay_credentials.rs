@@ -12,6 +12,7 @@ use waddle_sfu::{
     ApiKey, ApiSecret, Identity, LiveKitSfu, LiveParticipant, ParticipantSid, SfuConfig, TenantSfu,
     TurnHost, TurnSharedSecret,
 };
+use waddle_xmpp::admin::NS_CALL_ADMIT;
 use waddle_xmpp::disco::DISCO_INFO_NS;
 use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
@@ -21,8 +22,10 @@ use xmpp_parsers::jingle::Action;
 
 use crate::co_hosted_tenant_federation::{Client, ARRIVES};
 
+use super::admit_deny::answer;
 use super::host_mute::live_mute_fixture;
 use super::host_mute::removal::remove_bob;
+use super::knock::{ask, live, status};
 use super::participant_notices::{full_jid, join_call, join_room};
 use super::visitor_room_calls::{
     bob_in_call, condition, hang_up, owner, report, report_at, room_finished, token, Visit, HOME,
@@ -85,7 +88,7 @@ async fn local_room_participant_gets_turn_before_connecting_media() {
 #[tokio::test]
 async fn visitor_gets_turn_from_the_room_mixer_on_the_shared_sfu() {
     let visit = Visit::start(&owner(true, true)).await;
-    let _alice = visit.fixture.creator().await;
+    let _alice = visit.fixture.creator_with_waiting_room_off().await;
     let mut bob = bob_in_call(&visit).await;
 
     let response = services(&mut bob, MIXER).await;
@@ -96,7 +99,7 @@ async fn visitor_gets_turn_from_the_room_mixer_on_the_shared_sfu() {
 #[tokio::test]
 async fn a_visitor_renews_after_the_owner_switches_visitors_off() {
     let visit = Visit::start(&owner(true, true)).await;
-    let _alice = visit.fixture.creator().await;
+    let _alice = visit.fixture.creator_with_waiting_room_off().await;
     let mut bob = bob_in_call(&visit).await;
     let initial = services(&mut bob, MIXER).await;
     let first = expiry(assert_shared_turn(&initial));
@@ -115,7 +118,7 @@ async fn a_visitor_renews_after_the_owner_switches_visitors_off() {
 #[tokio::test]
 async fn a_visitor_admitted_elsewhere_is_forbidden_at_this_mixer() {
     let visit = Visit::start(&owner(true, true)).await;
-    let _alice = visit.fixture.creator().await;
+    let _alice = visit.fixture.creator_with_waiting_room_off().await;
     let mut bob = bob_in_call(&visit).await;
 
     assert_forbidden(&services(&mut bob, "calls.third.example").await);
@@ -132,9 +135,26 @@ async fn the_admission_is_for_one_resource_of_the_account() {
 }
 
 #[tokio::test]
+async fn a_person_in_the_waiting_room_gets_turn_only_after_joining() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    assert_forbidden(&services(&mut bob, MIXER).await);
+
+    // Let in, but without a join token yet.
+    answer(&mut host.0, NS_CALL_ADMIT, "bob@other.example").await;
+    status(&ask(&mut bob, "get", "knock").await, "admitted");
+    assert_forbidden(&services(&mut bob, MIXER).await);
+
+    join_call(&mut bob.0, "admitted").await;
+    assert_shared_turn(&services(&mut bob, MIXER).await);
+}
+
+#[tokio::test]
 async fn a_media_departure_refuses_turn_until_a_new_admission() {
     let visit = Visit::start(&owner(true, true)).await;
-    let mut alice = visit.fixture.creator().await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
     join_call(&mut alice, "host-relay").await;
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
@@ -159,7 +179,7 @@ async fn a_media_departure_refuses_turn_until_a_new_admission() {
 #[tokio::test]
 async fn a_hang_up_before_media_refuses_turn_while_the_call_goes_on() {
     let visit = Visit::start(&owner(true, true)).await;
-    let mut alice = Client(visit.fixture.creator().await);
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
     join_call(&mut alice.0, "host-relay").await;
     let mut bob = bob_in_call(&visit).await;
     assert_shared_turn(&services(&mut bob, MIXER).await);
@@ -176,7 +196,7 @@ async fn a_hang_up_before_media_refuses_turn_while_the_call_goes_on() {
 #[tokio::test]
 async fn a_hang_up_refuses_turn_before_the_sfu_reports_the_departure() {
     let visit = Visit::start(&owner(true, true)).await;
-    let mut alice = visit.fixture.creator().await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
     join_call(&mut alice, "host-relay").await;
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
@@ -202,7 +222,7 @@ async fn a_hang_up_refuses_turn_before_the_sfu_reports_the_departure() {
 #[tokio::test]
 async fn a_late_departure_report_leaves_a_rejoined_participant_its_turn() {
     let visit = Visit::start(&owner(true, true)).await;
-    let mut alice = visit.fixture.creator().await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
     join_call(&mut alice, "host-relay").await;
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
@@ -254,7 +274,7 @@ async fn moderator_removal_refuses_turn_before_provider_teardown() {
 #[tokio::test]
 async fn the_mixer_refuses_credentials_after_the_call_ends() {
     let visit = Visit::start(&owner(true, true)).await;
-    let _alice = visit.fixture.creator().await;
+    let _alice = visit.fixture.creator_with_waiting_room_off().await;
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
     let joined = token(&join_call(&mut bob.0, "end-relay").await).expect("visitor token");
@@ -341,7 +361,7 @@ async fn a_credentials_request_uses_the_same_admission_rule() {
 #[tokio::test]
 async fn a_mixer_resource_refuses_local_and_visitor_requests() {
     let visit = Visit::start(&owner(true, true)).await;
-    let mut alice = Client(visit.fixture.creator().await);
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
     join_call(&mut alice.0, "bare-relay").await;
     let mut bob = bob_in_call(&visit).await;
 
@@ -506,7 +526,7 @@ async fn a_visitors_turn_comes_from_the_bound_dedicated_sfu_even_while_draining(
         .await
         .expect("tenant selects its dedicated fake SFU");
 
-    let _alice = visit.fixture.creator().await;
+    let _alice = visit.fixture.creator_with_waiting_room_off().await;
     let mut bob = bob_in_call(&visit).await;
     assert_turn(
         &services(&mut bob, HOME).await,

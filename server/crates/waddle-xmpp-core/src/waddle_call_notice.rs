@@ -37,6 +37,48 @@ impl NoticeCode {
         Self("call-ended-by-operator".to_owned())
     }
 
+    /// An account started to wait for a call.
+    #[must_use]
+    pub fn knock_waiting() -> Self {
+        Self("knock-waiting".to_owned())
+    }
+
+    /// An account stopped waiting for a call.
+    #[must_use]
+    pub fn knock_closed() -> Self {
+        Self("knock-closed".to_owned())
+    }
+
+    /// This device is waiting for admission.
+    #[must_use]
+    pub fn admission_waiting() -> Self {
+        Self("admission-waiting".to_owned())
+    }
+
+    /// This device can join the call.
+    #[must_use]
+    pub fn admission_granted() -> Self {
+        Self("admission-granted".to_owned())
+    }
+
+    /// A moderator denied admission.
+    #[must_use]
+    pub fn admission_denied() -> Self {
+        Self("admission-denied".to_owned())
+    }
+
+    /// The wait for admission expired.
+    #[must_use]
+    pub fn admission_unanswered() -> Self {
+        Self("admission-unanswered".to_owned())
+    }
+
+    /// The call ended while this device waited.
+    #[must_use]
+    pub fn admission_call_ended() -> Self {
+        Self("admission-call-ended".to_owned())
+    }
+
     /// Validate a wire identifier.
     ///
     /// # Errors
@@ -83,6 +125,18 @@ impl NoticeValueName {
     #[must_use]
     pub fn sid() -> Self {
         Self("sid".to_owned())
+    }
+
+    /// The bare JID of the account that waited.
+    #[must_use]
+    pub fn account() -> Self {
+        Self("account".to_owned())
+    }
+
+    /// How a call's wait ended.
+    #[must_use]
+    pub fn outcome() -> Self {
+        Self("outcome".to_owned())
     }
 
     /// Validate a wire identifier.

@@ -19,7 +19,7 @@ use crate::muc::durable::{
     ChannelId, OccupancyLeaveCause, RoomDurableMutation, RoomProjection, RoomProjectionKind,
     WaddleId,
 };
-use crate::muc::{RoomConfig, RoomPassword};
+use crate::muc::{MucRoom, RoomConfig, RoomPassword};
 use crate::types::{Affiliation, Role};
 
 /// The affiliation a join request carries into the room, typed by
@@ -179,23 +179,43 @@ impl kameo::message::Message<JoinWithAffiliation> for RoomActor {
     }
 }
 
-impl RoomActor {
-    /// XEP-0045 §7.2.1: a password-protected room denies a joiner whose
-    /// presence carries no password or a wrong one. A session the room
-    /// already seats re-enters without being challenged again.
-    async fn check_join_password(&self, msg: &JoinWithAffiliation) -> Result<(), RoomActorError> {
-        let Some(secret) = self.room.config.room_secret.clone() else {
+impl MucRoom {
+    /// Check whether a device may enter with the room's current affiliation
+    /// and password. This check does not seat it or reserve a nickname.
+    pub async fn check_join_eligibility(
+        &self,
+        sender: &FullJid,
+        grant: JoinAffiliationGrant,
+        password: &JoinPassword,
+    ) -> Result<(), JoinDenialReason> {
+        let account = sender.to_bare();
+        let admitted = match grant {
+            JoinAffiliationGrant::HostOwned => {
+                !self.config.group_dm && self.affiliation(&account) != Affiliation::Outcast
+            }
+            _ => self.can_user_join(&account),
+        };
+        if !admitted {
+            return Err(if self.is_locked() {
+                JoinDenialReason::Locked
+            } else if self.affiliation(&account) == Affiliation::Outcast {
+                JoinDenialReason::Banned
+            } else {
+                JoinDenialReason::MembersOnly
+            });
+        }
+        // XEP-0045 §7.2.1: only an already seated device may re-enter a
+        // password-protected room without presenting the password again.
+        let Some(secret) = self.config.room_secret.clone() else {
             return Ok(());
         };
-        let JoinPassword::Presented(presented) = msg.password.as_ref() else {
+        let JoinPassword::Presented(presented) = password else {
             return Ok(());
         };
-        let already_seated = self.room.find_nick_by_real_jid(&msg.sender_jid).is_some();
-        if already_seated {
+        if self.find_nick_by_real_jid(sender).is_some() {
             return Ok(());
         }
         let verified = match presented.clone() {
-            // Argon2 is memory-hard: keep it off the executor thread.
             Some(password) => tokio::task::spawn_blocking(move || secret.verify(&password))
                 .await
                 .unwrap_or(false),
@@ -204,12 +224,12 @@ impl RoomActor {
         if verified {
             Ok(())
         } else {
-            Err(RoomActorError::JoinForbidden {
-                reason: JoinDenialReason::PasswordRequired,
-            })
+            Err(JoinDenialReason::PasswordRequired)
         }
     }
+}
 
+impl RoomActor {
     /// Seat a joiner. `admission`, when given, is asked before the join
     /// changes anything.
     async fn join_with_affiliation(
@@ -309,28 +329,10 @@ impl RoomActor {
                 JoinAffiliationGrant::HostOwned => {}
             }
 
-            let admitted = match msg.affiliation_grant {
-                JoinAffiliationGrant::HostOwned => {
-                    !self.room.config.group_dm
-                        && self.room.affiliation(&joining_bare_jid) != Affiliation::Outcast
-                }
-                _ => self.room.can_user_join(&joining_bare_jid),
-            };
-            if !admitted {
-                // XEP-0045 §7.2.8: a ban (outcast) is <forbidden/> even in a
-                // members-only room — never <registration-required/>, which
-                // would invite the banned user to apply for membership
-                // (#1265 item 1).
-                let reason = if self.room.is_locked() {
-                    JoinDenialReason::Locked
-                } else if self.room.affiliation(&msg.sender_jid.to_bare()) == Affiliation::Outcast {
-                    JoinDenialReason::Banned
-                } else {
-                    JoinDenialReason::MembersOnly
-                };
-                return Err(RoomActorError::JoinForbidden { reason });
-            }
-            self.check_join_password(&msg).await?;
+            self.room
+                .check_join_eligibility(&msg.sender_jid, msg.affiliation_grant, &msg.password)
+                .await
+                .map_err(|reason| RoomActorError::JoinForbidden { reason })?;
             let mut msg = msg;
             msg.nick = join_nick(msg.nick, &joining_bare_jid, msg.joiner_domain)?;
             // #1107: the same FULL JID must never hold two occupancies.

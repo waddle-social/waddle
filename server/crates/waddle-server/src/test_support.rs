@@ -395,8 +395,9 @@ pub async fn publish_authorized_call_participant_with<T: Send + 'static>(
             .subject
             .clone(),
     );
+    let request = crate::call_waiting_room::AdmissionRequest::fixture(call, identities);
     let binding = manager
-        .admit_for_participants(call, true, identities, &starter)
+        .admit_for_participants(call, true, request, &starter)
         .await
         .expect("admit authorized fixture participant");
     let subjects: Vec<_> = subjects
@@ -404,10 +405,10 @@ pub async fn publish_authorized_call_participant_with<T: Send + 'static>(
         .map(|subject| subject.admit(waddle_sfu::MediaAccess::Publisher))
         .collect();
     let result = manager
-        .publish_for_participants(
+        .publish_admission(
             call,
             binding.id,
-            identities,
+            request,
             &subjects,
             move |sfu, admitted, _| {
                 admitted.expect("fixture within admission limits");
@@ -466,6 +467,15 @@ pub fn spawn_durable_call_maintenance(
         Arc::new(std::collections::HashSet::new()),
     );
     stop
+}
+
+/// Run the same bounded admission notice pass as the production loop.
+#[cfg(feature = "test-support")]
+pub async fn run_admission_notice_pass(
+    state: &Arc<WebSocketState>,
+    manager: &Arc<crate::call_binding_runtime::CallBindingManager>,
+) {
+    manager.admission_notice_pass_for_test(state).await;
 }
 
 /// Mount the real LiveKit webhook route in a manager-enabled fixture.

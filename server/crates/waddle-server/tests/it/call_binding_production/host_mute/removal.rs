@@ -2,6 +2,7 @@
 
 use waddle_server::call_binding::{BindingEndReason, CallBindingError};
 use waddle_server::call_binding_authority::CallBindingAuthorityError;
+use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::test_support::{drain_bound_call_teardown_at, drain_terminal_muji_at_admission};
 use waddle_server::time::now_ms;
 use waddle_sfu::{Identity, LiveParticipant, ObservedCallSids, ParticipantSid, RoomSid};
@@ -21,7 +22,10 @@ use super::super::participant_notices::{
 use super::races::set_role;
 use super::{assert_error, completion_note, live_mute_fixture};
 
-async fn send(client: &mut WsXmppClient, command: Command) -> Iq {
+pub(in crate::call_binding_production) async fn send(
+    client: &mut WsXmppClient,
+    command: Command,
+) -> Iq {
     round_trip(
         client,
         Iq::Set {
@@ -94,7 +98,10 @@ async fn removal_fences_the_account_and_keeps_the_room() {
             &binding.call_id,
             binding.id,
             now_ms(),
-            std::slice::from_ref(&identity),
+            AdmissionRequest {
+                identities: std::slice::from_ref(&identity),
+                gate: AdmissionGate::Room(AccountStanding::Moderator),
+            },
         )
         .await;
     assert!(matches!(
@@ -142,7 +149,7 @@ async fn removal_fences_the_account_and_keeps_the_room() {
     );
 }
 
-async fn select_bob(host: &mut WsXmppClient) -> Command {
+pub(in crate::call_binding_production) async fn select_bob(host: &mut WsXmppClient) -> Command {
     let Iq::Result {
         payload: Some(payload),
         ..
@@ -256,7 +263,10 @@ async fn a_prompt_from_a_previous_binding_cannot_remove_a_returning_participant(
             &binding.call_id,
             successor.id,
             now_ms(),
-            &[Identity::from_jid(full_jid(&bob))]
+            AdmissionRequest {
+                identities: &[Identity::from_jid(full_jid(&bob))],
+                gate: AdmissionGate::Room(AccountStanding::Moderator)
+            }
         )
         .await
         .expect("admit returning participant")
@@ -297,7 +307,10 @@ async fn a_failed_ejection_write_rolls_back_removal_and_permits_a_retry() {
             &binding.call_id,
             binding.id,
             now_ms(),
-            &[Identity::from_jid(full_jid(&bob))]
+            AdmissionRequest {
+                identities: &[Identity::from_jid(full_jid(&bob))],
+                gate: AdmissionGate::Room(AccountStanding::Moderator)
+            }
         )
         .await
         .expect("still admitted")

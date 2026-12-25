@@ -15,7 +15,8 @@
 
 use jid::{BareJid, FullJid, Jid};
 use waddle_xmpp::admin::{
-    NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_CALL_UNLOCK, NS_CALL_WAITING_ROOM,
+    NS_CALL_ADMIT, NS_CALL_DENY, NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_CALL_UNLOCK,
+    NS_CALL_WAITING_ROOM,
 };
 use waddle_xmpp::disco::{parse_disco_info_query, parse_disco_items_query};
 use waddle_xmpp::xep::xep0050::{NODE_COMMANDS, NS_COMMANDS};
@@ -33,9 +34,11 @@ use crate::server::routes::websocket::tenancy::TenantContext;
 use crate::server::routes::websocket::WebSocketState;
 
 /// The commands a visitor may discover and run.
-const HOST_COMMANDS: [&str; 5] = [
+const HOST_COMMANDS: [&str; 7] = [
     NS_CALL_MUTE_ALL,
     NS_CALL_REMOVE,
+    NS_CALL_ADMIT,
+    NS_CALL_DENY,
     NS_CALL_LOCK,
     NS_CALL_UNLOCK,
     NS_CALL_WAITING_ROOM,
@@ -110,6 +113,10 @@ async fn run(
     // A host whose standing no longer counts is told why, and not that a
     // moderator role is required, which the room still shows it to hold.
     if let Some(void) = void_host(state, room, sender).await {
+        if matches!(iq, Iq::Set { payload, .. } if matches!(payload.attr("node"), Some(NS_CALL_ADMIT | NS_CALL_DENY)))
+        {
+            return refused(iq, item_not_found_iq_error("Requested item not found."));
+        }
         return refused(iq, forbidden_iq_error(&void.reason()));
     }
     let services = owner.services();

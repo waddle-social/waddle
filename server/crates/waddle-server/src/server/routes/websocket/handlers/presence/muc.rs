@@ -20,6 +20,7 @@ use crate::server::routes::websocket::ResolverAffiliationSyncWork;
 use std::collections::HashSet;
 
 mod access;
+mod admission;
 mod xml;
 
 pub use access::{
@@ -29,8 +30,9 @@ pub use access::{
     resolve_muc_room_archive_access_as, RoomArchiveAccess,
 };
 pub(crate) use access::{managed_channel_standing, principal_witness};
+pub(crate) use admission::call_knock_standing;
 
-use access::{resolve_managed_channel_admission, server_permission_allowed};
+use access::server_permission_allowed;
 use waddle_xmpp::muc::room_actor::GetSnapshot;
 use waddle_xmpp::muc::RoomRegistry;
 use xml::{

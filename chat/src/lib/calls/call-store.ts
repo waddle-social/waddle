@@ -13,6 +13,7 @@ import {
   clearDmCallActivity,
 } from "./dm-call-activity";
 import { forgetDmCallJoin } from "./dm-call-join-cache";
+import { knockRequired } from "./call-knock";
 import {
   forgetMucCallSession,
   markMucCallSessionTerminatePending,
@@ -1306,6 +1307,8 @@ async function sendMujiSessionInitiate(
       err instanceof Error ? err : new Error(String(err)),
       attemptId,
     );
+    // The waiting room's refusal starts a knock; its condition must survive.
+    if (knockRequired(err)) throw err;
     // An archived meeting room has no call to start or join.
     if (meetingCondition(err) === "archived") throw new Error(ARCHIVED_ROOM_REASON, { cause: err });
     // The correlated IQ carries the readable admission refusal. Its WASM
@@ -1590,7 +1593,10 @@ export async function beginMucCall(
         activePresencePublished,
         attemptId,
       );
-      finishCallAttempt(attemptId, { setupOutcome: "failed", endReason: "error" });
+      // Being held at the waiting room is an answer, not a failed setup.
+      finishCallAttempt(attemptId, knockRequired(err)
+        ? { setupOutcome: "declined", endReason: "hangup" }
+        : { setupOutcome: "failed", endReason: "error" });
       $callState.set({ phase: "idle" });
     }
     throw err;

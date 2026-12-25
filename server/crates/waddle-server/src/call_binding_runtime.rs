@@ -6,6 +6,9 @@
 //! persisted nonsecret descriptors and credential files; failure to reconstruct
 //! one reserves an unavailable route instead of choosing today's provider.
 
+mod admission_notices;
+mod waiting_room;
+
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::future::Future;
@@ -14,7 +17,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use dashmap::DashMap;
-use jid::DomainPart;
+use jid::{BareJid, DomainPart, FullJid};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use waddle_broker_core::identity::TenantId;
@@ -45,6 +48,11 @@ use crate::call_binding_authority::{
 use crate::call_notices::ActiveNotice;
 use crate::call_teardown_outbox::{
     CallTeardownIntentId, CallTeardownOutboxStore, CallTeardownPersistenceSupervisor,
+};
+use crate::call_waiting_room::delivery::NoticeDelivery;
+use crate::call_waiting_room::knock::{Answer, KnockRequest};
+use crate::call_waiting_room::{
+    AccountStanding, AdmissionGate, AdmissionRequest, WaitingRoomRefusal,
 };
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_routing::{
@@ -86,6 +94,8 @@ pub enum CallBindingManagerError {
     NoBinding,
     #[error("the accepted tenant configuration changed during call admission; retry")]
     ConfigurationChanged,
+    #[error("the room cannot say what standing the participant has")]
+    StandingUnavailable,
     #[error("the authenticated participant belongs to no served account tenant")]
     UnknownParticipantTenant,
     #[error("call binding runtime has been shut down")]
@@ -109,6 +119,16 @@ impl CallBindingManagerError {
                 CallBindingError::CallLocked
             )) | Self::Store(CallBindingError::CallLocked)
         )
+    }
+
+    pub(crate) fn waiting_room_refusal(&self) -> Option<WaitingRoomRefusal> {
+        match self {
+            Self::Authority(CallBindingAuthorityError::Store(CallBindingError::WaitingRoom(
+                refusal,
+            )))
+            | Self::Store(CallBindingError::WaitingRoom(refusal)) => Some(*refusal),
+            _ => None,
+        }
     }
 
     /// The tenant's room limit, when it is why a new call was refused.
@@ -343,6 +363,8 @@ struct TenantBindingEntry {
     authority: Arc<CallBindingAuthority>,
     selection: Mutex<TenantSelection>,
     maintenance: TenantMaintenance,
+    notice_maintenance: TenantMaintenance,
+    notice_delivery: NoticeDelivery,
 }
 
 impl Drop for TenantBindingEntry {
@@ -562,6 +584,8 @@ impl CallBindingManager {
                 ),
                 selection: Mutex::new(TenantSelection::default()),
                 maintenance: TenantMaintenance::default(),
+                notice_maintenance: TenantMaintenance::default(),
+                notice_delivery: NoticeDelivery::default(),
             })
         });
         if entry.persistence_stop.is_cancelled()
@@ -957,6 +981,20 @@ impl CallBindingManager {
             .collect()
     }
 
+    /// [`Self::audit_subjects`] for one device.
+    pub(crate) fn audit_subject(
+        &self,
+        call_id: &CallId,
+        device: &FullJid,
+        occupant_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
+    ) -> Result<CallParticipant, CallBindingManagerError> {
+        let identity = Identity::from_jid(device.clone());
+        self.audit_subjects(call_id, &[identity], None, occupant_secret)?
+            .pop()
+            .map(|resolved| resolved.subject)
+            .ok_or(CallBindingManagerError::UnknownParticipantTenant)
+    }
+
     fn audit_subject_is_current(
         resolver: &TenantHostResolver,
         owner: &TenantId,
@@ -987,7 +1025,7 @@ impl CallBindingManager {
         self.admit_for_participants(
             call_id,
             allow_new,
-            &[],
+            AdmissionRequest::fixture(call_id, &[]),
             &AuditActor::Service(crate::audit_trail::AuditService::SignalingCleanup),
         )
         .await
@@ -997,7 +1035,7 @@ impl CallBindingManager {
         &self,
         call_id: &CallId,
         allow_new: bool,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
         starter: &AuditActor,
     ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
@@ -1020,13 +1058,13 @@ impl CallBindingManager {
             if allow_new {
                 entry
                     .authority
-                    .bind_authorized_with_actor(call_id, now, identities, starter, room_limit)
+                    .bind_authorized_with_actor(call_id, now, request, starter, room_limit)
                     .await
                     .map(Some)
             } else {
                 entry
                     .authority
-                    .admit_existing_for_participants(call_id, now, identities)
+                    .admit_existing_for_participants(call_id, now, request)
                     .await
             }
         };
@@ -1043,20 +1081,25 @@ impl CallBindingManager {
 
     /// Continue an already observed binding without ever creating or
     /// refreshing a different incarnation if it ended during authorization.
+    #[cfg(any(test, feature = "test-support"))]
     pub async fn admit_exact(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
     ) -> Result<CallBinding, CallBindingManagerError> {
-        self.admit_exact_for_participants(call_id, binding_id, &[])
-            .await
+        self.admit_exact_for_participants(
+            call_id,
+            binding_id,
+            AdmissionRequest::fixture(call_id, &[]),
+        )
+        .await
     }
 
     pub(crate) async fn admit_exact_for_participants(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
-        identities: &[Identity],
+        request: AdmissionRequest<'_>,
     ) -> Result<CallBinding, CallBindingManagerError> {
         let state = self.state()?;
         let resolver = &state.tenant_resolver;
@@ -1072,7 +1115,7 @@ impl CallBindingManager {
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
-                identities,
+                request,
             )
         };
         let binding = match admit().await {
@@ -1086,15 +1129,42 @@ impl CallBindingManager {
         binding.ok_or(CallBindingManagerError::NoBinding)
     }
 
-    /// Final authorized token publication must remain within the exact
-    /// tenant database transaction, not only a process-local router lock.
-    /// An end/rebind on another replica cannot overtake these events before
-    /// they are committed and returned to signaling.
     pub(crate) async fn publish_for_participants<T: Send + 'static>(
         &self,
         call_id: &CallId,
         binding_id: BindingId,
         identities: &[Identity],
+        subjects: &[AuthorizedParticipant],
+        apply: impl FnOnce(
+                Arc<dyn waddle_sfu::SfuService>,
+                Result<(), CallsDenial>,
+                Vec<ActiveNotice>,
+            ) -> Option<T>
+            + Send
+            + 'static,
+    ) -> Result<Option<T>, CallBindingManagerError> {
+        self.publish_admission(
+            call_id,
+            binding_id,
+            AdmissionRequest {
+                identities,
+                gate: AdmissionGate::Direct,
+            },
+            subjects,
+            apply,
+        )
+        .await
+    }
+
+    /// Final authorized token publication must remain within the exact
+    /// tenant database transaction, not only a process-local router lock.
+    /// An end/rebind on another replica cannot overtake these events before
+    /// they are committed and returned to signaling.
+    pub(crate) async fn publish_admission<T: Send + 'static>(
+        &self,
+        call_id: &CallId,
+        binding_id: BindingId,
+        request: AdmissionRequest<'_>,
         subjects: &[AuthorizedParticipant],
         apply: impl FnOnce(
                 Arc<dyn waddle_sfu::SfuService>,
@@ -1119,7 +1189,7 @@ impl CallBindingManager {
                 call_id,
                 binding_id,
                 crate::time::now_ms(),
-                identities,
+                request,
                 TokenAdmissions {
                     subjects,
                     participant_limit,
@@ -1185,6 +1255,31 @@ impl CallBindingManager {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         Ok(entry.authority.waiting_room(binding).await?)
+    }
+
+    pub(crate) async fn answer_knock(
+        &self,
+        call: CallId,
+        request: KnockRequest,
+    ) -> Result<Answer, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &call)?;
+        Ok(entry.authority.answer_knock(call, request).await?)
+    }
+
+    pub(crate) async fn check_marker(
+        &self,
+        call: CallId,
+        room: BareJid,
+        device: Identity,
+        standing: AccountStanding,
+    ) -> Result<(), CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &call)?;
+        Ok(entry
+            .store
+            .check_marker(call, room, entry.account_domain.clone(), device, standing)
+            .await?)
     }
 
     pub(crate) async fn raise_waiting_room(
@@ -1414,6 +1509,21 @@ impl CallBindingManager {
             .await?)
     }
 
+    pub(crate) async fn eject_waiting_participant(
+        &self,
+        binding: &CallBinding,
+        identity: &Identity,
+        evidence: &ObservedCallSids,
+        standing: AccountStanding,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry
+            .authority
+            .eject_waiting_participant(binding, identity, evidence, standing)
+            .await?)
+    }
+
     pub(crate) async fn observe_participant_left(
         &self,
         binding: &CallBinding,
@@ -1633,6 +1743,7 @@ impl CallBindingManager {
         // A cancelled provider future may leave an uncertain operation
         // reservation; durable recovery will settle it. Do not allow the
         // retiring pass to hold database clones across storage removal.
+        entry.notice_maintenance.join_cancelled().await;
         entry.maintenance.join_cancelled().await;
         let _selection = entry.selection.lock().await;
         entry.authority.detach().await;
@@ -1648,6 +1759,7 @@ impl CallBindingManager {
         stop: tokio_util::sync::CancellationToken,
         confirmed_destroyed: Arc<HashSet<BindingId>>,
     ) {
+        Self::spawn_admission_notices(manager, stop.clone());
         let weak = Arc::downgrade(manager);
         let Ok(state) = manager.state() else {
             return;

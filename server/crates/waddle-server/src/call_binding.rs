@@ -7,7 +7,7 @@ pub(crate) use relay_admissions::RelayAdmission;
 
 use std::fmt;
 
-use jid::{DomainPart, FullJid};
+use jid::{BareJid, DomainPart, FullJid};
 use uuid::Uuid;
 pub use waddle_sfu::CallBindingId as BindingId;
 use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid, WebsocketUrl};
@@ -16,6 +16,7 @@ use waddle_xmpp::muc::WaitingRoomLevel;
 
 use crate::audit_trail::{AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin};
 use crate::call_teardown_outbox::CallTeardownIntentId;
+use crate::call_waiting_room::{refusal, AccountStanding, AdmissionGate, WaitingRoomRefusal};
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction, WriteTransaction};
 use crate::server::tenancy_bootstrap::TenantSfuSpec;
 use crate::server::tenant_sfu::{validate_dedicated_sfu_spec, validate_sfu_endpoint};
@@ -295,6 +296,8 @@ pub enum WaitingRoomRaise {
 #[derive(Debug, thiserror::Error)]
 pub enum CallBindingError {
     #[error(transparent)]
+    WaitingRoom(#[from] WaitingRoomRefusal),
+    #[error(transparent)]
     Database(#[from] DatabaseError),
     #[error("invalid SFU generation descriptor")]
     InvalidDescriptor,
@@ -322,6 +325,8 @@ pub enum CallBindingError {
     ParticipantRemoved,
     #[error("a moderator locked this call")]
     CallLocked,
+    #[error("the audit trail cannot name a participant")]
+    UnresolvedParticipant,
     #[error("the tenant already has {limit} calls in progress")]
     RoomLimit { limit: u32 },
 }
@@ -460,7 +465,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<CallBinding, CallBindingError> {
-        Self::bind_for_participants(tx, call_id, now_ms, &[], None)
+        Self::bind_for_participants(tx, call_id, now_ms, &[], None, None)
     }
 
     /// `room_limit` is the most calls the owning tenant may have in progress
@@ -474,9 +479,10 @@ impl CallBindingStore {
         now_ms: i64,
         identities: &[Identity],
         room_limit: Option<u32>,
+        gate: Option<(AdmissionGate, &DomainPart)>,
     ) -> Result<CallBinding, CallBindingError> {
         if let Some(existing) =
-            Self::admit_existing_for_participants(tx, call_id, now_ms, identities)?
+            Self::admit_existing_for_participants(tx, call_id, now_ms, identities, gate)?
         {
             return Ok(existing);
         }
@@ -514,7 +520,7 @@ impl CallBindingStore {
             "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES (?, ?, ?, ?, ?)",
             crate::db_params![id.to_string(), call_id.as_str(), provider.id.to_string(), now_ms, now_ms],
         )?;
-        Ok(CallBinding {
+        let binding = CallBinding {
             id,
             call_id: call_id.clone(),
             provider_id: provider.id,
@@ -523,7 +529,11 @@ impl CallBindingStore {
             termination_requested_at_ms: None,
             observed_room_sid: None,
             last_admitted_at_ms: now_ms,
-        })
+        };
+        if let Some((gate, tenant)) = gate {
+            gate.check(tx, &binding, tenant, identities, false)?;
+        }
+        Ok(binding)
     }
 
     /// Admit only an existing incumbent in this write transaction. This
@@ -534,7 +544,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
     ) -> Result<Option<CallBinding>, CallBindingError> {
-        Self::admit_existing_for_participants(tx, call_id, now_ms, &[])
+        Self::admit_existing_for_participants(tx, call_id, now_ms, &[], None)
     }
 
     /// Resource changes, stream resumption and provider restarts do not
@@ -561,6 +571,26 @@ impl CallBindingStore {
         Ok(rows.next_row().is_some())
     }
 
+    pub(crate) fn locked_in(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: BindingId,
+    ) -> Result<bool, CallBindingError> {
+        Ok(tx
+            .query(LOCKED_SQL, crate::db_params![binding.to_string()])?
+            .next_row()
+            .is_some())
+    }
+
+    pub(crate) fn live_binding_in(
+        tx: &mut WriteTransaction<'_, '_>,
+        call: &CallId,
+    ) -> Result<Option<CallBinding>, CallBindingError> {
+        Ok(
+            first_binding(tx.query(&active_binding_sql(), crate::db_params![call.as_str()])?)?
+                .filter(|binding| binding.termination_requested_at_ms.is_none()),
+        )
+    }
+
     /// The waiting-room level in force for `binding`, a call of the tenant
     /// at `tenant`, as the admission transaction `tx` sees it. A level
     /// that cannot be read is an error, never a lower one.
@@ -573,6 +603,49 @@ impl CallBindingStore {
             return Ok(CallWaitingRoom::NotARoomCall);
         };
         decode_waiting_room(tx.query(WAITING_ROOM_SQL, params)?)
+    }
+
+    /// Whether a device outside the call may show a marker for it. A held
+    /// person is refused with the error its request to join would get.
+    pub(crate) async fn check_marker(
+        &self,
+        call: CallId,
+        room: BareJid,
+        tenant: DomainPart,
+        device: Identity,
+        standing: AccountStanding,
+    ) -> Result<(), CallBindingError> {
+        self.db
+            .write(move |tx| {
+                let binding = Self::live_binding_in(tx, &call)?;
+                let level = match &binding {
+                    Some(binding) => Self::waiting_room(tx, binding, &tenant)?,
+                    None => {
+                        let params = crate::db_params![
+                            tenant.as_str(),
+                            waddle_xmpp::parse_managed_room_jid(&room),
+                        ];
+                        decode_waiting_room(tx.query(ROOM_WAITING_ROOM_SQL, params)?)?
+                    }
+                };
+                let binding = binding.map(|binding| binding.id);
+                let account = device.as_jid().to_bare();
+                let Some(held) =
+                    refusal(tx, level, binding, &account, standing, binding.is_some())?
+                else {
+                    return Ok(());
+                };
+                if let Some(binding) = binding {
+                    if Self::removed(tx, binding, &device)? {
+                        return Err(CallBindingError::ParticipantRemoved);
+                    }
+                    if Self::locked_out(tx, binding, &device)? {
+                        return Err(CallBindingError::CallLocked);
+                    }
+                }
+                Err(held.into())
+            })
+            .await
     }
 
     /// [`Self::waiting_room`] outside a transaction.
@@ -692,6 +765,7 @@ impl CallBindingStore {
         call_id: &CallId,
         now_ms: i64,
         identities: &[Identity],
+        gate: Option<(AdmissionGate, &DomainPart)>,
     ) -> Result<Option<CallBinding>, CallBindingError> {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
@@ -713,6 +787,9 @@ impl CallBindingStore {
             if Self::locked_out(tx, existing.id, identity)? {
                 return Err(CallBindingError::CallLocked);
             }
+        }
+        if let Some((gate, tenant)) = gate {
+            gate.check(tx, &existing, tenant, identities, true)?;
         }
         let blocked = operation_blocks_admission(
             tx.query(
@@ -1023,10 +1100,14 @@ impl CallBindingStore {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='completed' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid=? AND last_admitted_at_ms=?",
             crate::db_params![now_ms, binding_id.to_string(), room_sid.as_str(), expected_admission_ms],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// End exactly the addressed incarnation after ordinary provider
@@ -1041,10 +1122,14 @@ impl CallBindingStore {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason=? WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, reason.as_str(), binding_id.to_string()],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// The caller must have confirmed forced termination on the exact
@@ -1057,10 +1142,14 @@ impl CallBindingStore {
         if now_ms < 0 {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms, termination_requested_at_ms), end_reason=termination_cause, owner_end_recipients_json=NULL WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NOT NULL AND provider_operation_token IS NULL",
             crate::db_params![now_ms, binding_id.to_string()],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// End an unobserved binding only after its initial JWT window expired,
@@ -1076,10 +1165,14 @@ impl CallBindingStore {
         if now_ms < 0 || cutoff_ms > now_ms {
             return Err(CallBindingError::InvalidTime);
         }
-        Ok(tx.execute(
+        let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=? AND last_admitted_at_ms<=?",
             crate::db_params![now_ms, binding_id.to_string(), expected_admission_ms, cutoff_ms],
-        )? == 1)
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
     }
 
     /// Retire a drained provider only after all its bindings have ended.
@@ -1239,6 +1332,8 @@ fn provider_by_id_sql() -> String {
     format!("SELECT {PROVIDER_COLUMNS} FROM call_sfu_providers WHERE provider_id=?")
 }
 
+const ROOM_WAITING_ROOM_SQL: &str =
+    "SELECT NULL, (SELECT waiting_room_level FROM channels WHERE tenant_id=? AND id=?)";
 const WAITING_ROOM_SQL: &str = "SELECT call.waiting_room_raise, room.waiting_room_level \
      FROM call_sfu_bindings AS call \
      LEFT JOIN channels AS room ON room.tenant_id=? AND room.id=? WHERE call.binding_id=?";

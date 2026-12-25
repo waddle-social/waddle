@@ -38,6 +38,7 @@ use crate::server::routes::websocket::WebSocketState;
 const MUTE_CONCURRENCY: usize = 8;
 
 pub(crate) async fn register_room_host_controls(state: &Arc<WebSocketState>) {
+    super::room_call_decision::register(state).await;
     super::room_call_remove::register(state).await;
     super::room_call_lock::register(state).await;
     super::room_call_waiting_room::register(state).await;

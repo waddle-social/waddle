@@ -20,6 +20,7 @@ import {
 } from "@/lib/calls/dm-call-activity";
 import { $mucCallParticipantOwners, $mucCallParticipants, normalizeMucCallRoomJid } from "@/lib/calls/muc-call-presence";
 import { callParticipantAvatarJid, conversationPeerAvatarJid } from "@/lib/avatars/author-jid";
+import { $callWait, isWaitingFor } from "@/lib/calls/call-wait";
 import { useRoomHasActiveCall } from "@/lib/calls/use-active-muc-call";
 import type { CallMedia } from "@/lib/calls/types";
 import { barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
@@ -69,6 +70,7 @@ type BannerView = {
 };
 
 const callState = useStore($callState);
+const callWait = useStore($callWait);
 const dmCallActivities = useStore($dmCallActivities);
 const mucCallParticipants = useStore($mucCallParticipants);
 const roomCall = useRoomHasActiveCall(() => props.roomJid ?? "");
@@ -122,6 +124,7 @@ function groupCallBanner(): BannerView | null {
   const participantNoun = participantCount === 1 ? "person" : "people";
   const title = `${props.channelName || "This room"} has a live huddle`;
   const busy = isBusy(callState.value);
+  const waiting = !busy && isWaitingFor(callWait.value, roomJid, props.selfFullJid);
   const retainedLocalResource = roomCall.localResourceInCall.value && !localGroupCallInThisRoom.value;
   const media = roomCall.media.value;
   const mediaLabel = media.video ? "Video huddle" : "Voice huddle";
@@ -136,14 +139,16 @@ function groupCallBanner(): BannerView | null {
       : `${participantCount} ${participantNoun} connected in this room.`,
     meta: retainedLocalResource ? [mediaLabel, "This browser"] : [mediaLabel, "Room"],
     avatarLabels: roomParticipantLabels.value,
-    action: busy ? "unavailable" : "join",
-    actionLabel: busy ? "In another call" : retainedLocalResource ? "Rejoin" : "Join",
+    action: busy || waiting ? "unavailable" : "join",
+    actionLabel: busy ? "In another call" : waiting ? "Waiting" : retainedLocalResource ? "Rejoin" : "Join",
     ariaLabel: busy
       ? `${title}; already in another call`
+      : waiting
+        ? `${title}; waiting to be let in`
       : retainedLocalResource
         ? `Rejoin ${props.channelName || "room"} huddle after refresh`
         : `Join ${props.channelName || "room"} huddle`,
-    disabled: busy,
+    disabled: busy || waiting,
     ...(retainedLocalResource ? {
       secondaryAction: "leave" as const,
       secondaryActionLabel: "Leave",

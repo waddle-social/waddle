@@ -121,6 +121,7 @@ pub enum AuditService {
     SfuReconciliation,
     SfuDrain,
     SignalingCleanup,
+    WaitingRoom,
     /// The tenant's manifest or the deployment's configuration, which name
     /// no person.
     TenantConfiguration,
@@ -246,6 +247,26 @@ pub enum CallAuditEvent {
         from: WaitingRoomLevel,
         to: WaitingRoomLevel,
     },
+    Knock {
+        actor: AuditActor,
+    },
+    KnockAdmitted {
+        actor: AuditActor,
+        subject: CallParticipant,
+    },
+    KnockDenied {
+        actor: AuditActor,
+        subject: CallParticipant,
+    },
+    KnockExpired {
+        actor: AuditActor,
+        subject: CallParticipant,
+    },
+    KnockWithdrawn {
+        actor: AuditActor,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subject: Option<CallParticipant>,
+    },
     /// The durable removal decision and its provider ejections commit together.
     HostRemove {
         actor: AuditActor,
@@ -271,6 +292,11 @@ impl CallAuditEvent {
             Self::HostLock { .. } => "host_lock",
             Self::HostUnlock { .. } => "host_unlock",
             Self::HostRaiseWaitingRoom { .. } => "host_raise_waiting_room",
+            Self::Knock { .. } => "knock",
+            Self::KnockAdmitted { .. } => "knock_admitted",
+            Self::KnockDenied { .. } => "knock_denied",
+            Self::KnockExpired { .. } => "knock_expired",
+            Self::KnockWithdrawn { .. } => "knock_withdrawn",
             Self::HostRemove { .. } => "host_remove",
             Self::HostMuteAll { .. } => "host_mute_all",
         }
@@ -286,6 +312,11 @@ impl CallAuditEvent {
             | Self::HostLock { actor, .. }
             | Self::HostUnlock { actor, .. }
             | Self::HostRaiseWaitingRoom { actor, .. }
+            | Self::Knock { actor }
+            | Self::KnockAdmitted { actor, .. }
+            | Self::KnockDenied { actor, .. }
+            | Self::KnockExpired { actor, .. }
+            | Self::KnockWithdrawn { actor, .. }
             | Self::HostRemove { actor, .. }
             | Self::HostMuteAll { actor, .. } => actor,
         }
@@ -301,7 +332,13 @@ impl CallAuditEvent {
             | Self::HostRaiseWaitingRoom { sfu, .. }
             | Self::HostRemove { sfu, .. }
             | Self::HostMuteAll { sfu, .. } => Some(*sfu),
-            Self::ParticipantJoined { .. } | Self::ParticipantMediaAccessChanged { .. } => None,
+            Self::ParticipantJoined { .. }
+            | Self::ParticipantMediaAccessChanged { .. }
+            | Self::Knock { .. }
+            | Self::KnockAdmitted { .. }
+            | Self::KnockDenied { .. }
+            | Self::KnockExpired { .. }
+            | Self::KnockWithdrawn { .. } => None,
         }
     }
 
@@ -310,13 +347,18 @@ impl CallAuditEvent {
             Self::HostRemove { subject, .. }
             | Self::ParticipantJoined { subject, .. }
             | Self::ParticipantMediaAccessChanged { subject, .. }
-            | Self::ParticipantLeft { subject, .. } => (Some(subject), &[][..]),
+            | Self::ParticipantLeft { subject, .. }
+            | Self::KnockAdmitted { subject, .. }
+            | Self::KnockDenied { subject, .. }
+            | Self::KnockExpired { subject, .. } => (Some(subject), &[][..]),
             Self::HostMuteAll { targets, .. } => (None, targets.as_slice()),
             Self::Started { .. }
             | Self::Ended { .. }
             | Self::HostLock { .. }
             | Self::HostUnlock { .. }
-            | Self::HostRaiseWaitingRoom { .. } => (None, &[][..]),
+            | Self::HostRaiseWaitingRoom { .. }
+            | Self::Knock { .. } => (None, &[][..]),
+            Self::KnockWithdrawn { subject, .. } => (subject.as_ref(), &[][..]),
         };
         subject
             .into_iter()

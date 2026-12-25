@@ -21,16 +21,19 @@ use minidom::Element;
 use waddle_server::db::DatabasePool;
 use waddle_server::test_support::make_server_owner;
 use waddle_xmpp::admin::NS_CALL_WAITING_ROOM;
+use waddle_xmpp::muc::presence::NS_MUC;
 use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
 use waddle_xmpp::muc::{DATA_FORMS_NS, NS_MUC_ADMIN, NS_MUC_OWNER};
 use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0050::NS_COMMANDS;
+use waddle_xmpp::xep::xep0503::NS_WADDLE_ROOM_METADATA;
+use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
 
 use crate::co_hosted_tenant_federation::{
     account_db, disco_info, error_condition, owner_form, statuses, tenant, Client, Server, ARRIVES,
 };
 use crate::tenant_owned_room_catalog::{admin, configure, room_name, serve, ROOM};
-use crate::tenant_owned_support::{open_own_databases_in, TENANT, TENANT_HOST};
+use crate::tenant_owned_support::{open_own_databases_in, rows, TENANT, TENANT_HOST};
 
 fn fields(form: &Element) -> impl Iterator<Item = &Element> {
     form.children().filter(|child| {
@@ -59,6 +62,61 @@ async fn public_level(client: &mut Client) -> Option<String> {
 async fn owners_form(owner: &mut Client) -> Element {
     let query = Element::builder("query", NS_MUC_OWNER).build();
     owner.iq("get", ROOM, "form", query).await
+}
+
+#[tokio::test]
+async fn disco_omits_the_level_until_the_room_has_a_catalog_row() {
+    let data = tempfile::tempdir().expect("data dir");
+    let server = serve(data.path()).await;
+    let mut owner = admin(&server).await;
+    owner
+        .send(
+            Element::builder("presence", JABBER_CLIENT)
+                .attr(attr!("to"), format!("{ROOM}/admin"))
+                .append(Element::builder("x", NS_MUC).build())
+                .build(),
+        )
+        .await;
+    owner
+        .receives(ARRIVES, |stanza| {
+            statuses(stanza).iter().any(|code| code == "201")
+        })
+        .await
+        .expect("room created and awaiting its owner configuration");
+    let db = account_db(&server.state, TENANT);
+    assert_eq!(rows(db.global_actor(), "channels", "id", "lab").await, 0);
+
+    let owner_form = owners_form(&mut owner).await;
+    let field = level_field(&owner_form).expect("the owner is offered the starting level");
+    assert_eq!(field.attr("type"), Some("list-single"));
+    assert_eq!(value(field).as_deref(), Some("outsiders"));
+
+    let info = owner.iq("get", ROOM, "info", disco_info()).await;
+    let query = info
+        .get_child("query", DISCO_INFO_NS)
+        .expect("disco result");
+    let metadata = query
+        .children()
+        .filter(|child| child.is("x", DATA_FORMS_NS))
+        .find(|form| {
+            form.children().any(|field| {
+                field.attr("var") == Some("FORM_TYPE")
+                    && value(field).as_deref() == Some(NS_WADDLE_ROOM_METADATA)
+            })
+        })
+        .expect("room metadata form");
+    assert_eq!(
+        fields(metadata).next().and_then(value),
+        None,
+        "catalogless room"
+    );
+    assert!(
+        fields(metadata).next().is_none(),
+        "level field must be absent"
+    );
+    configure(&mut owner, &[]).await;
+    assert_eq!(rows(db.global_actor(), "channels", "id", "lab").await, 1);
+    assert_eq!(public_level(&mut owner).await.as_deref(), Some("outsiders"));
 }
 
 /// The recorded changes, oldest first: room, actor's account, from and to.

@@ -129,8 +129,8 @@ pub(super) fn build_muc_conflict_presence_xml(
 }
 
 /// XEP-0045 §7.2 and §7.6 use the same error shape for rejected joins
-/// and nickname updates. Identify the operation with an RFC 6120 §8.3.4
-/// application condition alongside the standard condition and MUC payload.
+/// and nickname updates. Supply an application condition for the operation
+/// when the caller has not already supplied one.
 pub(in crate::server::routes::websocket::handlers::presence) fn build_muc_presence_error_xml(
     operation: MucPresenceErrorKind,
     room_jid: &BareJid,
@@ -146,7 +146,7 @@ pub(in crate::server::routes::websocket::handlers::presence) fn build_muc_presen
     // erroring entity (`<error by='room@service'>`); preserve an
     // explicitly-set `by` should a caller ever provide one.
     error.by.get_or_insert_with(|| room_jid.clone().into());
-    error.other = Some(operation.into());
+    error.other.get_or_insert_with(|| operation.into());
 
     element_to_xml(
         Element::builder("presence", waddle_xmpp::ns::JABBER_CLIENT)

@@ -298,6 +298,7 @@ pub const CATALOG: &[TableSpec] = &[
     destination_only("call_sfu_providers"),
     destination_only("call_sfu_bindings"),
     destination_only("call_admission"),
+    destination_only("call_waiting_room"),
     destination_only("call_active_notices"),
     destination_only("call_revoked_tokens"),
     destination_only("visitor_standings"),

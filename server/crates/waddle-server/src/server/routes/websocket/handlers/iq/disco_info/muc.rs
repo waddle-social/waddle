@@ -15,7 +15,9 @@ use super::super::room_commands::{
 };
 use super::super::waiting_room_level;
 use crate::server::xmpp_channels::XmppChannelRecord;
-use waddle_xmpp::admin::{NS_CALL_REMOVE, NS_CALL_WAITING_ROOM, NS_GROUP_DM_RENAME};
+use waddle_xmpp::admin::{
+    NS_CALL_ADMIT, NS_CALL_DENY, NS_CALL_REMOVE, NS_CALL_WAITING_ROOM, NS_GROUP_DM_RENAME,
+};
 use waddle_xmpp::muc::roominfo::MucRoomInfo;
 use waddle_xmpp::muc::WaitingRoomLevel;
 use waddle_xmpp::xep::xep0503::build_meeting_room_metadata_form;
@@ -190,6 +192,23 @@ fn classify_muc_disco_target(target_to: Option<&str>, muc_domain: &str) -> MucDi
 fn group_dm_shared_name(name: &str) -> Option<&str> {
     let trimmed = name.trim();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+fn advertise_call_admission(
+    state: &WebSocketState,
+    req: &DiscoInfoRequest<'_>,
+    features: &mut Vec<Feature>,
+) {
+    if state.serves_calls(req.domain)
+        && req
+            .request_iq
+            .to()
+            .is_some_and(|to| to.resource().is_none())
+    {
+        features.push(Feature::new(
+            waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION,
+        ));
+    }
 }
 
 async fn advertise_room_commands(
@@ -520,6 +539,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         {
             features.push(Feature::new(waddle_xmpp_core::meeting::NS_MEETING));
         }
+        advertise_call_admission(state, req, &mut features);
         advertise_room_commands(
             state,
             req,
@@ -538,7 +558,9 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 channel_type,
                 snapshot.config.pin_permission.as_form_value(),
-                waiting_room_level::of_room(state, &room_jid, managed_channel.as_ref()),
+                managed_channel.as_ref().and_then(|channel| {
+                    waiting_room_level::of_room(state, &room_jid, Some(channel))
+                }),
                 // The catalog knows before an actor loaded on another node
                 // is told.
                 snapshot.config.archived
@@ -614,6 +636,7 @@ pub(super) async fn handle_muc_disco_info<'a>(
         if channel.is_meeting() {
             features.push(Feature::new(waddle_xmpp_core::meeting::NS_MEETING));
         }
+        advertise_call_admission(state, req, &mut features);
         advertise_room_commands(
             state,
             req,
@@ -698,7 +721,8 @@ pub(super) async fn room_command_info<'a>(
             let mut features = vec![Feature::disco_info(), Feature::commands()];
             match node {
                 NODE_COMMANDS => features.push(Feature::disco_items()),
-                NS_GROUP_DM_RENAME | NS_CALL_REMOVE | NS_CALL_WAITING_ROOM => {
+                NS_GROUP_DM_RENAME | NS_CALL_REMOVE | NS_CALL_WAITING_ROOM | NS_CALL_ADMIT
+                | NS_CALL_DENY => {
                     features.push(Feature::new(DATA_FORMS_NS));
                 }
                 _ => {}

@@ -132,6 +132,10 @@ pub const NS_CALL_MUTE_ALL: &str = "urn:waddle:call:mute-all:0";
 
 /// XEP-0050 node for a moderator to remove one person from a room call.
 pub const NS_CALL_REMOVE: &str = "urn:waddle:call:remove:0";
+/// Admit a waiting person to a live room call.
+pub const NS_CALL_ADMIT: &str = "urn:waddle:call:admit:0";
+/// Deny a waiting person entry to a live room call.
+pub const NS_CALL_DENY: &str = "urn:waddle:call:deny:0";
 
 /// Single-stage XEP-0050 commands on the bare room JID.
 pub const NS_CALL_LOCK: &str = "urn:waddle:call:lock:0";

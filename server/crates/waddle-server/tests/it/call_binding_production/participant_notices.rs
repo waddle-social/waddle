@@ -27,10 +27,13 @@ use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::mam::{MamStorage, MAM_NS};
 use waddle_xmpp::muc::presence::NS_MUC;
 use waddle_xmpp::muc::room_registry_actor::WireClusteringClaims;
+use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
+use waddle_xmpp::muc::{MUC_ROOMCONFIG_NS, NS_MUC_OWNER};
 use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::ownership::{
     ClaimStore, Entity, EntityType, InProcessClaimStore, NodeIdentity, SharedNodeIdentity,
 };
+use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType, ToElement};
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
 use waddle_xmpp::xep::xep0334::{add_hint, has_hint, Hint};
 use waddle_xmpp::xep::xep_waddle_call_notice::{
@@ -258,6 +261,12 @@ impl Fixture {
         alice
     }
 
+    pub(super) async fn creator_with_waiting_room_off(&self) -> WsXmppClient {
+        let mut owner = self.creator().await;
+        set_room_level(&mut owner, &room(), "off").await;
+        owner
+    }
+
     async fn binding(&self) -> CallBindingId {
         let call = CallId::try_new(ROOM).expect("call ID");
         self.manager
@@ -271,6 +280,29 @@ impl Fixture {
 
 pub(crate) fn room() -> BareJid {
     ROOM.parse().expect("room JID")
+}
+
+/// Set the room's waiting-room level through its owner configuration form.
+pub(super) async fn set_room_level(owner: &mut WsXmppClient, room: &BareJid, level: &str) {
+    let query = Element::builder("query", NS_MUC_OWNER)
+        .append(
+            DataForm::new(FormType::Submit)
+                .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
+                .add_field(Field::new(FIELD_WAITING_ROOM, FieldType::ListSingle).with_value(level))
+                .to_element(),
+        )
+        .build();
+    let saved = round_trip(
+        owner,
+        Iq::Set {
+            from: None,
+            to: Some(room.clone().into()),
+            id: "room-waiting-room-level".to_owned(),
+            payload: query,
+        },
+    )
+    .await;
+    assert!(matches!(saved, Iq::Result { .. }), "{saved:?}");
 }
 
 pub(crate) fn full_jid(client: &WsXmppClient) -> FullJid {
@@ -366,7 +398,7 @@ pub(super) async fn assert_no_notice(client: &mut WsXmppClient) {
     assert!(error.contains("Timeout"), "connection failed: {error}");
 }
 
-async fn assert_room_archive_empty(client: &mut WsXmppClient) {
+pub(super) async fn assert_room_archive_empty(client: &mut WsXmppClient) {
     let query = Iq::Set {
         from: None,
         to: Some(room().into()),

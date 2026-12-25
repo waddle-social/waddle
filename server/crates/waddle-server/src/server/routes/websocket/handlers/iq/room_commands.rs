@@ -3,8 +3,8 @@ use std::time::Duration;
 use jid::{BareJid, FullJid};
 use tracing::warn;
 use waddle_xmpp::admin::{
-    CHANNEL_TYPE_GROUP_DM, NS_CALL_LOCK, NS_CALL_MUTE_ALL, NS_CALL_REMOVE, NS_CALL_UNLOCK,
-    NS_CALL_WAITING_ROOM, NS_GROUP_DM_RENAME,
+    CHANNEL_TYPE_GROUP_DM, NS_CALL_ADMIT, NS_CALL_DENY, NS_CALL_LOCK, NS_CALL_MUTE_ALL,
+    NS_CALL_REMOVE, NS_CALL_UNLOCK, NS_CALL_WAITING_ROOM, NS_GROUP_DM_RENAME,
 };
 use waddle_xmpp::muc::room_actor::GetSnapshot;
 use waddle_xmpp::muc::WaitingRoomLevel;
@@ -143,6 +143,7 @@ struct HostControls {
     locked: bool,
     /// Whether the call's waiting room is below its highest level.
     raisable: bool,
+    has_waiters: bool,
 }
 
 impl HostControls {
@@ -150,45 +151,68 @@ impl HostControls {
         state: &WebSocketState,
         room: &BareJid,
         requester: &FullJid,
+        check_waiters: bool,
     ) -> Result<Self, RoomCommandError> {
         let eligibility = authorize(state, room, requester, None).await?;
-        let (locked, raisable) = if let RoomCommandEligibility::Offered(host) = &eligibility {
-            let manager = state
-                .deps
-                .app_state
-                .call_binding_manager()
-                .ok_or(RoomCommandError::BindingLookup)?;
-            let locked = manager.call_locked(&host.binding).await.map_err(|error| {
-                warn!(%room, %error, "Could not read call lock");
-                RoomCommandError::BindingLookup
-            })?;
-            let waiting_room = manager.waiting_room(&host.binding).await.map_err(|error| {
-                warn!(%room, %error, "Could not read call waiting-room level");
-                RoomCommandError::BindingLookup
-            })?;
-            let raisable = matches!(
-                waiting_room,
-                CallWaitingRoom::Level(level) if level < WaitingRoomLevel::Everyone
-            );
-            (locked, raisable)
-        } else {
-            (false, false)
-        };
+        let (locked, raisable, has_waiters) =
+            if let RoomCommandEligibility::Offered(host) = &eligibility {
+                let manager = state
+                    .deps
+                    .app_state
+                    .call_binding_manager()
+                    .ok_or(RoomCommandError::BindingLookup)?;
+                let locked = manager.call_locked(&host.binding).await.map_err(|error| {
+                    warn!(%room, %error, "Could not read call lock");
+                    RoomCommandError::BindingLookup
+                })?;
+                let waiting_room = manager.waiting_room(&host.binding).await.map_err(|error| {
+                    warn!(%room, %error, "Could not read call waiting-room level");
+                    RoomCommandError::BindingLookup
+                })?;
+                let raisable = matches!(
+                    waiting_room,
+                    CallWaitingRoom::Level(level) if level < WaitingRoomLevel::Everyone
+                );
+                let has_waiters =
+                    if check_waiters && matches!(waiting_room, CallWaitingRoom::Level(_)) {
+                        manager.has_waiters(&host.binding).await.map_err(|error| {
+                            warn!(%room, %error, "Could not read call waiting list");
+                            RoomCommandError::BindingLookup
+                        })?
+                    } else {
+                        false
+                    };
+                (locked, raisable, has_waiters)
+            } else {
+                (false, false, false)
+            };
         Ok(Self {
             eligibility: eligibility.erase_details(),
             locked,
             raisable,
+            has_waiters,
         })
     }
 
     fn check(&self, node: &str, step: RoomCommandStep) -> RoomCommandEligibility {
         if self.eligibility != RoomCommandEligibility::Offered(()) {
-            return self.eligibility;
+            return if matches!(node, NS_CALL_ADMIT | NS_CALL_DENY)
+                && self.eligibility == RoomCommandEligibility::Forbidden
+            {
+                RoomCommandEligibility::Hidden
+            } else {
+                self.eligibility
+            };
         }
         match node {
             NS_CALL_LOCK if !self.locked => self.eligibility,
             NS_CALL_UNLOCK if self.locked => self.eligibility,
             NS_CALL_WAITING_ROOM if self.raisable || step == RoomCommandStep::Continuation => {
+                self.eligibility
+            }
+            NS_CALL_ADMIT | NS_CALL_DENY
+                if self.has_waiters || step == RoomCommandStep::Continuation =>
+            {
                 self.eligibility
             }
             NS_CALL_MUTE_ALL | NS_CALL_REMOVE => self.eligibility,
@@ -210,9 +234,14 @@ pub(super) async fn room_command_eligibility(
     match node {
         NS_GROUP_DM_RENAME => rename_eligibility(state, room, &requester.to_bare()).await,
         NS_CALL_MUTE_ALL | NS_CALL_REMOVE | NS_CALL_LOCK | NS_CALL_UNLOCK
-        | NS_CALL_WAITING_ROOM => Ok(HostControls::load(state, room, requester)
-            .await?
-            .check(node, step)),
+        | NS_CALL_WAITING_ROOM | NS_CALL_ADMIT | NS_CALL_DENY => Ok(HostControls::load(
+            state,
+            room,
+            requester,
+            matches!(node, NS_CALL_ADMIT | NS_CALL_DENY) && step == RoomCommandStep::Offer,
+        )
+        .await?
+        .check(node, step)),
         _ => Ok(RoomCommandEligibility::Hidden),
     }
 }
@@ -227,7 +256,7 @@ pub(super) async fn offered_room_commands(
     };
     let registry = &state.deps.protocol.command_registry;
     let mut offered = Vec::new();
-    let controls = HostControls::load(state, room, requester).await?;
+    let controls = HostControls::load(state, room, requester, true).await?;
     for (node, name) in registry.list_commands().await {
         if CommandBoundary::classify(&node) == CommandBoundary::MucRoom {
             let eligibility = match node.as_str() {

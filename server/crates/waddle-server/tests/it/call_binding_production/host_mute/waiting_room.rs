@@ -5,14 +5,14 @@ use waddle_server::audit_trail::AuditActor;
 use waddle_server::call_binding::{
     BindingEndReason, CallBinding, CallWaitingRoom, WaitingRoomRaise,
 };
+use waddle_server::call_waiting_room::{AdmissionGate, AdmissionRequest};
 use waddle_server::test_support::drain_terminal_muji_at_admission;
 use waddle_server::time::now_ms;
 use waddle_sfu::Identity;
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::admin::NS_CALL_WAITING_ROOM;
-use waddle_xmpp::muc::waiting_room::FIELD_WAITING_ROOM;
-use waddle_xmpp::muc::{WaitingRoomLevel, DATA_FORMS_NS, MUC_ROOMCONFIG_NS, NS_MUC_OWNER};
+use waddle_xmpp::muc::{WaitingRoomLevel, DATA_FORMS_NS};
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FieldType, FormType, FromElement, ToElement};
 use waddle_xmpp::xep::xep0050::{Action, Command, Status, NS_COMMANDS};
 use waddle_xmpp_core::disco::info::DISCO_INFO_NS;
@@ -21,7 +21,9 @@ use waddle_xmpp_core::types::Role;
 use xmpp_parsers::iq::Iq;
 use xmpp_parsers::stanza_error::DefinedCondition;
 
-use super::super::participant_notices::{full_jid, join_call, join_room, room, Fixture};
+use super::super::participant_notices::{
+    full_jid, join_call, join_room, room, set_room_level, Fixture,
+};
 use super::super::{call_id, member};
 use super::races::set_role;
 use super::{completion_note, live_mute_fixture};
@@ -46,13 +48,13 @@ async fn open_form(client: &mut WsXmppClient) -> Iq {
 }
 
 /// The form of the first step.
-struct Offer {
+pub(in crate::call_binding_production) struct Offer {
     session: String,
     call: String,
     levels: Vec<String>,
 }
 
-async fn offer(client: &mut WsXmppClient) -> Offer {
+pub(in crate::call_binding_production) async fn offer(client: &mut WsXmppClient) -> Offer {
     let reply = open_form(client).await;
     let Iq::Result {
         payload: Some(payload),
@@ -77,7 +79,11 @@ async fn offer(client: &mut WsXmppClient) -> Offer {
     }
 }
 
-async fn submit(client: &mut WsXmppClient, offer: Offer, level: &str) -> Iq {
+pub(in crate::call_binding_production) async fn submit(
+    client: &mut WsXmppClient,
+    offer: Offer,
+    level: &str,
+) -> Iq {
     answer(client, &offer, Some(Action::Complete), level).await
 }
 
@@ -97,20 +103,6 @@ async fn answer(
         .with_form(form);
     command.action = action;
     send(client, command.to_element()).await
-}
-
-/// Set the room's own level through its owner configuration form.
-async fn set_room_level(owner: &mut WsXmppClient, level: &str) {
-    let query = minidom::Element::builder("query", NS_MUC_OWNER)
-        .append(
-            DataForm::new(FormType::Submit)
-                .add_field(Field::form_type(MUC_ROOMCONFIG_NS))
-                .add_field(Field::new(FIELD_WAITING_ROOM, FieldType::ListSingle).with_value(level))
-                .to_element(),
-        )
-        .build();
-    let saved = send(owner, query).await;
-    assert!(matches!(saved, Iq::Result { .. }), "{saved:?}");
 }
 
 async fn in_force(fixture: &Fixture, binding: &CallBinding) -> CallWaitingRoom {
@@ -228,7 +220,7 @@ async fn a_raise_never_lowers_the_level_in_force() {
         submit(&mut host, below_the_rooms, "off").await,
         DefinedCondition::NotAcceptable,
     );
-    set_room_level(&mut host, "off").await;
+    set_room_level(&mut host, &room(), "off").await;
     assert_eq!(
         in_force(&fixture, &binding).await,
         CallWaitingRoom::Level(WaitingRoomLevel::Off)
@@ -249,7 +241,7 @@ async fn a_raise_never_lowers_the_level_in_force() {
         submit(&mut host, lower, "off").await,
         DefinedCondition::NotAcceptable,
     );
-    set_room_level(&mut host, "everyone").await;
+    set_room_level(&mut host, &room(), "everyone").await;
     assert_error(
         submit(&mut host, late, "outsiders").await,
         DefinedCondition::NotAcceptable,
@@ -259,7 +251,7 @@ async fn a_raise_never_lowers_the_level_in_force() {
         CallWaitingRoom::Level(WaitingRoomLevel::Everyone)
     );
     // The owner lowers the room's level; this call keeps its raise.
-    set_room_level(&mut host, "off").await;
+    set_room_level(&mut host, &room(), "off").await;
     assert_eq!(
         in_force(&fixture, &binding).await,
         CallWaitingRoom::Level(WaitingRoomLevel::Outsiders)
@@ -601,10 +593,13 @@ async fn a_direct_call_has_no_level() {
         .bind_authorized_with_actor(
             &direct,
             now_ms(),
-            &[
-                Identity::from_jid(caller.clone()),
-                Identity::from_jid("bob@example.com/web".parse().expect("callee")),
-            ],
+            AdmissionRequest {
+                identities: &[
+                    Identity::from_jid(caller.clone()),
+                    Identity::from_jid("bob@example.com/web".parse().expect("callee")),
+                ],
+                gate: AdmissionGate::Direct,
+            },
             &AuditActor::Participant(member(&caller, None)),
             None,
         )

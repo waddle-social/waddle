@@ -77,6 +77,7 @@ use waddle_xmpp::xep::xep0461::NS_REPLY;
 use waddle_xmpp::xep::xep0513::{
     extract_explicit_mentions, mentions_exceed_threshold_from_parts, DEFAULT_MENTIONS_COUNT,
 };
+use waddle_xmpp::xep::xep_waddle_call_admission::NS_CALL_ADMISSION;
 use waddle_xmpp::Stanza;
 use waddle_xmpp_core::presence::MucPresenceErrorKind;
 use waddle_xmpp_core::xmpp_uri::xmpp_uri;
@@ -898,15 +899,16 @@ impl Asked<'_> {
         let Some(mut described) = described else {
             return self.refuse(internal());
         };
-        // A visitor may host the room's call through its commands, which no
-        // stream from another server reaches.
-        let commands = matches!(self.evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
+        // Call controls are offered only to accounts of this process.
+        let visitor_calls = matches!(self.evidence, PrincipalEvidence::Stream(stream) if stream.is_co_hosted())
             && iq
                 .to()
                 .and_then(|to| self.state.tenant_of(&to.to_bare()))
                 .is_some_and(|owner| visitor_calls::offered_by(self.state, &owner));
         described.features.retain(|feature| {
-            told_to_remote(&feature.var) || (commands && feature.var == NS_COMMANDS)
+            told_to_remote(&feature.var)
+                || (visitor_calls
+                    && matches!(feature.var.as_str(), NS_COMMANDS | NS_CALL_ADMISSION))
         });
         described.extensions.clear();
         RoomReplies::of(vec![result(iq, Some(Element::from(described)))])

@@ -10,7 +10,7 @@ import { eventInputFromMaster, type Attendee, type CalendarDateValue, type Commu
 import { barePeerJid, jidDomainOrEmpty, jidLocalpart } from "./jid";
 import { mentionUriJid, xmppUri } from "../mentions";
 import { nextMeetingOccurrence } from "./meeting-link";
-import { stanzaErrorContext } from "./stanza-error-context";
+import { applicationCondition, stanzaErrorContext } from "./stanza-error-context";
 
 const NS_MEETING = "urn:waddle:meeting:0";
 
@@ -25,26 +25,15 @@ const NS_MEETING = "urn:waddle:meeting:0";
 const MEETING_CONDITIONS = ["archived", "last-occurrence", "visitors-disabled", "too-many-visitors"] as const;
 export type MeetingCondition = (typeof MEETING_CONDITIONS)[number];
 
-interface ApplicationConditionSource {
-  applicationCondition?: unknown;
-  applicationConditionNamespace?: unknown;
-  application_condition?: { namespace?: unknown; name?: unknown } | null;
-}
-
 /**
  * The meeting condition a refusal carries, if any. Reads a rejected IQ
  * promise (`applicationCondition` and its namespace on the `Error`) and
  * the `error` of a rejected message (`application_condition`).
  */
 export function meetingCondition(error: unknown): MeetingCondition | null {
-  if (typeof error !== "object" || error === null) return null;
-  const source = error as ApplicationConditionSource;
-  const nested = source.application_condition;
-  const [namespace, name] = nested
-    ? [nested.namespace, nested.name]
-    : [source.applicationConditionNamespace, source.applicationCondition];
-  if (namespace !== NS_MEETING) return null;
-  return MEETING_CONDITIONS.find((condition) => condition === name) ?? null;
+  const refusal = applicationCondition(error);
+  if (refusal?.namespace !== NS_MEETING) return null;
+  return MEETING_CONDITIONS.find((condition) => condition === refusal.name) ?? null;
 }
 
 /** Why nothing can be added to an archived room: one line, wherever it is said. */

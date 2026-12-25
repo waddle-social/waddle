@@ -31,6 +31,7 @@ const EXPECTED_TABLES: &[&str] = &[
     "call_sfu_bindings",
     "call_sfu_providers",
     "call_teardown_outbox",
+    "call_waiting_room",
     "channel_space_links",
     "channels",
     "clustering_muc_admin_receipts",
@@ -2367,5 +2368,324 @@ async fn a_version_nineteen_database_gains_the_bindings_of_visitors_standings() 
             "{kind}: another room's, a Space's and another tenant's stay"
         );
     }
+    db.close().await.expect("close");
+}
+
+#[tokio::test]
+async fn v21_keeps_exact_waiting_room_accounts_until_the_binding_ends() {
+    let dir = TempDir::new().expect("temporary directory");
+    let path = dir.path().join("v20.db");
+    build_template(&path, TENANT_BASELINE_V11_SQL, 11)
+        .await
+        .expect("v11 template");
+    let old = TenantDb::open(
+        &path,
+        TenantDbOptions::default().with_expected_schema_version(20),
+    )
+    .await
+    .expect("open v20");
+    for sql in [
+        INSERT_NOTICE_PROVIDER,
+        INSERT_NOTICE_BINDING,
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms) VALUES ('direct', 'carol@example::call', 'provider', 11, 11)",
+        "INSERT INTO call_sfu_bindings (binding_id, call_id, provider_id, started_at_ms, last_admitted_at_ms, termination_requested_at_ms, termination_cause) VALUES ('ending', 'ending@muc.example', 'provider', 11, 11, 20, 'sfu_drained')",
+        "INSERT INTO call_audit_admissions (binding_id, identity, generation, subject_json, admission_revision) VALUES
+           ('binding', 'Before@example/web', 'one', '{}', 11), ('binding', 'Before@example/a/b', 'two', '{}', 11),
+           ('direct', 'carol@example/web', 'one', '{}', 11), ('ending', 'carol@example/web', 'one', '{}', 11)",
+    ] {
+        old.execute(sql, tenant_params![]).await.expect("seed v20");
+    }
+    old.close().await.expect("close v20");
+
+    let opts = || TenantDbOptions::default().with_expected_schema_version(21);
+    let db = TenantDb::open(&path, opts()).await.expect("migrate to v21");
+    // Whoever was let into a live room call before the upgrade stays in it.
+    let carried: Vec<_> = db
+        .query(
+            "SELECT binding_id, account, state FROM call_waiting_room",
+            tenant_params![],
+        )
+        .await
+        .expect("read admitted accounts")
+        .iter()
+        .map(|row| [0, 1, 2].map(|column| row.text(column).expect("text column").to_owned()))
+        .collect();
+    assert_eq!(carried, [["binding", "Before@example", "admitted"]]);
+    let (fresh, _) = two_tenants(&dir).await;
+    assert_eq!(schema_shape(&db).await, schema_shape(&fresh).await);
+
+    const INSERT: &str =
+        "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms) VALUES (?, ?, ?, ?)";
+    for account in ["alice@example", "Alice@example"] {
+        db.execute(INSERT, tenant_params!["binding", account, "admitted", 30])
+            .await
+            .expect("admit exact account");
+    }
+    for (binding, account, state, time) in [
+        ("binding", "alice@example", "admitted", 30),
+        ("binding", "alice@example/web", "admitted", 30),
+        ("binding", "", "admitted", 30),
+        ("binding", "bob@example", "unknown", 30),
+        ("binding", "bob@example", "admitted", -1),
+        ("missing", "bob@example", "admitted", 30),
+    ] {
+        assert!(db
+            .execute(INSERT, tenant_params![binding, account, state, time])
+            .await
+            .is_err());
+    }
+
+    db.close().await.expect("close");
+    let db = TenantDb::open(&path, opts()).await.expect("reopen v21");
+    assert_eq!(count(&db, "call_waiting_room").await, 3);
+    db.execute(
+        "UPDATE call_sfu_bindings SET ended_at_ms=31, end_reason='completed' WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("end call");
+    assert_eq!(count(&db, "call_waiting_room").await, 0);
+    assert!(db
+        .execute(
+            INSERT,
+            tenant_params!["binding", "alice@example", "admitted", 32]
+        )
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn v21_validates_waiting_room_state_and_history() {
+    let dir = TempDir::new().expect("temporary directory");
+    let (db, _) = two_tenants(&dir).await;
+    for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
+        db.execute(sql, tenant_params![]).await.expect("seed call");
+    }
+    const INSERT: &str = "INSERT INTO call_waiting_room
+        (binding_id, account, state, changed_at_ms, waiting_device, expires_at_ms,
+         denial_count, last_wait_at_ms, previous_wait_at_ms, oldest_wait_at_ms)
+        VALUES ('binding', 'bob@example', ?, 30, ?, ?, ?, ?, ?, ?)";
+    for (state, device, expiry, denials, last, previous, oldest) in [
+        ("waiting", None, Some(300030), 0, Some(30), None, None),
+        (
+            "waiting",
+            Some("other@example/web"),
+            Some(300030),
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example"),
+            Some(300030),
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example/web"),
+            None,
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example/web"),
+            Some(300030),
+            0,
+            None,
+            None,
+            None,
+        ),
+        (
+            "waiting",
+            Some("bob@example/web"),
+            Some(300031),
+            0,
+            Some(30),
+            None,
+            None,
+        ),
+        (
+            "admitted",
+            Some("bob@example/web"),
+            None,
+            0,
+            None,
+            None,
+            None,
+        ),
+        ("denied", None, None, 0, Some(30), None, None),
+        ("withdrawn", None, None, 4, Some(30), Some(20), Some(10)),
+        ("expired", None, None, 0, Some(30), None, Some(10)),
+        ("expired", None, None, 0, Some(20), Some(30), None),
+    ] {
+        assert!(
+            db.execute(
+                INSERT,
+                tenant_params![state, device, expiry, denials, last, previous, oldest]
+            )
+            .await
+            .is_err(),
+            "{state} {device:?} {expiry:?} {denials} {last:?} {previous:?} {oldest:?}"
+        );
+    }
+    db.execute(
+        INSERT,
+        tenant_params!["waiting", "bob@example/web", 300030, 0, 30, 20, 10],
+    )
+    .await
+    .expect("valid waiting row");
+    for sql in [
+        "UPDATE call_waiting_room SET denial_count=1.5",
+        "UPDATE call_waiting_room SET changed_at_ms='invalid'",
+        "UPDATE call_waiting_room SET last_wait_at_ms=29.5, expires_at_ms=300029.5",
+        "UPDATE call_waiting_room SET account='other@example', waiting_device='other@example/web'",
+    ] {
+        assert!(db.execute(sql, tenant_params![]).await.is_err(), "{sql}");
+    }
+}
+
+#[tokio::test]
+async fn v21_validates_admission_notices_and_settles_owed_answers_at_the_end() {
+    let dir = TempDir::new().expect("temporary directory");
+    let (db, _) = two_tenants(&dir).await;
+    for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
+        db.execute(sql, tenant_params![]).await.expect("seed call");
+    }
+    db.execute(
+        "INSERT INTO call_waiting_room
+         (binding_id, account, state, changed_at_ms, waiting_device, expires_at_ms,
+          last_wait_at_ms, denial_count, waiter_notice, waiter_device, moderator_notice)
+         VALUES
+          ('binding', 'ana@example', 'waiting', 30, 'ana@example/web', 300030,
+           30, 0, 'waiting', 'ana@example/web', NULL),
+          ('binding', 'bea@example', 'waiting', 30, 'bea@example/phone', 300030,
+           30, 0, NULL, NULL, NULL),
+          ('binding', 'cal@example', 'admitted', 35, NULL, NULL,
+           30, 0, 'granted', 'cal@example/web', 'admitted'),
+          ('binding', 'dei@example', 'denied', 36, NULL, NULL,
+           30, 1, 'denied', 'dei@example/phone', 'denied'),
+          ('binding', 'eli@example', 'expired', 37, NULL, NULL,
+           30, 0, 'unanswered', 'eli@example/web', 'expired'),
+          ('binding', 'fia@example', 'withdrawn', 38, NULL, NULL,
+           30, 0, 'granted', 'fia@example/web', 'withdrawn'),
+          ('binding', 'gia@example', 'withdrawn', 39, NULL, NULL,
+           30, 0, NULL, NULL, 'withdrawn')",
+        tenant_params![],
+    )
+    .await
+    .expect("store owed admission notices");
+    for sql in [
+        "UPDATE call_waiting_room SET waiter_device=NULL WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_notice=NULL WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_device='ana@example' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_device='ana@example/' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_device='Ana@example/web' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_device='bea@example/web' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_device='ana@example/phone' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_notice='unknown' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_notice='granted' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET moderator_notice='unknown' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET moderator_notice='waiting' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET moderator_notice='denied' WHERE account='ana@example'",
+        "UPDATE call_waiting_room SET waiter_notice='waiting' WHERE account='cal@example'",
+        "UPDATE call_waiting_room SET moderator_notice='waiting' WHERE account='cal@example'",
+        "UPDATE call_waiting_room SET waiter_notice='unanswered' WHERE account='dei@example'",
+        "UPDATE call_waiting_room SET moderator_notice='expired' WHERE account='dei@example'",
+        "UPDATE call_waiting_room SET waiter_notice='denied' WHERE account='eli@example'",
+        "UPDATE call_waiting_room SET moderator_notice='withdrawn' WHERE account='eli@example'",
+        "UPDATE call_waiting_room SET waiter_notice='call-ended' WHERE account='fia@example'",
+        "UPDATE call_waiting_room SET moderator_notice='admitted' WHERE account='fia@example'",
+        "UPDATE call_waiting_room SET last_wait_at_ms=NULL WHERE account='cal@example'",
+        "INSERT INTO call_waiting_room
+         (binding_id, account, state, changed_at_ms, last_wait_at_ms, waiter_notice, waiter_device)
+         VALUES ('binding', 'han@example', 'withdrawn', 40, 30, 'call-ended', 'han@example/web')",
+    ] {
+        assert!(db.execute(sql, tenant_params![]).await.is_err(), "{sql}");
+    }
+
+    db.execute(
+        "UPDATE call_sfu_bindings SET ended_at_ms=40, end_reason='completed' WHERE binding_id='binding'",
+        tenant_params![],
+    )
+    .await
+    .expect("end the call");
+    let rows = db
+        .query(
+            "SELECT account, state, changed_at_ms, waiter_notice, waiter_device
+             FROM call_waiting_room WHERE waiting_device IS NULL AND expires_at_ms IS NULL
+             AND moderator_notice IS NULL ORDER BY account",
+            tenant_params![],
+        )
+        .await
+        .expect("notices retained at end");
+    let retained: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.text(0).expect("account"),
+                row.text(1).expect("state"),
+                row.i64(2).expect("change time"),
+                row.text(3).expect("waiter notice"),
+                row.text(4).expect("waiter device"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        retained,
+        [
+            (
+                "ana@example",
+                "withdrawn",
+                40,
+                "call-ended",
+                "ana@example/web"
+            ),
+            (
+                "bea@example",
+                "withdrawn",
+                40,
+                "call-ended",
+                "bea@example/phone"
+            ),
+            (
+                "cal@example",
+                "withdrawn",
+                40,
+                "call-ended",
+                "cal@example/web"
+            ),
+            ("dei@example", "denied", 36, "denied", "dei@example/phone"),
+            (
+                "eli@example",
+                "expired",
+                37,
+                "unanswered",
+                "eli@example/web"
+            ),
+            (
+                "fia@example",
+                "withdrawn",
+                40,
+                "call-ended",
+                "fia@example/web"
+            ),
+        ],
+    );
+    assert_eq!(count(&db, "call_waiting_room").await, 6);
+    assert!(db
+        .execute(
+            "UPDATE call_waiting_room SET moderator_notice='admitted' WHERE account='cal@example'",
+            tenant_params![],
+        )
+        .await
+        .is_err());
     db.close().await.expect("close");
 }

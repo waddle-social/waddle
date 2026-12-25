@@ -136,7 +136,7 @@ async fn bound_standings(database: &Database) -> Vec<(String, String)> {
 }
 
 /// A server whose room `notices` is loaded, with its administrator in it.
-async fn hosted(trusted: &[&str]) -> (Visit, WsXmppClient) {
+pub(super) async fn hosted(trusted: &[&str]) -> (Visit, WsXmppClient) {
     let visit = Visit::start(&owner_trusting(trusted)).await;
     let alice = visit.fixture.creator().await;
     (visit, alice)
@@ -547,7 +547,7 @@ async fn an_administrator_at_home_enters_an_open_room_as_anybody_may() {
 }
 
 /// Grant `account` the standing `affiliation` in the room.
-async fn grant(alice: &mut WsXmppClient, account: &str, affiliation: Affiliation) {
+pub(super) async fn grant(alice: &mut WsXmppClient, account: &str, affiliation: Affiliation) {
     administer(alice, ROOM, "grant", &[affiliate(account, affiliation)])
         .await
         .expect("granted");
@@ -924,7 +924,7 @@ async fn an_administrator_taken_off_the_manifest_leaves_a_members_only_room_and_
     let mut administered = owner_trusting(&[HOME]);
     administered.admins = vec![BOB.to_owned()];
     let visit = Visit::start(&administered).await;
-    let mut alice = Client(visit.fixture.creator().await);
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
     store_owner(&visit, BOB).await;
     let configured = alice.iq("set", ROOM, "private", members_only_form()).await;
     assert_eq!(configured.attr("type"), Some("result"), "{configured:?}");

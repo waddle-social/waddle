@@ -1,8 +1,11 @@
 # Waiting-room level
 
-Who waits for a moderator before entering a room's call (#3336). This server
-stores, shows and raises the level. Nothing holds anyone yet: the gate that
-applies it is #1561.
+Who waits for a moderator before entering a room's call (#3336).
+
+Status: The server stores, shows, and raises the level. The waiting-room gate
+applies it to room-call admission, preparing and active Muji presence, and SFU
+join reports for unadmitted participants. Admission lasts for the call binding
+and remains subject to removal and locking.
 
 | Level | Who waits |
 | --- | --- |
@@ -33,7 +36,7 @@ actor's copy can lag another replica's change and a save would then undo it.
     of the room's own update, like that of any other setting, and is withdrawn if
     the level cannot be saved.
 - **Public information.** The same field name, as `text-single`, in the
-  `urn:waddle:room:0` form of the room's disco#info.
+  `urn:waddle:room:0` form of the room's disco#info when the room has a catalog row.
 
 ## Raising it for one call
 
@@ -92,9 +95,9 @@ the start.
 
 ### To settle in #1561
 
-- **One answer for a room without a row.** The room's disco#info and owner form
-  still show `outsiders` for it, the level its row will start with. The gate is
-  told `RoomNotOnRecord`. #1561 must make the two agree.
+- **A room without a row has no public level.** Its disco#info omits the field.
+  Where the owner form offers the field, it starts at `outsiders`. The gate
+  admits only room moderators until the row exists.
 - **Count such rooms before the gate ships.** A room made before rooms were locked
   on creation may be in use without a `channels` row, and the gate would then turn
   away everyone but its moderators. Count the persisted rooms in production that
