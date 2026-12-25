@@ -307,52 +307,6 @@ async fn a_room_answers_as_a_conference_and_a_missing_one_with_item_not_found() 
     assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
 }
 
-/// XEP-0045 §18.1.1: a room tells an account at another server
-/// which extensions it lets through. Calls are not among them: that account
-/// cannot join the room's.
-#[tokio::test]
-async fn a_room_lists_the_extensions_a_remote_occupant_may_send() {
-    let hosted = Hosted::start(RouterLimits::default(), no_change).await;
-    let mut alice = hosted.room_creator("alice", "desk").await;
-    local_join(&mut alice, ROOM, "alice").await;
-    let traffic = || {
-        Element::builder("query", DISCO_INFO)
-            .attr(
-                minidom::rxml::xml_ncname!("node").to_owned(),
-                "http://jabber.org/protocol/muc#traffic",
-            )
-            .build()
-    };
-    hosted
-        .peer_sends(remote_get(BOB, ROOM, "t1", traffic()))
-        .await;
-    let (identities, mut features) = described(&hosted.answered("t1").await);
-    features.sort();
-    assert!(identities.is_empty());
-    assert_eq!(
-        features,
-        [
-            "http://jabber.org/protocol/caps",
-            "http://jabber.org/protocol/chatstates",
-            "urn:xmpp:chat-markers:0",
-            "urn:xmpp:fallback:0",
-            "urn:xmpp:message-correct:0",
-            "urn:xmpp:message-retract:1",
-            "urn:xmpp:reactions:0",
-            "urn:xmpp:reply:0",
-            "urn:xmpp:sfs:0",
-            "urn:xmpp:sid:0",
-        ]
-    );
-
-    // It tells nothing of a room that is not there, nor of the service.
-    for (to, id) in [("nowhere@muc.example.com", "t2"), (MUC, "t3")] {
-        hosted.peer_sends(remote_get(BOB, to, id, traffic())).await;
-        let refused = hosted.answered(id).await;
-        assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
-    }
-}
-
 /// A group conversation of this deployment's accounts is described to a
 /// remote asker exactly as a room that does not exist.
 #[tokio::test]

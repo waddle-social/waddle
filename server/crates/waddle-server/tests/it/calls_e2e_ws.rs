@@ -32,7 +32,8 @@ const NS_MUJI: &str = "urn:xmpp:jingle:muji:0";
 use waddle_xmpp::muc::{NS_MUC_ADMIN, NS_MUC_OWNER};
 use waddle_xmpp::ns::JABBER_CLIENT as NS_JABBER_CLIENT;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
-use waddle_xmpp::xep::xep0167::NS_JINGLE_RTP;
+use waddle_xmpp::xep::xep0167::{MediaKind, NS_JINGLE_RTP};
+use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent};
 use waddle_xmpp::xep::xep_waddle_livekit_transport::NS_WADDLE_LIVEKIT_TRANSPORT;
 use waddle_xmpp::xep::{
     CallClientPlatform, CallDurationBucket, CallEndReason, CallLifecycleKind, CallLifecycleReport,
@@ -1669,15 +1670,16 @@ async fn a_call_handed_over_before_the_second_caller_connects_keeps_its_thread()
     muji_join_room(&mut bob, &room, BOB).await;
     muji_join_room(&mut carol, &room, CAROL).await;
     let marker = |nick: &str| {
-        format!(
-            r#"<presence to="{room}/{nick}">
-                 <x xmlns="{NS_MUC}"/>
-                 <muji xmlns="{NS_MUJI}">
-                   <content creator="initiator" name="audio">
-                     <description xmlns="urn:xmpp:jingle:apps:rtp:1" media="audio"/>
-                   </content>
-                 </muji>
-               </presence>"#
+        let content = MujiContent::new("audio", Creator::Initiator, MediaKind::Audio);
+        String::from(
+            &Element::builder("presence", NS_JABBER_CLIENT)
+                .attr(
+                    minidom::rxml::xml_ncname!("to").to_owned(),
+                    format!("{room}/{nick}"),
+                )
+                .append(Element::builder("x", NS_MUC))
+                .append(Muji::with_contents(vec![content]).to_element())
+                .build(),
         )
     };
 

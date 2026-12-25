@@ -14,6 +14,8 @@
 //! 3. The participant's `<description/>` payload map is relayed
 //!    verbatim; the server never synthesises payload-types.
 //! 4. CallId convention for the Muji branch of the JingleHandler.
+//! 5. When a room that holds call markers until the SFU has their
+//!    senders tells of one call, and when of a new one.
 //!
 //! Room-actor-side semantics (originator multi-resource clearing,
 //! join-replay) are covered by the `muc::room_actor::tests` lib
@@ -2164,4 +2166,69 @@ fn a_room_of_another_tenant_is_never_minted_a_token() {
     let events = handler.handle(&iq, &ctx(&jid));
     assert!(first_error(&events).is_some(), "{events:?}");
     assert!(session_accept_payload_to(&events, TEST_INITIATOR).is_none());
+}
+
+/// A room that holds each marker until its sender is in the call.
+mod held_markers {
+    use super::audio_video_muji;
+    use jid::FullJid;
+    use waddle_xmpp::muc::{MucRoom, RoomConfig};
+    use xmpp_parsers::presence::Presence;
+
+    fn room() -> MucRoom {
+        MucRoom::new(
+            "room@conf.example".parse().expect("room"),
+            "wad-1".into(),
+            "chan-1".into(),
+            RoomConfig::default(),
+        )
+    }
+
+    fn session(nick: &str) -> FullJid {
+        format!("{nick}@example.com/web").parse().expect("session")
+    }
+
+    fn hold(room: &mut MucRoom, nick: &str) {
+        let stanza = Box::new(Presence::available());
+        let held = room.hold_call_marker(nick, session(nick), audio_video_muji(), stanza);
+        assert!(!held.active_call_started);
+    }
+
+    /// Whether the marker shown is the room's only one, and whether it
+    /// continues the call the room was shown before.
+    fn show(room: &mut MucRoom, nick: &str) -> (bool, bool) {
+        let (state, _) = room
+            .show_held_marker(nick, &session(nick))
+            .expect("held marker");
+        (state.active_call_started, state.continues_call)
+    }
+
+    #[test]
+    fn a_call_goes_on_while_a_held_marker_outlasts_the_shown_ones() {
+        let mut room = room();
+        hold(&mut room, "alice");
+        assert_eq!(show(&mut room, "alice"), (true, false));
+        hold(&mut room, "bob");
+        room.clear_muji_presence("alice", &session("alice"));
+        assert_eq!(show(&mut room, "bob"), (true, true));
+    }
+
+    #[test]
+    fn a_call_that_ran_out_of_markers_is_not_continued() {
+        let mut room = room();
+        hold(&mut room, "alice");
+        show(&mut room, "alice");
+        room.clear_muji_presence("alice", &session("alice"));
+        hold(&mut room, "bob");
+        assert_eq!(show(&mut room, "bob"), (true, false));
+    }
+
+    #[test]
+    fn two_first_callers_start_one_call() {
+        let mut room = room();
+        hold(&mut room, "alice");
+        hold(&mut room, "bob");
+        assert_eq!(show(&mut room, "bob"), (true, false));
+        assert_eq!(show(&mut room, "alice"), (false, true));
+    }
 }

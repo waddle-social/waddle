@@ -654,19 +654,21 @@ async fn a_visitors_in_call_markers_reach_the_room_while_it_is_in_the_call() {
     bob.join(ROOM, "bob").await;
     bobs_presence(&mut alice).await;
     let audio = contents(&[MediaKind::Audio]);
-    let raised = |extra: &str| -> Element {
-        format!(
-            "<in-call xmlns='urn:waddle:in-call:0'{extra}><hand-raised/><muted/><other/></in-call>"
-        )
-        .parse()
-        .expect("in-call markers")
+    let raised = |sid: Option<&str>| {
+        ["hand-raised", "muted", "other"]
+            .into_iter()
+            .fold(
+                Element::builder("in-call", NS_WADDLE_IN_CALL).attr(attr!("sid"), sid),
+                |in_call, state| in_call.append(Element::builder(state, NS_WADDLE_IN_CALL)),
+            )
+            .build()
     };
     let rebuilt: Element = "<in-call xmlns='urn:waddle:in-call:0'><hand-raised/><muted/></in-call>"
         .parse()
         .expect("in-call markers");
 
     // Until LiveKit has him, neither his call nor his hand is told.
-    publish_in_call(&mut bob, Some(audio.clone()), raised("")).await;
+    publish_in_call(&mut bob, Some(audio.clone()), raised(None)).await;
     let own = bobs_presence(&mut bob).await;
     assert_eq!(in_call_markers(&own), Some(rebuilt.clone()));
     let seen = bobs_presence(&mut alice).await;
@@ -687,7 +689,7 @@ async fn a_visitors_in_call_markers_reach_the_room_while_it_is_in_the_call() {
     assert_eq!(in_call_markers(&bobs_presence(&mut alice).await), None);
 
     // Out of the call there is no hand to raise.
-    publish_in_call(&mut bob, None, raised(" sid='visit'")).await;
+    publish_in_call(&mut bob, None, raised(Some("visit"))).await;
     let seen = bobs_presence(&mut alice).await;
     assert_eq!((marker(&seen), in_call_markers(&seen)), (None, None));
 }
@@ -734,11 +736,13 @@ async fn traffic(client: &mut Client) -> Element {
 /// speak of the message the visitor sent with the id `own`, to which the
 /// room gave the id `in_room`; its retraction is last.
 fn allowed_payloads(in_room: &str) -> (Vec<Element>, Vec<Element>) {
-    let retract = format!("<retract xmlns='urn:xmpp:message-retract:1' id='{in_room}'/>");
-    let reactions = format!(
-        "<reactions xmlns='urn:xmpp:reactions:0' id='{in_room}'><reaction>👋</reaction></reactions>"
-    );
-    let reply = format!("<reply xmlns='urn:xmpp:reply:0' id='{in_room}'/>");
+    let of_own = |name: &str, ns: &str| Element::builder(name, ns).attr(attr!("id"), in_room);
+    let ns_reactions = "urn:xmpp:reactions:0";
+    let reactions = of_own("reactions", ns_reactions)
+        .append(Element::builder("reaction", ns_reactions).append("👋"))
+        .build();
+    let reply = of_own("reply", "urn:xmpp:reply:0").build();
+    let retract = of_own("retract", "urn:xmpp:message-retract:1").build();
     let parse = |payloads: &[&str]| {
         payloads
             .iter()
@@ -756,8 +760,6 @@ fn allowed_payloads(in_room: &str) -> (Vec<Element>, Vec<Element>) {
         parse(&[
             "<origin-id xmlns='urn:xmpp:sid:0' id='origin'/>",
             "<replace xmlns='urn:xmpp:message-correct:0' id='own'/>",
-            &reactions,
-            &reply,
             "<fallback xmlns='urn:xmpp:fallback:0' for='urn:xmpp:reply:0'/>",
             "<markable xmlns='urn:xmpp:chat-markers:0'/>",
             "<active xmlns='http://jabber.org/protocol/chatstates'/>",
@@ -767,8 +769,10 @@ fn allowed_payloads(in_room: &str) -> (Vec<Element>, Vec<Element>) {
                  target='https://files.example/a.png'/></sources></file-sharing>",
             "<reference xmlns='urn:xmpp:reference:0' type='mention' begin='3' end='9' \
                uri='xmpp:alice@example.com'/>",
-            &retract,
-        ]),
+        ])
+        .into_iter()
+        .chain([reactions, reply, retract])
+        .collect(),
     )
 }
 

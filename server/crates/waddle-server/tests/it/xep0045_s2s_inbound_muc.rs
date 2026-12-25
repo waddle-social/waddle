@@ -15,7 +15,8 @@
 //! creates no room, holds an owner or admin standing only for a trusted
 //! home on a `pkix` stream, and reaches nothing outside the reviewed
 //! operations: private messages and room administration are refused, and
-//! only the text of its messages reaches the room.
+//! only the text of its messages reaches the room. The room lists the
+//! extensions it lets through for it (§18.1.1).
 //!
 //! `example.com` runs the production room host, S2S router and connection
 //! manager over a WebSocket state with an in-memory SQLite database;
@@ -61,6 +62,7 @@ use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
 const BOB_OCCUPANT: &str = "lounge@muc.example.com/bob@home-b.test";
 const ALICE_OCCUPANT: &str = "lounge@muc.example.com/alice";
+const DISCO_INFO: &str = "http://jabber.org/protocol/disco#info";
 const NS_MUC_ADMIN: &str = "http://jabber.org/protocol/muc#admin";
 const NS_MUC_OWNER: &str = "http://jabber.org/protocol/muc#owner";
 const NS_SID: &str = "urn:xmpp:sid:0";
@@ -639,6 +641,58 @@ async fn a_remote_occupants_call_marker_is_not_taken() {
         !seen.children().any(|child| child.name() == "muji"),
         "{seen:?}"
     );
+}
+
+/// XEP-0045 §18.1.1: a room tells an account at another server
+/// which extensions it lets through. Calls are not among them: that account
+/// cannot join the room's.
+#[tokio::test]
+async fn a_room_lists_the_extensions_a_remote_occupant_may_send() {
+    let hosted = Hosted::start(RouterLimits::default(), no_change).await;
+    let mut alice = hosted.room_creator("alice", "desk").await;
+    local_join(&mut alice, ROOM, "alice").await;
+    let traffic = || {
+        Element::builder("query", DISCO_INFO)
+            .attr(
+                minidom::rxml::xml_ncname!("node").to_owned(),
+                "http://jabber.org/protocol/muc#traffic",
+            )
+            .build()
+    };
+    hosted
+        .peer_sends(remote_get(BOB, ROOM, "t1", traffic()))
+        .await;
+    let answer = hosted.answered("t1").await;
+    let query = answer.get_child("query", DISCO_INFO).expect("query");
+    assert!(!query.has_child("identity", DISCO_INFO));
+    let mut features: Vec<_> = query
+        .children()
+        .filter(|child| child.is("feature", DISCO_INFO))
+        .filter_map(|feature| feature.attr("var"))
+        .collect();
+    features.sort_unstable();
+    assert_eq!(
+        features,
+        [
+            "http://jabber.org/protocol/caps",
+            "http://jabber.org/protocol/chatstates",
+            "urn:xmpp:chat-markers:0",
+            "urn:xmpp:fallback:0",
+            "urn:xmpp:message-correct:0",
+            "urn:xmpp:message-retract:1",
+            "urn:xmpp:reactions:0",
+            "urn:xmpp:reply:0",
+            "urn:xmpp:sfs:0",
+            "urn:xmpp:sid:0",
+        ]
+    );
+
+    // It tells nothing of a room that is not there, nor of the service.
+    for (to, id) in [("nowhere@muc.example.com", "t2"), (MUC, "t3")] {
+        hosted.peer_sends(remote_get(BOB, to, id, traffic())).await;
+        let refused = hosted.answered(id).await;
+        assert_eq!(error_condition(&refused).as_deref(), Some("item-not-found"));
+    }
 }
 
 #[tokio::test]
