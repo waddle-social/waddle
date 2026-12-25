@@ -43,7 +43,7 @@ use super::{handle_private_storage_iq, handle_vcard_iq};
 use super::{is_last_activity_query, is_search_request};
 use super::{is_push_disable, is_push_enable};
 use super::{StanzaErrorCondition, XmppError};
-use crate::destination::{canonical_address, Destination};
+use crate::destination::{canonical_address, Destination, ServedService};
 use crate::server::routes::websocket::frame::ResponseFrame;
 
 pub(in crate::server::routes::websocket::handlers) fn response_batch_from_inline_room_effect_frames(
@@ -323,6 +323,22 @@ pub async fn handle_iq_with_conn_state(
         | xmpp_parsers::iq::Iq::Set { payload: e, .. } => e.ns(),
         _ => String::new(),
     };
+    if payload_ns == waddle_xmpp::xep::xep0215::NS_EXT_DISCO
+        && matches!(
+            destination,
+            Destination::Service {
+                service: ServedService::CallsMixer,
+                ..
+            }
+        )
+    {
+        let sender = phase.bound_jid();
+        if let Some(sender) = sender {
+            *iq.from_mut() = Some(sender.clone().into());
+        }
+        return super::relay_credentials::answer(&iq, sender, conn_state.tenant, state, conn_state)
+            .await;
+    }
     let has_destroy = match &iq {
         xmpp_parsers::iq::Iq::Set { payload: e, .. } => e
             .get_child("destroy", "http://jabber.org/protocol/muc#owner")

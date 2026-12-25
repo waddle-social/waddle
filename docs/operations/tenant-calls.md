@@ -276,11 +276,36 @@ The shared SFU is optional. A deployment without `LIVEKIT_*` still runs its
 call service: a tenant with `calls.sfu` calls on its own SFU, and a tenant
 without one has no SFU to use. Each tenant offers calls only when calls are on
 for it and it has an SFU. Otherwise its server lists no `calls.<domain>` mixer
-in service discovery, the mixer answers `item-not-found`, the server advertises
-no call features, and call requests, XEP-0215 TURN requests and call
-lifecycle reports are answered `service-unavailable`. A connection reads its
-tenant's calls policy when it binds: after a reload turns calls on, its TURN
-requests are refused until it reconnects.
+in service discovery, the mixer answers `item-not-found` (`forbidden` to an
+XEP-0215 request from outside a call), the server advertises no call features, and new calls are unavailable. The server domain's XEP-0215
+requests and call lifecycle reports return `service-unavailable`. The server
+domain uses the connection's calls policy from bind time. After a reload turns
+calls on, those TURN requests are refused until the client reconnects.
+
+## Call relay credentials
+
+Ask the call's bare mixer address, `calls.<tenant domain>`, for XEP-0215
+services or credentials. For a room call, use the mixer of the tenant that
+owns the room. For a 1:1 call, use the mixer of the tenant of the account that
+started it.
+
+The mixer uses the requesting resource's latest admission to a live call
+at that tenant. Clients can ask after session acceptance, before connecting
+to LiveKit, and renew while their admission is active. Relay credentials never
+come before the join token. In a 1:1 call the person called can ask once the
+invitation arrives, and the caller once the call is accepted. A resource that
+was never admitted, has no join token yet, hung up, left or was removed
+receives `forbidden`, including for STUN-only requests.
+
+After a server restart, a participant that is still connected receives
+`forbidden` until the server has read the call from the SFU again. Ask again
+after a short wait.
+
+Turning visitors off blocks new visitor joins. Visitors already admitted
+can still renew.
+
+The relay host, ports and credential lifetime come from the SFU bound to
+that call, including while the SFU drains.
 
 ## Call settings
 
@@ -691,7 +716,7 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
       "webhookSecretFile": "livekit-webhook-secret",
       "turnHost": "turn.a.example",
       "turnTlsPort": 443,
-      "turnUdpPort": 3478,
+      "turnUdpPort": 30479,
       "turnSharedSecretFile": "livekit-turn-secret",
       "tokenTtlSeconds": 600,
       "turnTtlSeconds": 7200
@@ -707,11 +732,14 @@ A tenant may run its own LiveKit deployment. Its `calls` block then names it:
 | `apiSecretFile` | required | File name of the API secret, at least 32 bytes. |
 | `webhookApiKey` | `apiKey` | The webhook signer name in LiveKit’s `webhook.apiKey`. |
 | `webhookSecretFile` | the API secret | File name of the secret LiveKit signs webhooks with. LiveKit signs with the API key pair, so omit it unless your deployment separates them. At least 32 bytes. |
-| `turnHost` | required | TURN host advertised through XEP-0215 to this tenant's clients. |
+| `turnHost` | required | TURN host advertised through XEP-0215 for calls bound to this SFU. |
 | `turnTlsPort`, `turnUdpPort` | 443, 3478 | TURN ports advertised. |
 | `turnSharedSecretFile` | required | File name of the TURN REST shared secret (coturn `static-auth-secret`). |
 | `tokenTtlSeconds` | 600 | Join-token lifetime, 30 to 3600 seconds. The tenant's outer `calls.tokenTtlSeconds` can only shorten this. |
 | `turnTtlSeconds` | 3600 | TURN credential lifetime, 1 to 86400 seconds. |
+
+The example's `turnUdpPort` is 30479 to match the public coturn UDP NodePort
+in the chart example below.
 
 The manifest never carries a secret. Each `*File` is a plain file name (no `/`,
 no `..`) read from `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`, the directory
@@ -738,20 +766,23 @@ See the [LiveKit token verifier](https://github.com/livekit/protocol/blob/46332a
 
 Waddle chose the 86400-second maximum for dedicated SFUs to match LiveKit's
 24-hour cap on its embedded TURN setting, `turn.ttl_seconds` (chart value
-`livekit.turn.ttl_seconds`). LiveKit does not limit the coturn REST
-credentials that Waddle mints. If you also use LiveKit's embedded TURN,
-configure its lifetime separately.
+`livekit.turn.ttl_seconds`). Waddle applies its own cap to the coturn REST
+credentials it mints. Configure the embedded TURN lifetime separately where
+it is still used.
 See [LiveKit's `ClampTURNTTLSeconds`](https://github.com/livekit/livekit/blob/v1.13.11/pkg/config/config.go#L886-L910).
+
+Match the tenant's `turnTtlSeconds` to the chart's `coturn.ttlSeconds` so
+Waddle and LiveKit mint TURN credentials with the same lifetime.
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.6.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.7.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.6.0 | Companion ticket |
+| Component | Version in 0.7.0 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.14.1 | included |
-| coturn | not included | #1447 |
+| coturn | 4.19.2, off by default | #1447 |
 | SFU store (Valkey with Sentinel) | 9.2.2, off by default, not used by the SFU yet | #1534, #1535 |
 | Recorder (LiveKit Egress) | not included | #1564 |
 | Captioning worker | not included | #1524 |
@@ -760,30 +791,37 @@ Each companion has its own `enabled` value once it is added. Leave
 `store.enabled` off until the SFU can use the store (#1535). Each SFU has its
 own store, never shared, and it protects against a store restart, not the loss
 of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
-The chart
-does not supply the cluster, DNS, certificates, Gateway/routes or R2 bucket.
-The chart installs a [Cilium policy for each release](../../infrastructure/waddle.cloud/docs/livekit-network-policy.md)
+
+Provide the cluster, DNS, certificates, Gateway/routes and R2 bucket
+separately. The chart installs a
+[Cilium policy for each release](../../infrastructure/waddle.cloud/docs/livekit-network-policy.md)
 by default. On a cluster without Cilium, install equivalent isolation before
-setting `networkPolicy.enabled=false`.
+setting `networkPolicy.enabled=false` for an embedded TURN release.
+Set `coturn.enabled: true` for a dedicated Waddle tenant to accept the TURN
+REST credentials Waddle advertises through XEP-0215. Coturn requires Cilium
+and `networkPolicy.enabled: true`.
 
 Choose a unique release name, for example `tenant-a`, and reserve the public
-hostnames, certificates, media NodePorts and TURN relay range before installing
-it. NodePorts are cluster-wide, not namespace-wide. Do not share any of these
-allocations or the API keys between releases. Resource names use the release
-name: `tenant-a` for the main Service, Deployment, ConfigMap and ServiceAccount,
-`tenant-a-rtc` for media, `tenant-a-turn` and `tenant-a-turn-udp` for TURN, and
-`tenant-a-api-keys` for the Secret if the chart creates it. The release name
-must start with a letter and be a DNS label of at most 53 characters. It must
-not end in `-rtc`, `-turn`, `-turn-udp`, `-store`, `-store-sentinel` or
-`-store-connection`, so the names of two releases remain distinct.
+hostnames, certificates and media NodePorts before installing it. Where
+embedded TURN is used, also reserve a separate relay range with
+`livekit.turn.relay_range_start` and `livekit.turn.relay_range_end`.
+NodePorts must be unique across the cluster. Use separate allocations, API
+keys and TURN secrets for each release. Resource names use the release name.
+The main Service, Deployment, ConfigMap and ServiceAccount are `tenant-a`.
+The media Service is `tenant-a-rtc`. The TURN Services are `tenant-a-turn`
+and `tenant-a-turn-udp`. Both select pods from the `tenant-a-turn` Deployment
+when coturn is enabled. The API-key Secret is `tenant-a-api-keys` if the chart
+creates it. The release name must start with a letter and be a DNS label of
+at most 53 characters. It must not end in `-rtc`, `-turn`, `-turn-udp`,
+`-store`, `-store-sentinel` or `-store-connection`.
 Do not name a release `default` when creating its ServiceAccount.
 
-Use the following example for `tenant-a-values.yaml`. The chart checks that
-the required TURN domain, ports and relay range are set. Arrange the
-external Secrets before installation: the API-key Secret contains a `keys.yaml`
-entry whose content is a map of LiveKit key IDs to secrets, including both the
-room-token and webhook signer pairs. The TURN TLS Secret contains `tls.crt`
-and `tls.key`.
+Use the following example for `tenant-a-values.yaml`. Replace the example
+addresses and arrange the Secrets in the release namespace before installing.
+The API-key Secret's `keys.yaml` maps LiveKit key IDs to secrets, including
+the room-token and webhook signer pairs. The TURN TLS Secret contains
+`tls.crt` and `tls.key`. The `tenant-a-turn-auth` Secret contains the Waddle
+tenant's TURN secret under the `shared-secret` key.
 
 ```yaml
 signaling:
@@ -800,26 +838,34 @@ livekit:
   rtc:
     tcp_port: 30883
     udp_port: 30884
-  turn:
-    domain: turn.a.example
-    tls_port: 443
-    udp_port: 30479
-    relay_range_start: 41000
-    relay_range_end: 45000
 nodePorts:
   rtc:
     tcp: 30883
     udp: 30884
-  turnUdp:
-    udp: 30479
 turn:
   secretName: turn-a-tls
+coturn:
+  enabled: true
+  host: turn.a.example
+  tlsPort: 443
+  udpPort: 30479
+  nodePort: 30479
+  peerIP: 192.0.2.17
+  ttlSeconds: 7200
+  auth:
+    existingSecret: tenant-a-turn-auth
 ```
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.6.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.7.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
+
+Pass the values file on every upgrade too, or use `--reset-then-reuse-values`.
+Avoid `--reuse-values`: it leaves out the defaults of values that a new chart
+version adds. An upgrade from 0.6.0 with it still works while coturn is off.
+Turning coturn on needs those defaults, and so does an upgrade from an earlier
+version.
 
 The [chart README](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md)
 describes the digest-pinned image, the startup, readiness and liveness probes
@@ -832,13 +878,12 @@ Secret in the optional `signaling.host` and `signaling.tlsSecretName` values.
 The chart copies each value you set to the corresponding
 `waddle.social/signaling-host` or `waddle.social/signaling-tls-secret`
 annotation on the main Service. Route TURN TLS through a TLS passthrough
-listener for `livekit.turn.domain` to `tenant-a-turn:443`.
-Point DNS at the correct public addresses and make the
-allocated media ports and TURN relay path reachable. Verify reachability and
-TLS before enabling the tenant's calls. The release has a single pod; an
-upgrade or node drain can end every active call on it.
+listener for `coturn.host` to `tenant-a-turn:443`. Publish the DNS records
+for signaling and TURN and make the configured NodePorts reachable.
+Use the IPv4 address in this release's advertised UDP media candidate as
+`coturn.peerIP`. An SFU rollout or node drain can end active calls.
 
-Map the release's values and credentials to `calls.sfu` as follows:
+Set `calls.sfu` using the release values and credentials.
 
 | Manifest field | Release value or output |
 | --- | --- |
@@ -847,22 +892,19 @@ Map the release's values and credentials to `calls.sfu` as follows:
 | `apiSecretFile` | Tenant secret file `livekit-api-secret`, containing the secret for that ID, not the entire `keys.yaml`. |
 | `webhookApiKey` | `webhook.apiKey` (`webhook-a`). |
 | `webhookSecretFile` | Tenant secret file `livekit-webhook-secret`, containing the secret for `webhook.apiKey` (`webhook-a`). Omit only if the same pair signs room tokens and webhooks. |
-| `turnHost` | Public TURN host (`livekit.turn.domain`, `turn.a.example` for the release's embedded TURN). |
-| `turnTlsPort` | Public TLS port, matching `livekit.turn.tls_port` (443 in this example). |
-| `turnUdpPort` | Public UDP port, matching `nodePorts.turnUdp.udp` and `livekit.turn.udp_port` (30479). |
-| `turnSharedSecretFile` | Tenant secret file `livekit-turn-secret` containing the TURN REST shared secret from coturn's `static-auth-secret`. Not produced by this chart version. |
+| `turnHost` | `coturn.host` (`turn.a.example`). |
+| `turnTlsPort` | `coturn.tlsPort` (443). |
+| `turnUdpPort` | `coturn.udpPort` (30479), equal to `coturn.nodePort`. |
+| `turnSharedSecretFile` | Tenant file `livekit-turn-secret` containing the same bytes as the `coturn.auth.secretKey` entry in `coturn.auth.existingSecret`. |
+| `turnTtlSeconds` | `coturn.ttlSeconds` (7200). |
 
 Install the matching secret files in the tenant's server-side secret directory
 or use the operator's `spec.secretRef` as described below. Do not put secret
 contents, the TLS private key, or the SFU's pod mount paths in the manifest.
 
-**Current TURN limit:** 0.6.0 still runs LiveKit's embedded TURN service,
-which cannot authenticate the coturn REST-style credentials Waddle issues
-through XEP-0215. It does not generate a TURN REST shared secret. Until #1447,
-provision a compatible coturn service separately for a complete dedicated
-SFU setup, and use that service's actual public host, ports and shared secret
-in `calls.sfu` rather than those of the embedded relay. Do not reuse a relay
-from another SFU. Once #1447 lands, use the coturn settings from that release.
+Before enabling the tenant's calls, verify that the SFU can reach the
+coturn relay address and that web and Android clients can use TURN from
+a restricted network.
 
 ### Operator-managed tenants (`WaddleTenant.spec.calls`)
 
@@ -885,6 +927,8 @@ spec:
       apiKey: APIa1b2c3
       apiSecretFile: livekit-api-secret
       turnHost: turn.a.example
+      turnTlsPort: 443
+      turnUdpPort: 30479
       turnSharedSecretFile: livekit-turn-secret
       tokenTtlSeconds: 600
       turnTtlSeconds: 7200
@@ -966,8 +1010,8 @@ their place.
 
 ### Rollout
 
-1. Deploy the tenant's LiveKit (its own `livekit-server` and coturn) and note
-   its API key and secrets.
+1. Install the tenant's LiveKit and coturn release. Use the
+   [dedicated chart setup](#stand-up-a-dedicated-sfu-from-the-chart).
 2. Write the secret files under `<WADDLE_TENANT_SECRETS_DIR>/<tenant id>/`
    (for example from a Kubernetes Secret mounted there).
 3. Point the SFU's webhook at the server (below).
@@ -980,10 +1024,13 @@ keeps the running SFU and its registry, including issued/revoked credentials;
 new API, webhook and TURN credentials become active together when the validated
 routing table is published. On a cluster, update the Secret named by
 `spec.secretRef` and wait for kubelet to refresh the mounted files and the
-server's next full resync. A manifest that stops being valid still follows the
-manifest rejection path. Changing the LiveKit URL creates a different media
-provider; the previous provider stops accepting new call bindings and drains
-its incumbents. Setting `calls.enabled=false` also stops new bindings. Existing
+server's next full resync. For coturn, coordinate the same TURN secret change
+with the chart pods during a maintenance window. See the
+[chart's coturn instructions](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#coturn).
+A manifest that stops being valid still follows the manifest rejection path.
+Changing the LiveKit URL creates a different media provider. The previous
+provider stops accepting new call bindings and drains its incumbents.
+Setting `calls.enabled=false` also stops new bindings. Existing
 bound calls may obtain credentials until the drain deadline. The deployment
 sets `WADDLE_SFU_DRAIN_MAX_SECS` (default 3600 seconds, nonnegative); a deadline
 is persisted when a provider stops accepting, so polling or restart does not

@@ -1,10 +1,6 @@
-// Package turnprobe builds and interprets the minimal STUN Binding
-// exchange (RFC 8489) used to confirm that the self-hosted LiveKit
-// embedded-TURN UDP listener is reachable end-to-end from outside the
-// cluster. A Binding success response proves a UDP datagram traversed the
-// NodePort and node firewall to the TURN server and a reply came back, so
-// LiveKit can hand clients a usable `udp` relay candidate instead of
-// silently forcing calls onto the slow TCP/443 relay.
+// Package turnprobe checks TURN listener reachability and authenticated relay traffic.
+// VerifyRelay checks allocation and peer permission, with an optional
+// bidirectional payload exchange through a controlled echo peer.
 package turnprobe
 
 import (
@@ -52,13 +48,11 @@ func BuildBindingRequest() ([]byte, TxID, error) {
 // RoundTripper sends a STUN request and returns the response datagram that
 // correlates to it — implementations must discard unrelated datagrams
 // (e.g. by matching the transaction id in request[8:20]) and surface a
-// timeout as an error. The CLI supplies a UDP-backed implementation; tests
-// supply a fake.
+// timeout as an error.
 type RoundTripper func(request []byte) ([]byte, error)
 
 // Probe sends a Binding request through rt and returns the
-// server-reflexive address from a matching success response. A non-nil
-// error means the relay was not confirmed reachable.
+// server-reflexive address from a matching success response.
 func Probe(rt RoundTripper) (netip.AddrPort, error) {
 	request, txID, err := BuildBindingRequest()
 	if err != nil {

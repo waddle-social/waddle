@@ -2,12 +2,12 @@ apiVersion: v2
 name: livekit-sfu
 description: Minimal LiveKit SFU chart for Waddle infrastructure.
 type: application
-version: 0.6.0
+version: 0.7.0
 appVersion: v1.14.1
 annotations:
   waddle.social/component-versions: |
     sfu: v1.14.1
-    coturn: not included
+    coturn: 4.19.2
     store: 9.2.2
     recorder: not included
     captioning-worker: not included

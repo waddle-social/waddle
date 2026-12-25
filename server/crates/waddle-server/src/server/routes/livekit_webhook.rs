@@ -256,7 +256,11 @@ async fn livekit_webhook_handler(
     if let Some(binding) = &bound {
         let participant = match &event {
             LiveKitWebhookEvent::ParticipantJoined(env)
-            | LiveKitWebhookEvent::ParticipantLeft(env)
+                if env.participant.attributes.binding_id.is_none() =>
+            {
+                Some(env)
+            }
+            LiveKitWebhookEvent::ParticipantLeft(env)
             | LiveKitWebhookEvent::ParticipantConnectionAborted(env) => Some(env),
             _ => None,
         };
@@ -603,7 +607,10 @@ async fn process_participant_joined(
     let observed_sids = observed_sids_for_participant(env);
     let mut reassert_only = false;
     if let (Some(binding), Some(manager)) = (binding, state.deps.app_state.call_binding_manager()) {
-        if env.room.sid.is_none() {
+        let different_binding = observed_sids
+            .binding_id
+            .is_some_and(|reported| reported != binding.id);
+        if !different_binding && env.room.sid.is_none() {
             return WebhookEffectOutcome::Retryable("missing_room_sid");
         }
         let Ok(full_jid) = env.participant.identity.parse::<FullJid>() else {
@@ -622,6 +629,10 @@ async fn process_participant_joined(
             )
             .await
         {
+            Ok(_) if different_binding => {
+                info!(call_id = %binding.call_id, "webhook participant holds the credential of another call");
+                return WebhookEffectOutcome::Stale;
+            }
             Ok(ParticipantObservation::Applied | ParticipantObservation::Duplicate) => {}
             Ok(ParticipantObservation::Ambiguous) => {
                 // Older provider envelopes can omit event time. Preserve the

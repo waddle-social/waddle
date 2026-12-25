@@ -134,3 +134,40 @@ sentinel_addresses:
   - {{ printf "%s-%d.%s.%s.svc:26379" $sentinels . $sentinels $.Release.Namespace | quote }}
 {{- end }}
 {{- end -}}
+
+{{- define "livekit-sfu.turnName" -}}
+{{- printf "%s-turn" (include "livekit-sfu.fullname" .) -}}
+{{- end -}}
+
+{{- define "livekit-sfu.coturn.selectorLabels" -}}
+app.kubernetes.io/name: coturn
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
+app.kubernetes.io/component: coturn
+{{- end -}}
+
+{{- define "livekit-sfu.coturn.labels" -}}
+helm.sh/chart: {{ include "livekit-sfu.chart" . }}
+{{ include "livekit-sfu.coturn.selectorLabels" . }}
+app.kubernetes.io/version: {{ splitList "@" .Values.coturn.image.tag | first | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{/*
+Read coturn.enabled through this helper: a release upgraded with
+--reuse-values from a chart before 0.7.0 has no coturn values at all.
+*/}}
+{{- define "livekit-sfu.coturnEnabled" -}}
+{{- if (.Values.coturn | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "livekit-sfu.embeddedTurnEnabled" -}}
+{{- if and (not (include "livekit-sfu.coturnEnabled" .)) .Values.livekit.turn.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{- define "livekit-sfu.turnSelectorLabels" -}}
+{{- if include "livekit-sfu.coturnEnabled" . -}}
+{{- include "livekit-sfu.coturn.selectorLabels" . -}}
+{{- else -}}
+{{- include "livekit-sfu.selectorLabels" . -}}
+{{- end -}}
+{{- end -}}

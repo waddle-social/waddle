@@ -136,7 +136,8 @@ custom_namespaces = ["urn:waddle:transports:livekit:0", "urn:waddle:call-lifecyc
 # Accounts of other tenants of the process join room calls (visitors), and one
 # whose room standing counts (ADR-0020 D8) discovers and runs the call commands
 # of the room it hosts (#3349). A stream from another server never does.
-server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs", "crates/waddle-server/tests/it/call_binding_production/knock.rs", "crates/waddle-server/tests/it/call_binding_production/admit_deny.rs", "crates/waddle-server/tests/it/call_binding_production/admission_races.rs"]
+# The mixer offers XEP-0215 to admitted participants and uses the call's bound SFU (#3350).
+server_evidence = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/xep0050_call_mute_all_ws.rs", "crates/waddle-server/tests/it/call_binding_production/call_token_refresh.rs", "crates/waddle-server/tests/it/call_binding_production/relay_credentials.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_hosts.rs", "crates/waddle-server/tests/it/call_binding_production/knock.rs", "crates/waddle-server/tests/it/call_binding_production/admit_deny.rs", "crates/waddle-server/tests/it/call_binding_production/admission_races.rs"]
 topologies = { local = "beta", federated = "unsupported" }
 [capability.protocol_evidence]
 XEP-0050 = [
@@ -151,7 +152,12 @@ XEP-0050 = [
 ]
 XEP-0166 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/call_binding_production/admission_races.rs"]
 XEP-0167 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs"]
-XEP-0215 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs"]
+XEP-0215 = [
+  "crates/waddle-xmpp/tests/it/xep0215_external_service_discovery.rs",
+  "crates/waddle-server/tests/it/calls_e2e_ws.rs",
+  "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs",
+  "crates/waddle-server/tests/it/call_binding_production/relay_credentials.rs",
+]
 XEP-0272 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-server/tests/it/calls_without_shared_sfu_ws.rs", "crates/waddle-server/tests/it/call_binding_production/visitor_room_calls.rs"]
 XEP-0298 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs", "crates/waddle-xmpp/tests/it/xep0298_coin.rs"]
 XEP-0353 = ["crates/waddle-server/tests/it/calls_e2e_ws.rs"]

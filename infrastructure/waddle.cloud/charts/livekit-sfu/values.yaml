@@ -260,3 +260,54 @@ store:
     runAsUser: 999
   nodeSelector: {}
   tolerations: []
+
+coturn:
+  enabled: false
+  image:
+    repository: coturn/coturn
+    tag: 4.19.2@sha256:ccdbc51e6f072130b0fc9eebda21f8d026d0a25581746c52557e887818011a3f
+    pullPolicy: IfNotPresent
+  # Supply host, udpPort, tlsPort, nodePort, ttlSeconds and peerIP.
+  # peerIP is the fixed IPv4 address of the SFU's advertised UDP candidate.
+  # On a multi-node cluster, set the SFU's top-level nodeSelector to keep it
+  # on the node with this address. If it advertises a different address,
+  # relayed calls fail while both pods are ready.
+  tlsContainerPort: 5349
+  auth:
+    existingSecret: ""
+    secretKey: shared-secret
+  relayPortMin: 49152
+  relayPortMax: 57343
+  userQuota: 16
+  probes:
+    startup:
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 24
+      terminationGracePeriodSeconds: 10
+    readiness:
+      periodSeconds: 5
+      timeoutSeconds: 4
+      failureThreshold: 2
+    liveness:
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 7
+      terminationGracePeriodSeconds: 10
+  podSecurityContext:
+    fsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsUser: 65534
+    runAsGroup: 65534
+  nodeSelector: {}
+  tolerations: []
+  terminationGracePeriodSeconds: 14400
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

@@ -64,6 +64,8 @@ pub(crate) fn record_missing_sink(count: u64) {
     );
 }
 
+/// Queue the ejections an occupancy sample calls for. The caller has proved
+/// that `room_sid` is the binding's live room.
 pub(crate) fn enqueue_occupancy(
     tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
@@ -85,32 +87,34 @@ pub(crate) fn enqueue_occupancy(
             &participant.identity,
             &evidence,
             participant.jti_hash.as_ref(),
-            false,
+            participant.binding_id != Some(binding.id),
             now_ms,
         )?;
     }
     Ok(())
 }
 
+/// `known_revoked` is the caller's own proof against the credential: a local
+/// revocation still being written, or a credential of another binding in the
+/// binding's proven room. A participant belongs to the call its credential
+/// was issued for.
 pub(crate) fn enqueue_observed(
     tx: &mut WriteTransaction<'_, '_>,
     binding: &CallBinding,
     identity: &Identity,
     evidence: &ObservedCallSids,
     jti_hash: Option<&JtiHash>,
-    pending_match: bool,
+    known_revoked: bool,
     now_ms: i64,
 ) -> Result<(), CallTeardownOutboxError> {
-    let (Some(room_sid), Some(participant_sid)) = (
+    let (Some(credential_binding), Some(room_sid), Some(participant_sid)) = (
+        evidence.binding_id,
         evidence.room_sid.as_ref(),
         evidence.participant_sid.as_ref(),
     ) else {
         return Ok(());
     };
-    if evidence.binding_id != Some(binding.id)
-        || binding.end.is_some()
-        || binding.termination_requested_at_ms.is_some()
-    {
+    if binding.end.is_some() || binding.termination_requested_at_ms.is_some() {
         return Ok(());
     }
 
@@ -118,8 +122,11 @@ pub(crate) fn enqueue_observed(
     // including tokens issued on other replicas and older tokens without a JTI.
     // A locked call likewise refuses a credential issued before the lock
     // to an account that is not on its reconnect list.
-    let revoked = if pending_match
-        || CallBindingStore::removed(tx, binding.id, identity)?
+    let revoked = if known_revoked {
+        true
+    } else if credential_binding != binding.id {
+        false
+    } else if CallBindingStore::removed(tx, binding.id, identity)?
         || CallBindingStore::locked_out(tx, binding.id, identity)?
     {
         true

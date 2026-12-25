@@ -1,0 +1,50 @@
+{{- if include "livekit-sfu.coturnEnabled" . }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "livekit-sfu.turnName" . | quote }}
+  labels:
+    {{- include "livekit-sfu.coturn.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "livekit-sfu.coturn.selectorLabels" . | nindent 6 }}
+  ingress:
+    - fromEntities: [ingress, host, remote-node]
+      toPorts:
+        - ports:
+            - port: {{ .Values.coturn.tlsContainerPort | quote }}
+              protocol: TCP
+    - fromEntities: [host, remote-node, world]
+      toPorts:
+        - ports:
+            - port: {{ .Values.coturn.udpPort | quote }}
+              protocol: UDP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- include "livekit-sfu.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.coturn.relayPortMin | quote }}
+              endPort: {{ .Values.coturn.relayPortMax }}
+              protocol: UDP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- include "livekit-sfu.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.livekit.rtc.udp_port | quote }}
+              protocol: UDP
+    {{- if .Values.nodePorts.rtc.enabled }}
+    # Coturn sends UDP to the advertised RTC peer on the node's public IP.
+    # This hop can carry a node identity even for TURN/TLS.
+    - toEntities: [host, remote-node]
+      toPorts:
+        - ports:
+            - port: {{ .Values.livekit.rtc.udp_port | quote }}
+              protocol: UDP
+    {{- end }}
+{{- end }}

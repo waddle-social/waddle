@@ -585,6 +585,53 @@ fn participant_last_minted_at_tracks_the_current_registration() {
 }
 
 #[test]
+fn a_registered_party_may_join_only_with_its_own_token() {
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let call = CallId::try_new("c-may-join-token").expect("call id");
+    let caller = fixture_identity("alice");
+    let callee = fixture_identity("bob");
+    let mint = |identity: &Identity| {
+        sfu.issue_join_token(
+            &MintGrant::unchecked(&call, identity),
+            MediaCapabilities::direct_call_peer(),
+        )
+        .expect("token issued")
+    };
+
+    // An invitation registers both parties and mints for the callee only.
+    mint(&callee);
+    sfu.register_call_participant(&call, &caller);
+    sfu.register_call_participant(&call, &callee);
+    assert!(!sfu.may_join_media(&call, &caller));
+    assert!(sfu.may_join_media(&call, &callee));
+
+    let accepted = mint(&caller);
+    assert!(sfu.may_join_media(&call, &caller));
+
+    // An accept that never reached the caller takes its token back.
+    sfu.revoke_issued_token(&call, &caller, &accepted.jti);
+    assert!(!sfu.may_join_media(&call, &caller));
+}
+
+#[test]
+fn a_participant_seen_in_the_call_may_join_without_a_token_from_this_process() {
+    let sfu = LiveKitSfu::try_new(fixture_config()).expect("test SFU");
+    let call = CallId::try_new("c-may-join-observed").expect("call id");
+    let alice = fixture_identity("alice");
+    let observed = observed_sids(Some("RM_observed"), Some("PA_observed"));
+    assert!(!sfu.may_join_media(&call, &alice));
+
+    assert_eq!(
+        sfu.register_call_participant_observed(&call, &alice, &observed),
+        SidObservationDisposition::Applied
+    );
+    assert!(sfu.may_join_media(&call, &alice));
+
+    sfu.note_participant_left(&call, &alice, Some(&observed));
+    assert!(!sfu.may_join_media(&call, &alice));
+}
+
+#[test]
 fn issue_turn_credentials_yields_time_limited_pair() {
     let sfu = LiveKitSfu::try_new(fixture_config()).expect("LiveKitSfu init in test");
     let identity = fixture_identity("alice");
@@ -5873,6 +5920,108 @@ async fn participant_teardown_attributes_provider_calls_to_the_removal_cause() {
             (AdminOp::RemoveParticipant, AdminCallSite::DepartureTeardown),
         ]
     );
+}
+
+#[tokio::test]
+async fn observed_credential_removal_requires_the_exact_participant_sid() {
+    let admin = Arc::new(RecordingAdmin::default());
+    let sfu = LiveKitSfu::with_admin(fixture_config(), Arc::clone(&admin) as Arc<_>);
+    let call = CallId::try_new("bound@muc.waddle.social").expect("call");
+    let identity = fixture_identity("alice");
+    let credential_binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let binding = crate::CallBindingId::from_uuid(uuid::Uuid::new_v4());
+    let sid = ParticipantSid::try_new("PA_observed").expect("participant SID");
+    let room_sid = RoomSid::try_new("RM_current").expect("room SID");
+    sfu.project_call_binding(&call, binding);
+    admin.set_rooms(vec![crate::ListedRoom {
+        name: crate::ListedRoomName::Waddle(call.clone()),
+        sid: Some(room_sid.clone()),
+        num_participants: Some(1),
+    }]);
+    let participant = crate::LiveParticipant {
+        jti_hash: None,
+        binding_id: Some(credential_binding),
+        identity: identity.clone(),
+        participant_sid: Some(sid.clone()),
+        media_generation: None,
+        media_access: None,
+    };
+    let executor = sfu.teardown_executor();
+    let mut intent = CallTeardownIntentLite {
+        call_id: call.clone(),
+        binding_id: Some(binding),
+        target: TeardownTargetLite::RemovedParticipant {
+            identity: identity.clone(),
+            participant_sid: Some(sid.clone()),
+            cause: ParticipantRemovalCause::Moderation,
+        },
+        generation: None,
+        room_sid: Some(room_sid),
+        occupant_session: None,
+        unbound_occupant: UnboundOccupantPolicy::Keep,
+        session: None,
+    };
+    let set_live = |participants| {
+        admin
+            .live
+            .lock()
+            .expect("recording lock")
+            .insert(call.clone(), participants);
+    };
+    executor
+        .reconcile_pass_completed
+        .store(true, Ordering::Release);
+    set_live(vec![participant.clone()]);
+    assert_eq!(
+        executor.execute(&intent).await.expect("moderation"),
+        TeardownExecution::StaleGeneration
+    );
+    intent.target = TeardownTargetLite::DisplacedParticipant {
+        identity: identity.clone(),
+        participant_sid: Some(sid.clone()),
+    };
+    assert_eq!(
+        executor.execute(&intent).await.expect("retirement"),
+        TeardownExecution::StaleGeneration
+    );
+    intent.target = TeardownTargetLite::RemovedParticipant {
+        identity: identity.clone(),
+        participant_sid: Some(sid),
+        cause: ParticipantRemovalCause::ObservedRevokedCredential,
+    };
+    let successor = crate::LiveParticipant {
+        binding_id: Some(binding),
+        participant_sid: Some(ParticipantSid::try_new("PA_successor").expect("successor SID")),
+        ..participant.clone()
+    };
+    set_live(vec![successor.clone()]);
+    assert_eq!(
+        executor.execute(&intent).await.expect("successor"),
+        TeardownExecution::StaleGeneration
+    );
+    set_live(vec![participant.clone(), successor]);
+    assert_eq!(
+        executor.execute(&intent).await.expect("ambiguous identity"),
+        TeardownExecution::Occupied
+    );
+    set_live(vec![participant]);
+    let proven_room = intent.room_sid.take();
+    assert_eq!(
+        executor.execute(&intent).await.expect("no room proof"),
+        TeardownExecution::StaleGeneration
+    );
+    intent.room_sid = Some(RoomSid::try_new("RM_earlier").expect("room SID"));
+    assert_eq!(
+        executor.execute(&intent).await.expect("another room"),
+        TeardownExecution::StaleGeneration
+    );
+    assert!(admin.remove_snapshot().is_empty());
+    intent.room_sid = proven_room;
+    assert_eq!(
+        executor.execute(&intent).await.expect("observed removal"),
+        TeardownExecution::Executed
+    );
+    assert_eq!(admin.remove_snapshot(), [(call, identity)]);
 }
 
 #[tokio::test]

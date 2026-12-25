@@ -371,6 +371,9 @@ where
             .expect("fixture XMPP domain");
     let auth_state = Arc::new(auth_state_inner);
 
+    let turn_credential_rate_limit = Arc::new(
+        waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TurnCredentialRateLimit::with_defaults(),
+    );
     let mut dispatcher = StanzaDispatcher::new();
     waddle_xmpp::protocol::handlers::register_default_handlers(&mut dispatcher);
     waddle_xmpp::protocol::handlers::register_default_message_handlers(&mut dispatcher);
@@ -379,7 +382,11 @@ where
         // Jingle + XEP-0215 extdisco handlers are registered on the
         // dispatcher. Without this, `has_iq_handler(NS_JINGLE)` is
         // false and a call IQ never reaches the forward path.
-        waddle_xmpp::protocol::handlers::register_call_handlers(&mut dispatcher, Arc::clone(sfu));
+        waddle_xmpp::protocol::handlers::register_call_handlers(
+            &mut dispatcher,
+            Arc::clone(sfu),
+            Arc::clone(&turn_credential_rate_limit),
+        );
     }
     let pubsub_storage = match database_pubsub_storage_override {
         Some(storage) => storage,
@@ -568,6 +575,7 @@ where
                     muji_pre_dispatch_action_rate_limit: Arc::new(
                         waddle_xmpp::protocol::handlers::session_initiate_rate_limit::MujiActionRateLimit::with_defaults(),
                     ),
+                    turn_credential_rate_limit,
                     call_token_refresh_rate_limit: Arc::new(
                         waddle_xmpp::protocol::handlers::session_initiate_rate_limit::TerminateRateLimit::with_defaults(),
                     ),
