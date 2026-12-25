@@ -215,7 +215,7 @@ export async function refreshMuteAllAvailability(
  * tells that its settings changed: which waiting-room levels a moderator can
  * raise the call to depends on the room's own. Returns how to stop.
  */
-export function followRoomSettings(client: {
+export function rediscoverOnRoomSettingsChange(client: {
   onRoomSettingsChanged(hook: (roomJid: string) => void): () => void;
   callCommandTransport(): XmppSendIq | null;
 }): () => void {

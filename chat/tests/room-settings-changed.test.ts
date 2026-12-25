@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { nextTick, ref } from "vue";
 import { $callState, clearCallState } from "../src/lib/calls/call-store";
-import { followRoomSettings, resetMuteAllState } from "../src/lib/calls/call-mute-all";
+import { rediscoverOnRoomSettingsChange, resetMuteAllState } from "../src/lib/calls/call-mute-all";
 import { $raiseOffer } from "../src/lib/calls/call-waiting-room-raise";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
@@ -165,7 +165,7 @@ describe("what a running room call does with it (#3782)", () => {
   function inCall() {
     let changed: (roomJid: string) => void = () => {};
     const room = { offersRaise: false, asked: 0 };
-    const unfollow = followRoomSettings({
+    const unfollow = rediscoverOnRoomSettingsChange({
       onRoomSettingsChanged(hook) {
         changed = hook;
         return () => { changed = () => {}; };

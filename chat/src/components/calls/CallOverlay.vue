@@ -20,7 +20,7 @@ import {
 } from "@/lib/calls/call-controls";
 import { $callUiMode, resetCallUiModeAfterCallEnd } from "@/lib/calls/ui-mode";
 import { resetCallViewState } from "@/lib/calls/call-view-state";
-import { followRoomSettings, refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
+import { rediscoverOnRoomSettingsChange, refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
 import { $ownRoomRoleByRoom } from "@/stores/own-room-role";
 import { bareJidKey } from "@/lib/xmpp/jid";
 
@@ -156,8 +156,9 @@ watch(
   { immediate: true },
 );
 
+// And when the call's room tells that its settings changed.
 watch(() => connectionStore.client, (client, _previous, onCleanup) => {
-  if (client) onCleanup(followRoomSettings(client));
+  if (client) onCleanup(rediscoverOnRoomSettingsChange(client));
 }, { immediate: true });
 
 onBeforeUnmount(() => {

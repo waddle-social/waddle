@@ -276,15 +276,20 @@ export async function discoverJoinedRoomFeatures(xmpp: HybridClient, roomJid: st
 
 type RoomSettings = Pick<DiscoveredChannel, "features" | "pinPermission" | "waitingRoom" | "archived">;
 
-/** The settings a room publishes now; `null` when it did not answer. */
-export async function discoverRoomSettings(xmpp: HybridClient, roomJid: string): Promise<RoomSettings | null> {
-  const info = await sendDiscoInfo(xmpp, roomJid).catch(() => null);
-  return info && {
+/** What a room's disco#info says about its settings; a setting it does not name is `undefined`. */
+function roomSettings(info: DiscoInfoData): RoomSettings {
+  return {
     ...(info.features.length ? { features: info.features } : {}),
     pinPermission: pinPermissionFromDiscoFields(info.fields),
     waitingRoom: waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM)),
     archived: archivedFromDiscoFields(info.fields),
   };
+}
+
+/** The settings a room publishes now; `null` when it did not answer. */
+export async function discoverRoomSettings(xmpp: HybridClient, roomJid: string): Promise<RoomSettings | null> {
+  const info = await sendDiscoInfo(xmpp, roomJid).catch(() => null);
+  return info && roomSettings(info);
 }
 
 async function sendDiscoInfo(xmpp: HybridClient, to: string, node?: string, options?: { verifyRoom: boolean }): Promise<DiscoInfoData | null> {
@@ -559,17 +564,16 @@ export function applyDiscoInfoToChannel(
   spacesServiceJid?: string,
 ): DiscoveredChannel {
   const parentSpaceId = roomParentSpaceId(info, spacesServiceJid);
-  const pinPermission = pinPermissionFromDiscoFields(info.fields);
-  const waitingRoom = waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM));
+  const { pinPermission, waitingRoom, archived, ...features } = roomSettings(info);
   return {
     ...room,
     channelType: channelTypeFromInfo(info),
     ...(isGroupDmDiscoInfo(info) ? { isGroupDm: true } : {}),
     ...(parentSpaceId ? { spaceId: parentSpaceId, standalone: false } : {}),
-    ...(info.features.length ? { features: info.features } : {}),
+    ...features,
     ...(pinPermission ? { pinPermission } : {}),
     ...(waitingRoom ? { waitingRoom } : {}),
-    ...(archivedFromDiscoFields(info.fields) ? { archived: true } : {}),
+    ...(archived ? { archived } : {}),
   };
 }
 
