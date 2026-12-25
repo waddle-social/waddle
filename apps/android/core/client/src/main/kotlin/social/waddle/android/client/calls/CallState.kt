@@ -1,6 +1,7 @@
 package social.waddle.android.client.calls
 
 import social.waddle.client.ffi.WaddleCallMedia
+import social.waddle.client.ffi.WaddleExternalService
 import social.waddle.client.ffi.WaddleJingleReason
 import social.waddle.client.ffi.WaddleLiveKitJoin
 
@@ -83,6 +84,8 @@ sealed interface CallState {
         val kind: CallKind = CallKind.DM,
         /** Our MUC occupant nick; `null` for DM calls. */
         val selfNick: String? = null,
+        /** The mixer that accepted this MUC session, when remembered. */
+        val mixerJid: String? = null,
     ) : CallState {
         /** Exact ready attempt that owns all normal call signaling. */
         internal var connection: CallConnection? = null
@@ -93,6 +96,13 @@ sealed interface CallState {
         val sid: String,
         val reason: CallEndReason?,
     ) : CallState
+}
+
+/** XEP-0215 relay lookup for an admitted call. */
+sealed interface CallRelayServices {
+    /** None when the lookup failed: the media then keeps LiveKit's own servers. */
+    data class Available(val services: List<WaddleExternalService>) : CallRelayServices
+    data class Refused(val explanation: String?) : CallRelayServices
 }
 
 /**

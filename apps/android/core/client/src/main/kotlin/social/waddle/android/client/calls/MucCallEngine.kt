@@ -680,6 +680,7 @@ class MucCallEngine internal constructor(
                     join = join,
                     kind = CallKind.MUC,
                     selfNick = attempt.selfNick,
+                    mixerJid = attempt.mixerJid,
                 ).copyWithConnection(attempt.connection) to true
             } else {
                 current to false

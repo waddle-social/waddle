@@ -169,14 +169,18 @@ internal class CallTeardown(
         return answered
     }
 
-    suspend fun hangUpActiveIf(sid: String, reason: WaddleJingleReason) {
+    suspend fun hangUpActiveIf(
+        reason: WaddleJingleReason,
+        refusal: String? = null,
+        matches: (CallState.Active) -> Boolean,
+    ) {
         val connection = signaling.captureActiveConnection() ?: return
         var current: CallState.Active? = null
         if (!connection.applyIfCurrent {
                 synchronized(stateLock) {
                     val active = state.value
                     if (active !is CallState.Active ||
-                        active.sid != sid ||
+                        !matches(active) ||
                         !active.connection.isSameActiveAttempt(connection)
                     ) {
                         return@applyIfCurrent
@@ -184,7 +188,8 @@ internal class CallTeardown(
                     callbacks.cancelTimers()
                     current = active
                     callbacks.mediaClosed(active)
-                    state.value = CallState.Idle
+                    state.value = refusal?.let { CallState.Ended(active.sid, CallEndReason.Refused(it)) }
+                        ?: CallState.Idle
                 }
             }
         ) {

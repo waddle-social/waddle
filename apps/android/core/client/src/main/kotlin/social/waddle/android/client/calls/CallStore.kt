@@ -457,7 +457,12 @@ class CallStore internal constructor(
      * migration ring, an Ended banner, or a fresh call. Plain [hangUp]
      * stays reserved for explicit user intent.
      */
-    suspend fun hangUpActiveIf(sid: String, reason: WaddleJingleReason) = teardown.hangUpActiveIf(sid, reason)
+    suspend fun hangUpActiveIf(sid: String, reason: WaddleJingleReason) =
+        teardown.hangUpActiveIf(reason) { it.sid == sid }
+
+    /** Media setup may finish after a replacement has claimed the same sid. */
+    suspend fun hangUpActiveIf(call: CallState.Active, reason: WaddleJingleReason, refusal: String?) =
+        teardown.hangUpActiveIf(reason, refusal) { it === call }
 
     /**
      * Dismiss the `Ended` banner → `Idle`. Phase-guarded: a Close tap
@@ -468,8 +473,9 @@ class CallStore internal constructor(
      */
     fun dismiss() = teardown.dismiss()
 
-    /** XEP-0215 TURN/STUN advertisement for the media layer's RTC config. */
-    suspend fun fetchExternalServices() = signaling.captureActiveConnection()?.fetchExternalServices()
+    /** XEP-0215 TURN/STUN credentials for this admitted call's media. */
+    suspend fun fetchExternalServices(call: CallState.Active): CallRelayServices =
+        call.connection?.fetchExternalServices(call) ?: CallRelayServices.Available(emptyList())
 
     // ── applyCallEvent port ──────────────────────────────────────────────────
 
