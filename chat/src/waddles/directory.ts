@@ -924,12 +924,12 @@ export function useWaddleDirectory(
     const settings = await discoverRoomSettings(agent, roomJid);
     // A later change of the same room has its own read under way.
     if (!settings || generation !== clientGeneration || settingsReads.get(key) !== read) return;
-    const { features, channelType, ...rest } = settings;
+    const { features, ...rest } = settings;
     for (const channel of channels.value) {
       if (!channel.jid || bareJidKey(channel.jid) !== key) continue;
       // Set in place: a new channel object would reset the settings form.
       // What a room on another server supports is learned when it is joined.
-      Object.assign(channel, rest, { channel_type: channelType }, features && !channel.remoteHost ? { features } : {});
+      Object.assign(channel, rest, features && !channel.remoteHost ? { features } : {});
     }
     for (const group of groupDms.value) {
       if (bareJidKey(group.roomJid) === key) group.pinPermission = settings.pinPermission;

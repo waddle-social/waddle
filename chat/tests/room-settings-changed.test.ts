@@ -4,7 +4,6 @@ import { $callState, clearCallState } from "../src/lib/calls/call-store";
 import { $callLockOffer, $callLockPending, rediscoverOnRoomSettingsChange, resetMuteAllState } from "../src/lib/calls/call-mute-all";
 import { $removeOffered } from "../src/lib/calls/call-remove";
 import { $raiseOffer } from "../src/lib/calls/call-waiting-room-raise";
-import { isForumChannel } from "../src/lib/channel-types";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
 import { useWaddleDirectory } from "../src/waddles/directory";
@@ -123,19 +122,6 @@ describe("what the rooms list does with it (#3782)", () => {
       expect(channel(w, "random")).toMatchObject({ pinPermission: "anyone", waitingRoom: "off" });
       expect(w.currentChannel.value).toMatchObject({ pinPermission: "admins-only", waitingRoom: "outsiders" });
     }));
-
-  test("a room turned into a forum, or back, is used as one", async () => {
-    let features = ["urn:xmpp:forums:0"];
-    await listed(() => discoInfoXml({ features }), async (w, changed) => {
-      changed(ROOM);
-      await settled();
-      expect(isForumChannel(w.currentChannel.value)).toBe(true);
-      features = [];
-      changed(ROOM);
-      await settled();
-      expect(isForumChannel(w.currentChannel.value)).toBe(false);
-    });
-  });
 
   test("an open settings form keeps what the user typed", () =>
     listed(() => info("everyone", "anyone"), async (w, changed) => {

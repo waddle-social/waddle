@@ -276,12 +276,11 @@ export async function discoverJoinedRoomFeatures(xmpp: HybridClient, roomJid: st
   return info.features;
 }
 
-type RoomSettings = Pick<DiscoveredChannel, "channelType" | "features" | "pinPermission" | "waitingRoom" | "archived">;
+type RoomSettings = Pick<DiscoveredChannel, "features" | "pinPermission" | "waitingRoom" | "archived">;
 
 /** What a room's disco#info says about its settings; a setting it does not name is `undefined`. */
 function roomSettings(info: DiscoInfoData): RoomSettings {
   return {
-    channelType: channelTypeFromInfo(info),
     ...(info.features.length ? { features: info.features } : {}),
     pinPermission: pinPermissionFromDiscoFields(info.fields),
     waitingRoom: waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM)),
@@ -570,6 +569,7 @@ export function applyDiscoInfoToChannel(
   const { pinPermission, waitingRoom, archived, ...features } = roomSettings(info);
   return {
     ...room,
+    channelType: channelTypeFromInfo(info),
     ...(isGroupDmDiscoInfo(info) ? { isGroupDm: true } : {}),
     ...(parentSpaceId ? { spaceId: parentSpaceId, standalone: false } : {}),
     ...features,
