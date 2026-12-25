@@ -79,25 +79,36 @@ test("a companion update refreshes the release inventory and rejects divergent S
       mkdirSync(join(dir, dirname(file)), { recursive: true });
       writeFileSync(join(dir, file), read(file));
     }
-    const images = { coturn: "coturn/coturn", recorder: "livekit/egress", "captioning-worker": "ghcr.io/waddle-social/worker" };
+    const images = { recorder: "livekit/egress", "captioning-worker": "ghcr.io/waddle-social/worker" };
     const values = chart + "/values.yaml";
     const added = Object.entries(images).map(([name, image]) =>
       `\n${name}:\n  image:\n    repository: ${image}\n    tag: "1.2.3"\n`).join("");
     const pattern = manager.matchStrings[0];
     expect([...added.matchAll(new RegExp(pattern, "g"))].map(m => m.groups?.depName)).toEqual(Object.values(images));
-    const store = [...read(values).matchAll(new RegExp(pattern, "g"))].find(match => match.groups?.depName === "valkey/valkey")!;
-    const bumped = (tag: string) => read(values).replace(store[0], "repository: valkey/valkey\n    tag: " + tag) + added;
-    writeFileSync(join(dir, values), bumped("99.0.1" + digest));
+    const pinned = { store: "valkey/valkey", coturn: "coturn/coturn" };
+    const bumped = (tags: Record<keyof typeof pinned, string>) => {
+      let updated = read(values);
+      for (const [name, image] of Object.entries(pinned) as [keyof typeof pinned, string][]) {
+        const current = [...updated.matchAll(new RegExp(pattern, "g"))].find(match => match.groups?.depName === image)!;
+        updated = updated.replace(current[0], `repository: ${image}\n    tag: ${tags[name]}`);
+      }
+      return updated + added;
+    };
+    const valid = { store: "99.0.1" + digest, coturn: "99.0.2" + digest };
+    writeFileSync(join(dir, values), bumped(valid));
     const run = () => Bun.spawnSync([process.execPath, resolve("scripts/sync-livekit-chart.ts")], { cwd: dir });
     expect(run().exitCode).toBe(0);
     const metadata = yaml(read(join(dir, chart, "Chart.yaml")));
     const inventory = yaml(metadata.annotations["waddle.social/component-versions"]);
     for (const name of Object.keys(images)) expect(inventory[name]).toBe("1.2.3");
     expect(inventory.store).toBe("99.0.1");
-    // The chart refuses a store that is identified only by its tag.
-    writeFileSync(join(dir, values), bumped("99.0.2"));
-    expect(run().exitCode).not.toBe(0);
-    writeFileSync(join(dir, values), bumped("99.0.1" + digest));
+    expect(inventory.coturn).toBe("99.0.2");
+    // The chart refuses a store or coturn image that is identified only by its tag.
+    for (const name of Object.keys(pinned)) {
+      writeFileSync(join(dir, values), bumped({ ...valid, [name]: "99.0.3" }));
+      expect(run().exitCode).not.toBe(0);
+    }
+    writeFileSync(join(dir, values), bumped(valid));
     writeFileSync(join(dir, release), read(release).replace(metadata.appVersion, "v98.1.0"));
     expect(run().exitCode).not.toBe(0);
   } finally {

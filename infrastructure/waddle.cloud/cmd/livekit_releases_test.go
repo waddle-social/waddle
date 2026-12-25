@@ -97,13 +97,16 @@ type livekitResourceName struct {
 }
 
 type livekitReleaseInventory struct {
-	resources                 []livekitResourceName
-	podLabels, policySelector map[string]string
-	nodePorts                 []int
-	hosts                     []string
-	tlsSecrets                []string
-	relayStart                int
-	relayEnd                  int
+	namespace                   string
+	coturnPod, coturnPolicy     map[string]string
+	coturnServices, coturnPeers []map[string]string
+	resources                   []livekitResourceName
+	podLabels, policySelector   map[string]string
+	nodePorts                   []int
+	hosts                       []string
+	tlsSecrets                  []string
+	relayStart                  int
+	relayEnd                    int
 	// With the store on: its pods' labels, what its policy covers and admits,
 	// the Secret with its passwords and the name its sentinels watch.
 	storePods                 []map[string]string
@@ -114,9 +117,9 @@ type livekitReleaseInventory struct {
 
 // Inspect the rendered resources and LiveKit config, not just input values.
 // The signaling annotations describe the externally managed HTTPS endpoint.
-func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInventory {
+func inventoryLivekitRelease(t *testing.T, manifest, releaseNamespace string) livekitReleaseInventory {
 	t.Helper()
-	var inventory livekitReleaseInventory
+	inventory := livekitReleaseInventory{namespace: releaseNamespace}
 	decoder := yaml.NewDecoder(strings.NewReader(manifest))
 	for {
 		var resource struct {
@@ -129,6 +132,8 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			} `yaml:"metadata"`
 			Data map[string]string `yaml:"data"`
 			Spec struct {
+				Selector         yaml.Node           `yaml:"selector"`
+				Egress           []livekitPolicyRule `yaml:"egress"`
 				EndpointSelector struct {
 					MatchLabels map[string]string `yaml:"matchLabels"`
 				} `yaml:"endpointSelector"`
@@ -168,7 +173,7 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 		}
 		namespace := resource.Metadata.Namespace
 		if namespace == "" {
-			namespace = livekitTestNamespace
+			namespace = releaseNamespace
 		}
 		inventory.resources = append(inventory.resources, livekitResourceName{resource.Kind, namespace, resource.Metadata.Name})
 		if strings.HasPrefix(resource.Metadata.Labels["app.kubernetes.io/component"], "store") {
@@ -199,8 +204,34 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			}
 			continue
 		}
+		if resource.Metadata.Labels["app.kubernetes.io/component"] == "coturn" {
+			switch resource.Kind {
+			case "Deployment":
+				inventory.coturnPod = resource.Spec.Template.Metadata.Labels
+				for _, volume := range resource.Spec.Template.Spec.Volumes {
+					if volume.Name == "tls" {
+						inventory.tlsSecrets = append(inventory.tlsSecrets, volume.Secret.Name)
+					}
+				}
+			case "CiliumNetworkPolicy":
+				inventory.coturnPolicy = resource.Spec.EndpointSelector.MatchLabels
+				for _, rule := range resource.Spec.Egress {
+					for _, peer := range rule.ToEndpoints {
+						inventory.coturnPeers = append(inventory.coturnPeers, peer.MatchLabels)
+					}
+				}
+			}
+			continue
+		}
 		switch resource.Kind {
 		case "Service":
+			if strings.HasSuffix(resource.Metadata.Name, "-turn") || strings.HasSuffix(resource.Metadata.Name, "-turn-udp") {
+				var selector map[string]string
+				if err := resource.Spec.Selector.Decode(&selector); err != nil {
+					t.Fatalf("decode TURN Service selector: %v", err)
+				}
+				inventory.coturnServices = append(inventory.coturnServices, selector)
+			}
 			if host := resource.Metadata.Annotations["waddle.social/signaling-host"]; host != "" {
 				inventory.hosts = append(inventory.hosts, host)
 			}
@@ -214,6 +245,11 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			}
 		case "ConfigMap":
 			var config struct {
+				RTC struct {
+					TURNServers []struct {
+						Host string `yaml:"host"`
+					} `yaml:"turn_servers"`
+				} `yaml:"rtc"`
 				Turn struct {
 					Domain string `yaml:"domain"`
 					Start  int    `yaml:"relay_range_start"`
@@ -223,10 +259,11 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 			if err := yaml.Unmarshal([]byte(resource.Data["config.yaml"]), &config); err != nil {
 				t.Fatalf("decode LiveKit config: %v", err)
 			}
-			if config.Turn.Domain == "" {
-				t.Fatal("rendered LiveKit config has no TURN domain")
+			if len(config.RTC.TURNServers) == 2 && config.RTC.TURNServers[0].Host == config.RTC.TURNServers[1].Host {
+				inventory.hosts = append(inventory.hosts, config.RTC.TURNServers[0].Host)
+			} else {
+				inventory.hosts = append(inventory.hosts, config.Turn.Domain)
 			}
-			inventory.hosts = append(inventory.hosts, config.Turn.Domain)
 			inventory.relayStart, inventory.relayEnd = config.Turn.Start, config.Turn.End
 		case "CiliumNetworkPolicy":
 			inventory.policySelector = resource.Spec.EndpointSelector.MatchLabels
@@ -251,7 +288,24 @@ func inventoryLivekitRelease(t *testing.T, manifest string) livekitReleaseInvent
 	if inventory.storePods != nil {
 		want += 7
 	}
-	if len(inventory.resources) != want || len(inventory.nodePorts) != 3 || len(inventory.hosts) != 2 || len(inventory.tlsSecrets) != 2 || inventory.relayStart <= 0 || inventory.relayEnd < inventory.relayStart {
+	if inventory.coturnPod != nil {
+		want += 3
+		peerLabels := maps.Clone(inventory.podLabels)
+		peerLabels["k8s:io.kubernetes.pod.namespace"] = releaseNamespace
+		if len(inventory.coturnPolicy) == 0 || !policySelects(inventory.coturnPolicy, inventory.coturnPod) ||
+			len(inventory.coturnPeers) != 1 || !maps.Equal(inventory.coturnPeers[0], peerLabels) ||
+			len(inventory.coturnServices) != 2 || policySelects(inventory.policySelector, inventory.coturnPod) {
+			t.Fatalf("incomplete coturn policy or service inventory: %+v", inventory)
+		}
+		for _, selector := range inventory.coturnServices {
+			if len(selector) == 0 || !policySelects(selector, inventory.coturnPod) || policySelects(selector, inventory.podLabels) {
+				t.Fatalf("incorrect coturn service selector: %v", selector)
+			}
+		}
+	} else if inventory.relayStart <= 0 || inventory.relayEnd < inventory.relayStart {
+		t.Fatalf("invalid embedded TURN relay range: %+v", inventory)
+	}
+	if len(inventory.resources) != want || len(inventory.nodePorts) != 3 || len(inventory.hosts) != 2 || inventory.hosts[1] == "" || len(inventory.tlsSecrets) != 2 {
 		t.Fatalf("incomplete release inventory: %+v", inventory)
 	}
 	for i, host := range inventory.hosts {
@@ -303,12 +357,32 @@ func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 	if name, clash := livekitDuplicate(a.resources, b.resources); clash {
 		return fmt.Errorf("resource name clash: %v", name)
 	}
-	if policySelects(a.policySelector, b.podLabels) || policySelects(b.policySelector, a.podLabels) {
+	if a.namespace == b.namespace && (policySelects(a.policySelector, b.podLabels) || policySelects(b.policySelector, a.podLabels)) {
 		return fmt.Errorf("SFU network policy selects the other release's pod")
 	}
 	for _, pair := range [][2]livekitReleaseInventory{{a, b}, {b, a}} {
-		if err := checkLivekitStoreReach(pair[0], pair[1]); err != nil {
-			return err
+		owner, other := pair[0], pair[1]
+		if owner.namespace == other.namespace {
+			if err := checkLivekitStoreReach(owner, other); err != nil {
+				return err
+			}
+			if owner.coturnPod != nil && other.coturnPod != nil {
+				if policySelects(owner.coturnPolicy, other.coturnPod) {
+					return fmt.Errorf("coturn policy selects the other release's pod")
+				}
+				for _, selector := range owner.coturnServices {
+					if policySelects(selector, other.coturnPod) {
+						return fmt.Errorf("TURN Service selects the other release's pod")
+					}
+				}
+			}
+		}
+		otherPeer := maps.Clone(other.podLabels)
+		otherPeer["k8s:io.kubernetes.pod.namespace"] = other.namespace
+		for _, selector := range owner.coturnPeers {
+			if policySelects(selector, otherPeer) {
+				return fmt.Errorf("coturn policy admits the other release's SFU")
+			}
 		}
 	}
 	if a.storeSecret != "" && a.storeSecret == b.storeSecret {
@@ -317,7 +391,7 @@ func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 	if port, clash := livekitDuplicate(a.nodePorts, b.nodePorts); clash {
 		return fmt.Errorf("NodePort clash: %d", port)
 	}
-	if a.relayStart <= b.relayEnd && b.relayStart <= a.relayEnd {
+	if a.relayStart > 0 && b.relayStart > 0 && a.relayStart <= b.relayEnd && b.relayStart <= a.relayEnd {
 		return fmt.Errorf("TURN relay range clash: %d-%d overlaps %d-%d", a.relayStart, a.relayEnd, b.relayStart, b.relayEnd)
 	}
 	if host, clash := livekitDuplicate(a.hosts, b.hosts); clash {
@@ -331,7 +405,12 @@ func checkLivekitReleaseClashes(a, b livekitReleaseInventory) error {
 
 func renderLivekitFixture(t *testing.T, release, fixture string, overrides ...string) livekitReleaseInventory {
 	t.Helper()
-	args := []string{"-f", "testdata/livekit-sfu/" + fixture + ".yaml"}
+	return renderLivekitFixtureInNamespace(t, release, livekitTestNamespace, fixture, overrides...)
+}
+
+func renderLivekitFixtureInNamespace(t *testing.T, release, namespace, fixture string, overrides ...string) livekitReleaseInventory {
+	t.Helper()
+	args := []string{"-f", "testdata/livekit-sfu/" + fixture + ".yaml", "--namespace", namespace}
 	for _, override := range overrides {
 		args = append(args, "--set", override)
 	}
@@ -339,7 +418,7 @@ func renderLivekitFixture(t *testing.T, release, fixture string, overrides ...st
 	if err != nil {
 		t.Fatalf("render %s: %v\n%s", release, err, out)
 	}
-	return inventoryLivekitRelease(t, out)
+	return inventoryLivekitRelease(t, out, namespace)
 }
 
 func TestLivekitReleasesDoNotClash(t *testing.T) {
@@ -350,6 +429,24 @@ func TestLivekitReleasesDoNotClash(t *testing.T) {
 	if err := checkLivekitReleaseClashes(a, b); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("coturn", func(t *testing.T) {
+		a := renderLivekitFixture(t, "tenant-a", "tenant-a", coturnTestValues...)
+		for _, test := range []struct{ release, namespace string }{
+			{"tenant-b", livekitTestNamespace},
+			{"tenant-a", "other-namespace"},
+		} {
+			overrides := append(append([]string{}, coturnTestValues...),
+				"coturn.host=turn.b.example", "coturn.udpPort=30479", "coturn.nodePort=30479",
+				"coturn.peerIP=192.0.2.20", "coturn.auth.existingSecret=turn-b-auth")
+			b := renderLivekitFixtureInNamespace(t, test.release, test.namespace, "tenant-b", overrides...)
+			if a.coturnPod == nil || b.coturnPod == nil {
+				t.Fatal("expected both coturn deployments")
+			}
+			if err := checkLivekitReleaseClashes(a, b); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
 	for _, test := range []struct {
 		name, release, want string
 		overrides           []string

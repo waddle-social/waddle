@@ -2,6 +2,8 @@
 // Preserve comments and the deployed chart selector. Only the published chart advances.
 import { readFileSync, writeFileSync } from "node:fs";
 
+// The chart refuses these images unless their tag is a version pinned by digest.
+const pinnedByDigest: readonly string[] = ["sfu", "coturn", "store"];
 const companions = ["coturn", "store", "recorder", "captioning-worker"] as const;
 type Component = typeof companions[number];
 type Image = { tag: string };
@@ -30,8 +32,7 @@ for (const component of ["sfu", ...companions] as const) {
   const tag = image(defaults)?.tag;
   const override = image(production.spec.values)?.tag;
   if (tag === undefined && override === undefined && components[component] === "not included") continue;
-  // The chart refuses an SFU or store tag that is not a version pinned by digest; the other companions are not pinned yet.
-  const pinned = component === "sfu" || component === "store" ? /^v?\d[\w.-]*@sha256:[a-f0-9]{64}$/ : /^[\w.-]+(@sha256:[a-f0-9]{64})?$/;
+  const pinned = pinnedByDigest.includes(component) ? /^v?\d[\w.-]*@sha256:[a-f0-9]{64}$/ : /^[\w.-]+(@sha256:[a-f0-9]{64})?$/;
   if (typeof tag !== "string" || !pinned.test(tag) ||
       ((component === "sfu" || override !== undefined) && override !== tag)) {
     throw new Error("Missing or inconsistent " + component + " image tag");

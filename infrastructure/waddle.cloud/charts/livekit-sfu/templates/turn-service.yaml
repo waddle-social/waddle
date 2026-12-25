@@ -1,17 +1,18 @@
-{{- if and .Values.livekit.turn.enabled .Values.livekit.turn.tls_port }}
+{{- $coturn := include "livekit-sfu.coturnEnabled" . -}}
+{{- if or $coturn (and (include "livekit-sfu.embeddedTurnEnabled" .) .Values.livekit.turn.tls_port) }}
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ printf "%s-turn" (include "livekit-sfu.fullname" .) | quote }}
+  name: {{ include "livekit-sfu.turnName" . | quote }}
   labels:
     {{- include "livekit-sfu.labels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
     - name: turn-tls
-      port: {{ .Values.livekit.turn.tls_port }}
+      port: {{ if $coturn }}{{ .Values.coturn.tlsPort }}{{ else }}{{ .Values.livekit.turn.tls_port }}{{ end }}
       targetPort: turn-tls
       protocol: TCP
   selector:
-    {{- include "livekit-sfu.selectorLabels" . | nindent 4 }}
+    {{- include "livekit-sfu.turnSelectorLabels" . | nindent 4 }}
 {{- end }}
