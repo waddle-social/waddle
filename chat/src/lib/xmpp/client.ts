@@ -425,8 +425,7 @@ function normalizeXmppStreamErrorPayload(payload: XmppStreamErrorPayload): {
   };
 }
 
-type WasmClient = Omit<import("@waddle/xmpp-client-wasm").WaddleClient, "fetch_external_services"> & {
-  fetch_external_services: (mixerJid: string) => Promise<unknown>;
+type WasmClient = import("@waddle/xmpp-client-wasm").WaddleClient & {
   fetch_personal_history_page?: (max: number, pageParam: MamPageParam) => Promise<WasmMamPage>;
   discover_extension_routes?: () => Promise<unknown>;
   fetch_extension_route_items?: (route: unknown, roomJid: string) => Promise<unknown>;
