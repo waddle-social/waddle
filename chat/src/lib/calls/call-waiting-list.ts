@@ -78,11 +78,11 @@ export function forgetWaiters(selfFullJid: string): void {
 $mucCallParticipants.listen((rooms, before) => {
   const emptied = (room: string) => !!before[room]?.length && !rooms[room]?.length;
   const joined = (room: string) => !before[room]?.length && !!rooms[room]?.length;
-  const current = $callWaiters.get();
-  if (current.some(({ roomJid }) => emptied(roomJid))) {
-    $callWaiters.set(current.map((waiter) => emptied(waiter.roomJid) ? { ...waiter, callEmpty: true } : waiter));
-  }
-  const returned = current.filter(({ roomJid }) => joined(roomJid));
+  const unsure = (waiter: CallWaiter) => emptied(waiter.roomJid) || joined(waiter.roomJid);
+  if (!$callWaiters.get().some(unsure)) return;
+  const waiters = $callWaiters.get().map((waiter) => unsure(waiter) ? { ...waiter, callEmpty: true } : waiter);
+  $callWaiters.set(waiters);
+  const returned = waiters.filter(({ roomJid }) => joined(roomJid));
   const roomKey = ({ self, roomJid }: CallWaiter) => JSON.stringify([self, roomJid]);
   for (const key of new Set(returned.map(roomKey))) void recheck(returned.filter((waiter) => roomKey(waiter) === key));
 });
@@ -90,7 +90,7 @@ $mucCallParticipants.listen((rooms, before) => {
 /**
  * Keep those of `asked`, all in one room, whom the room still lists. A waiter
  * that was told anew or hidden again meanwhile is another object, and is left
- * alone. Without an answer the hidden ones stay hidden.
+ * alone. Without an answer they stay hidden.
  */
 async function recheck(asked: readonly CallWaiter[], attempt = 0): Promise<void> {
   const [first] = asked;

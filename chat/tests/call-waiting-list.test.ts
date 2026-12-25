@@ -174,6 +174,8 @@ describe("the list after nobody was in the call (#3780)", () => {
     notice("knock-waiting");
     waiting.length = 0;
     inCall(true);
+    // Not while the room is asked either, however long that takes.
+    expect(shown()).toEqual([]);
     await settle();
     expect(shown()).toEqual([]);
   });
