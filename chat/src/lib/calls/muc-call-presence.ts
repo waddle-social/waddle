@@ -597,6 +597,16 @@ export function awaitPreparingEcho(
   });
 }
 
+/**
+ * The room refused our call marker, so its echo never comes: end the
+ * preparation now, with the room's own reason.
+ */
+export function refuseMucCallPreparation(roomJid: string, nick: string, refusal: Error): void {
+  const normalized = normalizeMucCallRoomJid(roomJid);
+  rejectPrepareEchoWaitersForParticipant(normalized, nick, refusal);
+  rejectNoOtherPreparingWaitersForParticipant(normalized, nick, refusal);
+}
+
 export function awaitNoOtherPreparing(
   roomJid: string,
   selfNick: string,

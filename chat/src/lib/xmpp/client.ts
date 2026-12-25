@@ -22,6 +22,7 @@ import { handleCallEventSideEffect } from "@/lib/calls/call-effects";
 import {
   applyMucCallPresence,
   clearMucCallParticipants,
+  refuseMucCallPreparation,
 } from "@/lib/calls/muc-call-presence";
 import {
   applyRaisedHandPresence,
@@ -35,6 +36,8 @@ import {
   consumeCallEndNotice,
   handleMutedByModeratorNotice,
 } from "@/lib/calls/call-notice";
+import { consumeAdmissionNotice, resumeCallWait } from "@/lib/calls/call-wait";
+import { consumeKnockNotice, forgetWaiters } from "@/lib/calls/call-waiting-list";
 import { clearOwnRoomRoles, setOwnRoomRole } from "@/stores/own-room-role";
 import type { XmppSendIq } from "./extension-commands/types";
 import { clearAllLiveCallParticipants } from "@/lib/calls/muc-call-live-participants";
@@ -1219,7 +1222,20 @@ export class BrowserXmppClient {
   private handleMucPresenceError(presence: WasmPresence): boolean {
     if (presence.presence_type !== "error") return false;
     // A delayed update refusal must not settle a later join for this nick.
-    if (presence.muc_error_kind === "update") return true;
+    if (presence.muc_error_kind === "update") {
+      const text = presence.error_text?.trim();
+      refuseMucCallPreparation(
+        barePeerJid(presence.from ?? ""),
+        resourceOf(presence.from ?? ""),
+        Object.assign(new Error(text || "The room did not let you join its call."), {
+          condition: presence.error_condition,
+          errorType: presence.error_type,
+          ...(text ? { text } : {}),
+          application_condition: presence.application_condition,
+        }),
+      );
+      return true;
+    }
     const rawRoom = barePeerJid(presence.from ?? "");
     const errorNick = resourceOf(presence.from ?? "");
     const room = rawRoom.trim();
@@ -3921,6 +3937,8 @@ export class BrowserXmppClient {
     // terminate; deliver it now that a stream exists.
     void flushPendingDmCallTerminate(xmpp as unknown as CallWireSender);
     this.connected = true; this.reconnect.resetAttempts();
+    if (lifecycle.type === "fresh") forgetWaiters(this.fullJid);
+    void resumeCallWait(xmpp as unknown as XmppSendIq, this.fullJid);
     this.emitStatus({ state: "online", detail: this.outboundQueue.persistedCount() > 0 ? lifecycle.type === "fresh" ? "Reconnected — replaying queued messages" : "Connection resumed — replaying queued messages" : lifecycle.type === "fresh" ? "Connection ready" : "Connection resumed" });
     // Coalesce duplicate triggers. Three event hooks call
     // `handleSessionReady` on the same xmpp handle; only the first
@@ -4546,6 +4564,11 @@ export class BrowserXmppClient {
       message.call_notice
       && (message.call_notice.code !== "removed-by-moderator" || this.isBareRoomJid(message.from))
       && consumeCallEndNotice(message, this.fullJid)
+    ) return;
+    if (
+      message.call_notice
+      && this.isBareRoomJid(message.from)
+      && (consumeAdmissionNotice(message, this.fullJid) || consumeKnockNotice(message, this.fullJid))
     ) return;
     if (
       message.call_notice?.code === MUTED_BY_MODERATOR_CODE

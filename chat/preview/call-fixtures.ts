@@ -5,6 +5,9 @@
 //   huddle-room      you are in the #design huddle (split, right panel)
 //   huddle-expanded  same call, expanded
 //   huddle-minimized in the #design huddle, looking at #general
+//   huddle-wait      held by the waiting room of the #design huddle
+//                    (&phase=asking|waiting|admitted|denied|unanswered|ended|failed)
+//   huddle-waiters   moderating the #design huddle while people wait (&people=1..)
 //   call-incoming | call-outgoing | call-active | call-ended | call-error  (DM with linus)
 // Query: &state=connecting|waiting  &notice=mic|audio|sharing|poor|reconnecting|pip
 //        &view=gallery|speaker  &dock=participants|chat
@@ -14,6 +17,10 @@ import { $callMicEnabled } from "@/lib/calls/call-mic-state";
 import { $callCamEnabled } from "@/lib/calls/call-cam-state";
 import { $callScreenShareEnabled, $callScreenShareSupported } from "@/lib/calls/screen-share-state";
 import { $callUiMode } from "@/lib/calls/ui-mode";
+import { $callWait, type CallWait } from "@/lib/calls/call-wait";
+import { $callWaiters } from "@/lib/calls/call-waiting-list";
+import { setOwnRoomRole } from "@/stores/own-room-role";
+import { connectionStore } from "@/lib/connection-store";
 import { $callViewMode } from "@/lib/calls/call-view-state";
 import { $callDockOpen, $callDockTab } from "@/lib/calls/call-dock-state";
 import { $mucCallMedia, $mucCallParticipants } from "@/lib/calls/muc-call-presence";
@@ -108,6 +115,27 @@ export function seedCallPreview(c: ChatAppController, screen: string) {
       joinMuc("design", others);
       $callUiMode.set(screen === "huddle-expanded" ? "expanded" : "split");
       void c.selectChannel(screen === "huddle-minimized" ? "general" : "design");
+      break;
+    case "huddle-wait":
+      $mucCallParticipants.setKey(room("design"), ["linus", "grace", "ken"]);
+      $mucCallMedia.setKey(room("design"), { audio: true, video: false });
+      void c.selectChannel("design");
+      $callWait.set({
+        phase: (q.get("phase") ?? "waiting") as CallWait["phase"],
+        account: "ada@waddle.test",
+        roomJid: room("design"),
+        media: { audio: true, video: false },
+      });
+      break;
+    case "huddle-waiters":
+      joinMuc("design", others);
+      $callUiMode.set("split");
+      connectionStore.selfFullJid = SELF;
+      setOwnRoomRole(room("design"), "moderator");
+      void c.selectChannel("design");
+      $callWaiters.set(["bob@other.example", "margaret.hamilton@a-rather-long-community-name.example", "eve@waddle.test", "mika@waddle.test", "ola@other.example"]
+        .slice(0, Number(q.get("people") ?? 2))
+        .map((account) => ({ self: SELF, roomJid: room("design"), account, since: Date.now() })));
       break;
     case "call-incoming":
       $callState.set({ phase: "incoming", from: full("linus"), sid: "pv-in", media });

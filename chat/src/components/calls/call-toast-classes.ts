@@ -24,6 +24,8 @@ const card = {
 
 export const callToastClasses = {
   root: css(card, { bottom: "6", display: "flex", flexDirection: "column", gap: "4" }),
+  // Stays for minutes, so the message composer below it must stay usable.
+  aboveComposer: css(card, { bottom: "104px", display: "flex", flexDirection: "column", gap: "4" }),
   error: css(card, { top: "80px", width: "340px", display: "flex", alignItems: "flex-start", gap: "3", padding: "4", borderColor: "danger" }),
   head: css({ display: "flex", alignItems: "center", gap: "3" }),
   icon: css({

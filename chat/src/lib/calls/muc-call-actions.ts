@@ -19,6 +19,9 @@ import {
 import type { CallMedia } from "./types";
 import type { CallWireSender } from "./outbound";
 import { reportFailedCallAttempt } from "./call-lifecycle-telemetry";
+import { knockRequired } from "./call-knock";
+import { askToJoin, clearCallWait } from "./call-wait";
+import type { XmppSendIq } from "@/lib/xmpp/extension-commands/types";
 
 // Joining the room can take place before the call enters muc-pending.
 export const $startingRoomCalls = atom(0);
@@ -51,17 +54,18 @@ type RetainedMucCallLeaveActionOptions = {
  * holder leaves LiveKit and ejects anyone who comes back with it; only a
  * fresh session-initiate mints a token that clears that eject (#2534).
  */
-export async function startMucCallAction({
-  roomJid,
-  media,
-  isBusy,
-  setStarting,
-  getSender,
-  getSelfNick,
-  getSelfFullJid,
-  selectRoom,
-  ensureJoined,
-}: MucCallStartActionOptions): Promise<boolean> {
+export async function startMucCallAction(options: MucCallStartActionOptions): Promise<boolean> {
+  const {
+    roomJid,
+    media,
+    isBusy,
+    setStarting,
+    getSender,
+    getSelfNick,
+    getSelfFullJid,
+    selectRoom,
+    ensureJoined,
+  } = options;
   if (isBusy()) return false;
   const lifecycleAttemptId = crypto.randomUUID();
   setStarting(true);
@@ -83,8 +87,21 @@ export async function startMucCallAction({
       getSelfFullJid?.(),
       lifecycleAttemptId,
     );
+    clearCallWait(roomJid);
     return true;
   } catch (err) {
+    if (knockRequired(err) && getSelfFullJid?.()) {
+      // Held at the call's waiting room: ask, and join once let in. The
+      // person may have moved on by then, so that join selects no room.
+      void askToJoin({
+        roomJid,
+        media,
+        getSelfFullJid,
+        getTransport: () => getSender() as XmppSendIq | null,
+        join: () => startMucCallAction({ ...options, selectRoom: undefined }),
+      });
+      return false;
+    }
     reportFailedCallAttempt(lifecycleAttemptId, "muc");
     reportCallError(err);
     return false;
