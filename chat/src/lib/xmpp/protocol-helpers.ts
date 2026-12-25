@@ -52,6 +52,7 @@ export interface MucRoomAccessSettings {
   passwordProtected: boolean | null;
   /** Absent where the form does not offer the level. */
   waitingRoom?: WaitingRoomLevel;
+  description?: string;
 }
 
 function boolField(value: string | undefined): boolean | null {
@@ -177,6 +178,7 @@ export async function fetchMucRoomAccess(client: HybridClient, roomJid: string):
     membersOnly: boolField(form.get(FIELD_MEMBERS_ONLY)),
     passwordProtected: boolField(form.get(FIELD_PASSWORD_PROTECTED)),
     waitingRoom: waitingRoomLevel(form.get(FIELD_WAITING_ROOM)),
+    description: form.get(FIELD_ROOM_DESC),
   };
 }
 

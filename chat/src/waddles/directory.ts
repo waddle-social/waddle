@@ -826,11 +826,15 @@ export function useWaddleDirectory(
       return false;
     }
     isSubmitting.value = true;
+    const typed = editChannelForm.value.description.trim();
+    // The rooms list names no description. Sent only when changed, a save
+    // before the owner form was read does not erase the room's.
+    const description = typed !== (channel.description ?? "") ? typed : undefined;
     try {
       client.assertRoomIdAvailable?.(channel.id);
       await configureMucRoom(client.agent, channel.jid, {
         name: editChannelForm.value.name.trim(),
-        description: editChannelForm.value.description.trim(),
+        description,
         pinPermission: editChannelForm.value.pinPermission,
         waitingRoom: editChannelForm.value.newWaitingRoom,
         ...mucAccessParams(editChannelForm.value),
@@ -858,7 +862,7 @@ export function useWaddleDirectory(
         channels.value[idx] = {
           ...channels.value[idx],
           name: editChannelForm.value.name.trim(),
-          description: editChannelForm.value.description.trim(),
+          ...(description !== undefined ? { description } : {}),
           // Only stamp pinPermission locally when the user actually
           // chose a value in the dialog; otherwise the server-side
           // value (preserved by GET-then-SET) remains authoritative.
@@ -891,7 +895,14 @@ export function useWaddleDirectory(
     try {
       const access = await fetchMucRoomAccess(agent, channel.jid);
       if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
-      editChannelForm.value = { ...editChannelForm.value, waitingRoom: access.waitingRoom, newWaitingRoom: undefined };
+      const untouched = editChannelForm.value.description === (channel.description ?? "");
+      channel.description = access.description;
+      editChannelForm.value = {
+        ...editChannelForm.value,
+        ...(untouched ? { description: access.description ?? "" } : {}),
+        waitingRoom: access.waitingRoom,
+        newWaitingRoom: undefined,
+      };
       if (access.isPublic === null) return;
       editChannelForm.value = {
         ...editChannelForm.value,
