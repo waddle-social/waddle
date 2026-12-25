@@ -3,18 +3,18 @@
 use super::{
     discovery, encrypted_file_to_js, messaging, ArchivedMessage, InCallSignal, InboundCallEvent,
     InboundMessage, InboundPresence, MarkupSpanType, MdsCatchupEntry, MucAffiliation, MucRole,
-    PinEntry, PinEvent, PinEventAction, PinPreview, WaddleArchivedMessage, WaddleBroadcastSpan,
-    WaddleCallEvent, WaddleCallMedia, WaddleCallThreadAnchor, WaddleCallThreadEnded,
-    WaddleCarbonMarker, WaddleEncryptedFileHash, WaddleExtensionEnrichment,
-    WaddleExtensionEnvelope, WaddleExtensionLaunch, WaddleExtensionLaunchContext,
-    WaddleExtensionPayloadAttribute, WaddleExtensionPayloadElement, WaddleExtensionSource,
-    WaddleInCallSignal, WaddleInboxConversation, WaddleInboxResult, WaddleLinkPreview,
-    WaddleLinkPreviewImage, WaddleLinkPreviewPlayer, WaddleLinkPreviewVideo, WaddleMamPage,
-    WaddleMarkupSpan, WaddleMdsDisplayedEntry, WaddleMessage, WaddleMujiPresence, WaddlePinEntry,
-    WaddlePinEvent, WaddlePinPreview, WaddlePresence, WaddlePresenceHat, WaddlePubsubEvent,
-    WaddlePubsubEventItem, WaddlePubsubEventPayload, WaddlePubsubReactionSummary, WaddleReference,
-    WaddleSafetyScoresFastening, WaddleSharedFile, WaddleStanzaId, WaddleUploadHeader,
-    WaddleUploadSlot,
+    PinEntry, PinEvent, PinEventAction, PinPreview, WaddleApplicationCondition,
+    WaddleArchivedMessage, WaddleBroadcastSpan, WaddleCallEvent, WaddleCallMedia,
+    WaddleCallThreadAnchor, WaddleCallThreadEnded, WaddleCarbonMarker, WaddleEncryptedFileHash,
+    WaddleExtensionEnrichment, WaddleExtensionEnvelope, WaddleExtensionLaunch,
+    WaddleExtensionLaunchContext, WaddleExtensionPayloadAttribute, WaddleExtensionPayloadElement,
+    WaddleExtensionSource, WaddleInCallSignal, WaddleInboxConversation, WaddleInboxResult,
+    WaddleLinkPreview, WaddleLinkPreviewImage, WaddleLinkPreviewPlayer, WaddleLinkPreviewVideo,
+    WaddleMamPage, WaddleMarkupSpan, WaddleMdsDisplayedEntry, WaddleMessage, WaddleMujiPresence,
+    WaddlePinEntry, WaddlePinEvent, WaddlePinPreview, WaddlePresence, WaddlePresenceHat,
+    WaddlePubsubEvent, WaddlePubsubEventItem, WaddlePubsubEventPayload,
+    WaddlePubsubReactionSummary, WaddleReference, WaddleSafetyScoresFastening, WaddleSharedFile,
+    WaddleStanzaId, WaddleUploadHeader, WaddleUploadSlot,
 };
 use crate::state::InboxPage;
 
@@ -854,7 +854,14 @@ pub(crate) fn presence_to_js(presence: InboundPresence) -> WaddlePresence {
             .error
             .as_ref()
             .map(|err| err.error_type.as_str().to_string()),
-        error_text: presence.error.and_then(|err| err.text),
+        error_text: presence.error.as_ref().and_then(|err| err.text.clone()),
+        application_condition: presence
+            .error
+            .and_then(|err| err.application_condition)
+            .map(|condition| WaddleApplicationCondition {
+                namespace: condition.namespace,
+                name: condition.name,
+            }),
     }
 }
 
@@ -1134,6 +1141,36 @@ mod inbound_to_js_tests {
         let json = serde_json::to_value(presence_to_js(*presence)).expect("serializes");
         assert_eq!(json["muc_error_kind"], "update");
         assert_eq!(json["error_condition"], "service-unavailable");
+    }
+
+    /// A room holds this person at its call's waiting room: the refusal of
+    /// their call marker is an update refusal, never a refused join.
+    #[test]
+    fn a_held_call_marker_reaches_js_as_an_update_that_requires_a_knock() {
+        let stanza: Element =
+            "<presence xmlns='jabber:client' from='room@muc.test/alice' type='error'>
+            <x xmlns='http://jabber.org/protocol/muc'/>
+            <error type='auth'>
+                <forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>
+                <knock-required xmlns='urn:waddle:call-admission:0'/>
+            </error>
+        </presence>"
+                .parse()
+                .expect("presence fixture");
+        let Some(waddle_xmpp_client::MessagingEvent::Presence(presence)) =
+            messaging::parse(&stanza)
+        else {
+            panic!("expected presence");
+        };
+        let json = serde_json::to_value(presence_to_js(*presence)).expect("serializes");
+        assert_eq!(json["muc_error_kind"], "update");
+        assert_eq!(
+            json["application_condition"],
+            serde_json::json!({
+                "namespace": "urn:waddle:call-admission:0",
+                "name": "knock-required",
+            })
+        );
     }
 
     #[test]

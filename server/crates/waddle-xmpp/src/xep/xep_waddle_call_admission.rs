@@ -4,7 +4,8 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use minidom::rxml::xml_ncname;
 use minidom::Element;
 
-pub const NS_CALL_ADMISSION: &str = "urn:waddle:call-admission:0";
+use waddle_xmpp_core::waddle_call_admission::KNOCK_REQUIRED;
+pub use waddle_xmpp_core::waddle_call_admission::NS_CALL_ADMISSION;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("Malformed call admission payload.")]
@@ -102,7 +103,7 @@ pub struct KnockRequired;
 
 impl From<KnockRequired> for Element {
     fn from(_: KnockRequired) -> Self {
-        Element::builder("knock-required", NS_CALL_ADMISSION).build()
+        Element::builder(KNOCK_REQUIRED, NS_CALL_ADMISSION).build()
     }
 }
 
@@ -110,7 +111,7 @@ impl TryFrom<&Element> for KnockRequired {
     type Error = InvalidCallAdmission;
 
     fn try_from(element: &Element) -> Result<Self, Self::Error> {
-        if element.is("knock-required", NS_CALL_ADMISSION)
+        if element.is(KNOCK_REQUIRED, NS_CALL_ADMISSION)
             && empty(element)
             && element.attrs().iter().next().is_none()
         {
