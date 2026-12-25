@@ -122,19 +122,19 @@ describe("the level when the room's information is opened (#3337)", () => {
   test("a level another owner set since is shown, and a form being edited is left alone", () =>
     opened(() => discoInfoXml({ fields: { [FIELD]: "everyone" } }), async (w) => {
       w.editChannelForm.value.name = "Half typed";
-      await w.refreshWaitingRoom();
+      await w.refreshRoomSettings();
       await nextTick();
       expect(w.currentChannel.value?.waitingRoom).toBe("everyone");
       expect(w.editChannelForm.value.name).toBe("Half typed");
     }));
 
   test("a room that no longer says its level shows none", () => opened(() => discoInfoXml(), async (w) => {
-    await w.refreshWaitingRoom();
+    await w.refreshRoomSettings();
     expect(w.currentChannel.value?.waitingRoom).toBeUndefined();
   }));
 
   test("an unanswered question keeps what was known", () => opened(() => { throw new Error("timeout"); }, async (w) => {
-    await w.refreshWaitingRoom();
+    await w.refreshRoomSettings();
     expect(w.currentChannel.value?.waitingRoom).toBe("outsiders");
   }));
 });

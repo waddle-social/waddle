@@ -66,7 +66,7 @@ watch(ui.showMembers, (open) => {
 });
 // Both show the room's waiting-room level.
 watch([ui.showMembers, ui.showMobileDetails], (open) => {
-  if (open.includes(true)) void waddles.refreshWaitingRoom();
+  if (open.includes(true)) void waddles.refreshRoomSettings();
 });
 // The Space whose settings are open is gone (deleted elsewhere, or dropped by
 // a reload): close, so Save and Delete have nothing to act on.

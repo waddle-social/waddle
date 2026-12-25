@@ -20,7 +20,7 @@ import {
 } from "@/lib/calls/call-controls";
 import { $callUiMode, resetCallUiModeAfterCallEnd } from "@/lib/calls/ui-mode";
 import { resetCallViewState } from "@/lib/calls/call-view-state";
-import { refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
+import { followRoomSettings, refreshMuteAllAvailability } from "@/lib/calls/call-mute-all";
 import { $ownRoomRoleByRoom } from "@/stores/own-room-role";
 import { bareJidKey } from "@/lib/xmpp/jid";
 
@@ -155,6 +155,10 @@ watch(
   },
   { immediate: true },
 );
+
+watch(() => connectionStore.client, (client, _previous, onCleanup) => {
+  if (client) onCleanup(followRoomSettings(client));
+}, { immediate: true });
 
 onBeforeUnmount(() => {
   // Component lifecycle is not a call lifecycle. Route changes and

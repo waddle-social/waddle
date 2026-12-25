@@ -274,10 +274,17 @@ export async function discoverJoinedRoomFeatures(xmpp: HybridClient, roomJid: st
   return info.features;
 }
 
-/** The waiting-room level a room publishes now; `null` when it did not answer. */
-export async function discoverWaitingRoomLevel(xmpp: HybridClient, roomJid: string): Promise<WaitingRoomLevel | undefined | null> {
+type RoomSettings = Pick<DiscoveredChannel, "features" | "pinPermission" | "waitingRoom" | "archived">;
+
+/** The settings a room publishes now; `null` when it did not answer. */
+export async function discoverRoomSettings(xmpp: HybridClient, roomJid: string): Promise<RoomSettings | null> {
   const info = await sendDiscoInfo(xmpp, roomJid).catch(() => null);
-  return info && waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM));
+  return info && {
+    ...(info.features.length ? { features: info.features } : {}),
+    pinPermission: pinPermissionFromDiscoFields(info.fields),
+    waitingRoom: waitingRoomLevel(info.fields.get(FIELD_WAITING_ROOM)),
+    archived: archivedFromDiscoFields(info.fields),
+  };
 }
 
 async function sendDiscoInfo(xmpp: HybridClient, to: string, node?: string, options?: { verifyRoom: boolean }): Promise<DiscoInfoData | null> {

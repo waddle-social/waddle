@@ -22,7 +22,7 @@ import {
   retractSpaceLink,
 } from "@/lib/xmpp/protocol-helpers";
 import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
-import { discoverWaitingRoomLevel, mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
+import { discoverRoomSettings, mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
@@ -354,7 +354,9 @@ export function useWaddleDirectory(
       const channel = channels.value.find((c) => c.remoteHost && c.jid && bareJidKey(c.jid) === roomJid);
       if (channel) channel.features = features;
     });
+    const unsubscribeSettings = client.onRoomSettingsChanged?.((roomJid) => void refreshRoomSettings(roomJid));
     onCleanup(() => {
+      unsubscribeSettings?.();
       unsubscribeNick?.();
       unsubscribeFeatures?.();
       unsubscribe?.();
@@ -909,14 +911,29 @@ export function useWaddleDirectory(
     }
   }
 
-  /** Read the open room's waiting-room level again: nobody tells us when an owner changes it. */
-  async function refreshWaitingRoom(): Promise<void> {
-    const channel = currentChannel.value;
+  const settingsReads = new Map<string, number>();
+
+  /** Read what a listed room publishes about its settings again: the open room's, or `roomJid`'s. */
+  async function refreshRoomSettings(roomJid = currentChannel.value?.jid): Promise<void> {
     const client = xmppClient.value;
-    if (!channel?.jid || !client) return;
-    const level = await discoverWaitingRoomLevel(client, channel.jid);
-    // Set in place: a new channel object would reset the settings form.
-    if (level !== null) channel.waitingRoom = level;
+    if (!roomJid || !client) return;
+    const generation = clientGeneration;
+    const key = bareJidKey(roomJid);
+    const read = (settingsReads.get(key) ?? 0) + 1;
+    settingsReads.set(key, read);
+    const settings = await discoverRoomSettings(client, roomJid);
+    // A later change of the same room has its own read under way.
+    if (!settings || generation !== clientGeneration || settingsReads.get(key) !== read) return;
+    const { features, ...rest } = settings;
+    for (const channel of channels.value) {
+      if (!channel.jid || bareJidKey(channel.jid) !== key) continue;
+      // Set in place: a new channel object would reset the settings form.
+      // What a room on another server supports is learned when it is joined.
+      Object.assign(channel, rest, features && !channel.remoteHost ? { features } : {});
+    }
+    for (const group of groupDms.value) {
+      if (bareJidKey(group.roomJid) === key) group.pinPermission = settings.pinPermission;
+    }
   }
 
   /** Destroy the selected room, then reload the structure so the selection moves off it. */
@@ -1141,7 +1158,7 @@ export function useWaddleDirectory(
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
-    refreshWaitingRoom,
+    refreshRoomSettings,
     channelAccessError,
     currentSpace,
     isEmptyDeployment,

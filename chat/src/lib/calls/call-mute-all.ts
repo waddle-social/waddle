@@ -210,6 +210,22 @@ export async function refreshMuteAllAvailability(
   await attempt(0);
 }
 
+/**
+ * Discover the host commands of the running room call again whenever its room
+ * tells that its settings changed: which waiting-room levels a moderator can
+ * raise the call to depends on the room's own. Returns how to stop.
+ */
+export function followRoomSettings(client: {
+  onRoomSettingsChanged(hook: (roomJid: string) => void): () => void;
+  callCommandTransport(): XmppSendIq | null;
+}): () => void {
+  return client.onRoomSettingsChanged((roomJid) => {
+    const call = $callState.get();
+    if (call.phase !== "active" || call.kind !== "muc" || bareJidKey(call.peer) !== bareJidKey(roomJid)) return;
+    void refreshMuteAllAvailability(client.callCommandTransport(), call);
+  });
+}
+
 export async function runRoomCallMuteAll(
   xmpp: XmppSendIq | null,
   callState: CallState,
