@@ -74,22 +74,10 @@ impl CallBindingManager {
         let Ok((_, entry)) = self.entry_for_existing(&state, &call) else {
             return;
         };
-        let Some(services) = entry.services.upgrade() else {
-            return;
-        };
-        if let Err(error) = entry
+        entry
             .notice_delivery
-            .joined(
-                services.db.global(),
-                &call,
-                room.clone(),
-                device.clone(),
-                generation,
-            )
-            .await
-        {
-            tracing::debug!(%error, "Could not queue waiting-room notices for a moderator");
-        }
+            .joined(room.clone(), device.clone(), generation)
+            .await;
     }
 
     #[cfg(feature = "test-support")]

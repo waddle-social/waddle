@@ -135,7 +135,7 @@ pub(crate) async fn choices(
     binding: &CallBinding,
     room: &BareJid,
     scope: &SelectionScope,
-) -> Result<Vec<(BareJid, Selection)>, CallBindingError> {
+) -> Result<Vec<(FullJid, Selection)>, CallBindingError> {
     let rows = db
         .guard()
         .await?
@@ -147,10 +147,8 @@ pub(crate) async fn choices(
     Ok(read_waiters(rows)?
         .into_iter()
         .map(|wait| {
-            (
-                wait.device.to_bare(),
-                wait.selection(binding.id, room, scope),
-            )
+            let selection = wait.selection(binding.id, room, scope);
+            (wait.device, selection)
         })
         .collect())
 }
@@ -180,7 +178,7 @@ pub(crate) fn decide(
     audit_people: impl FnOnce(
         &CallId,
         &FullJid,
-    ) -> Result<(AuditActor, CallParticipant), CallBindingError>,
+    ) -> Result<Option<(AuditActor, CallParticipant)>, CallBindingError>,
 ) -> Result<Decision, CallBindingError> {
     let Some(binding) = CallBindingStore::live_binding_in(tx, &expected.call_id)?
         .filter(|binding| binding.id == expected.id)
@@ -204,7 +202,9 @@ pub(crate) fn decide(
     let Some(wait) = wait else {
         return Ok(Decision::Missing);
     };
-    let (actor, subject) = audit_people(&binding.call_id, &wait.device)?;
+    let Some((actor, subject)) = audit_people(&binding.call_id, &wait.device)? else {
+        return Ok(Decision::Missing);
+    };
     if request.outcome == Outcome::Admit {
         if CallBindingStore::removed(tx, binding.id, &Identity::from_jid(wait.device.clone()))? {
             return Ok(Decision::Missing);

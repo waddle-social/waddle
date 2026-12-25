@@ -281,3 +281,20 @@ teardown outbox. A subsequent join observation or occupancy scan enqueues
 another ejection for a new SID even if the device has a still-valid token.
 Ending the binding clears admission decisions and leaves the audit trail
 subject to the tenant's usual retention policy.
+
+## Waiting-room admission
+
+The owning tenant records these events as kind `call`. Each names the room,
+call and binding. The wait change and its record commit together.
+
+| Event | Actor | Subject field |
+| --- | --- | --- |
+| `knock` | The account that started waiting | Omitted. The actor is the waiter. |
+| `knock_admitted` | The moderator who admitted the waiter | The waiting account |
+| `knock_denied` | The moderator who denied the wait | The waiting account |
+| `knock_expired` | The waiting-room service | The waiting account |
+| `knock_withdrawn` | The waiting account, or the waiting-room service if it closes the wait at timeout because the account is no longer held | Omitted for an account actor. The waiting account for a service actor. |
+
+An account is the actor when it withdraws, knocks again when no longer held,
+or passes the gate while waiting. A wait that ends with the call is covered by
+the call's end record.

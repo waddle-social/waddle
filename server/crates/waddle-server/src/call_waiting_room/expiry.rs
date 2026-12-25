@@ -1,7 +1,8 @@
 //! Close a wait whose deadline has passed.
 
-use jid::{BareJid, DomainPart};
+use jid::{BareJid, DomainPart, FullJid};
 use opentelemetry::trace::TraceId;
+use waddle_sfu::Identity;
 
 use super::{refusal, signal, AccountStanding};
 use crate::audit_trail::{
@@ -61,7 +62,7 @@ pub(crate) fn timeout(
     tx: &mut WriteTransaction<'_, '_>,
     id: BindingId,
     tenant: &DomainPart,
-    account: &BareJid,
+    device: FullJid,
     subject: Option<CallParticipant>,
     standing: Option<AccountStanding>,
     now: i64,
@@ -71,16 +72,19 @@ pub(crate) fn timeout(
     else {
         return Ok(());
     };
+    let account = device.to_bare();
     let held = match standing {
         None => true,
         Some(standing) => {
             let level = CallBindingStore::waiting_room(tx, &binding, tenant)?;
-            refusal(tx, level, Some(id), account, standing, true)?.is_some()
+            refusal(tx, level, Some(id), &account, standing, true)?.is_some()
+                || CallBindingStore::locked_in(tx, id)?
+                || CallBindingStore::removed(tx, id, &Identity::from_jid(device))?
         }
     };
     let subject = match subject {
         Some(subject) => subject,
-        None => original_subject(tx, id, account)?,
+        None => original_subject(tx, id, &account)?,
     };
     expire(tx, &binding, &subject, now, None, held)
 }

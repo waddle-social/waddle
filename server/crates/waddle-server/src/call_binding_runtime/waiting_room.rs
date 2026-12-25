@@ -4,7 +4,8 @@ use jid::{BareJid, FullJid};
 
 use super::{CallBindingManager, CallBindingManagerError};
 use crate::call_binding::CallBinding;
-use crate::call_waiting_room::moderation::{Decision, Outcome, Request, Selection, SelectionScope};
+use crate::call_waiting_room::moderation::{Decision, Request, Selection, SelectionScope};
+use crate::server::routes::websocket::WebSocketState;
 
 impl CallBindingManager {
     pub(crate) async fn waiting_choices(
@@ -34,24 +35,14 @@ impl CallBindingManager {
         &self,
         binding: CallBinding,
         moderator: FullJid,
-        selection: Selection,
-        outcome: Outcome,
-        scope: SelectionScope,
+        request: Request,
+        websocket: &WebSocketState,
     ) -> Result<Decision, CallBindingManagerError> {
         let state = self.state()?;
         let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
         Ok(entry
             .authority
-            .answer_wait(
-                binding,
-                moderator,
-                Request {
-                    selection,
-                    outcome,
-                    scope,
-                },
-                state,
-            )
+            .answer_wait(binding, moderator, request, websocket)
             .await?)
     }
 }

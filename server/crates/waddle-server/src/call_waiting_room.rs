@@ -139,11 +139,18 @@ impl AdmissionGate {
                 signal();
                 return Ok(());
             }
+            // The wait may have ended a moment ago. Moderators are still owed
+            // its end, and so is another device that was told to wait.
             let changed = tx.execute(
                 "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms)
                  VALUES (?, ?, 'admitted', ?) ON CONFLICT (binding_id, account) DO UPDATE SET
-                 state='admitted', waiter_device=NULL, waiter_notice=NULL, moderator_notice=NULL,
-                 changed_at_ms=MAX(call_waiting_room.changed_at_ms, excluded.changed_at_ms)
+                 state='admitted',
+                 waiter_device=CASE WHEN state='withdrawn' THEN waiter_device END,
+                 waiter_notice=CASE WHEN state='withdrawn' THEN waiter_notice END,
+                 moderator_notice=CASE WHEN moderator_notice IS NOT NULL THEN 'withdrawn' END,
+                 changed_at_ms=CASE WHEN waiter_notice IS NULL AND moderator_notice IS NULL
+                                    THEN MAX(changed_at_ms, excluded.changed_at_ms)
+                                    ELSE changed_at_ms END
                  WHERE call_waiting_room.state<>'admitted'",
                 crate::db_params![key, account.as_str(), now_ms],
             )?;

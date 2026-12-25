@@ -558,7 +558,9 @@ pub(super) async fn handle_muc_disco_info<'a>(
             room_metadata_form(
                 channel_type,
                 snapshot.config.pin_permission.as_form_value(),
-                waiting_room_level::of_room(state, &room_jid, managed_channel.as_ref()),
+                managed_channel.as_ref().and_then(|channel| {
+                    waiting_room_level::of_room(state, &room_jid, Some(channel))
+                }),
                 // The catalog knows before an actor loaded on another node
                 // is told.
                 snapshot.config.archived

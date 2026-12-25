@@ -13,7 +13,9 @@ use waddle_server::test_support::{
 use waddle_server::time::now_ms;
 use waddle_ws_test_support::iq::round_trip;
 use waddle_ws_test_support::WsXmppClient;
-use waddle_xmpp::admin::{call_fields, NS_ADMIN_CALLS_END, NS_CALL_ADMIT, NS_CALL_DENY};
+use waddle_xmpp::admin::{
+    call_fields, NS_ADMIN_CALLS_END, NS_CALL_ADMIT, NS_CALL_DENY, NS_CALL_LOCK,
+};
 use waddle_xmpp::muc::presence::NS_MUC;
 use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0004::{DataForm, Field, FormType, ToElement};
@@ -29,7 +31,7 @@ use xmpp_parsers::message::{Lang, Message, MessageType};
 use xmpp_parsers::stanza_error::DefinedCondition;
 
 use crate::co_hosted_tenant_federation::Client;
-use crate::xep0050_call_mute_all_ws::assert_error;
+use crate::xep0050_call_mute_all_ws::{assert_error, set_lock};
 
 use super::admit_deny::{answer, audit_answers, expire, offer, select};
 use super::host_mute::removal::send;
@@ -41,8 +43,8 @@ use super::participant_notices::{
 use super::provider;
 use super::visitor_hosts::{grant, hosted};
 use super::visitor_room_calls::{
-    contents, hang_up, home, lose, marker, owner, report, room_finished, token, Visit, HOME, OWNER,
-    ROOM,
+    contents, hang_up, home, lose, marker, owner, report, resumable, room_finished, token, Visit,
+    HOME, OWNER, ROOM,
 };
 
 const BOB: &str = "bob@other.example";
@@ -447,7 +449,7 @@ async fn reconnect(fixture: &Fixture, account: &str) -> Client {
 }
 
 #[tokio::test]
-async fn an_answer_racing_the_timeout_records_one_outcome_and_sends_one_notice() {
+async fn an_answer_after_the_deadline_loses_to_the_timeout() {
     let (visit, mut host) = live().await;
     let mut bob = visit.visitor("bob").await;
     status(&ask(&mut bob, "set", "knock").await, "waiting");
@@ -569,7 +571,7 @@ async fn room_finished_replaces_the_waiting_notice_with_call_ended() {
 }
 
 #[tokio::test]
-async fn owner_end_preserves_an_owed_answer_and_tells_current_waiters_the_call_ended() {
+async fn owner_end_keeps_an_owed_denial_and_turns_an_owed_admission_into_call_ended() {
     let mut manifest = owner(true, true);
     manifest.admins.push("alice@example.com".to_owned());
     let visit = Visit::start(&manifest).await;
@@ -577,6 +579,9 @@ async fn owner_end_preserves_an_owed_answer_and_tells_current_waiters_the_call_e
     join_call(&mut host.0, "host").await;
     let mut bob = visit.visitor("bob").await;
     let mut carol = visit.visitor("carol").await;
+    let mut dave = visit.visitor("dave").await;
+    status(&ask(&mut dave, "set", "knock").await, "waiting");
+    answer(&mut host.0, NS_CALL_ADMIT, "dave@other.example").await;
     status(&ask(&mut bob, "set", "knock").await, "waiting");
     answer(&mut host.0, NS_CALL_DENY, BOB).await;
     status(&ask(&mut carol, "set", "knock").await, "waiting");
@@ -624,8 +629,13 @@ async fn owner_end_preserves_an_owed_answer_and_tells_current_waiters_the_call_e
     pass(&visit.fixture).await;
     notice(&mut bob.0, "admission-denied", DENIED, &[]).await;
     notice(&mut carol.0, "admission-call-ended", ENDED, &[]).await;
+    notice(&mut dave.0, "admission-call-ended", ENDED, &[]).await;
     pass(&visit.fixture).await;
-    tokio::join!(assert_no_notice(&mut bob.0), assert_no_notice(&mut carol.0));
+    tokio::join!(
+        assert_no_notice(&mut bob.0),
+        assert_no_notice(&mut carol.0),
+        assert_no_notice(&mut dave.0)
+    );
 }
 
 #[derive(Clone, Copy)]
@@ -771,4 +781,155 @@ async fn no_moderator_leaves_no_notice_owed_but_the_next_moderator_gets_the_wait
         assert_no_notice(&mut occupant),
         assert_no_notice(&mut moderator)
     );
+}
+
+#[tokio::test]
+async fn a_wait_that_times_out_in_a_locked_call_is_unanswered_at_any_level() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    set_lock(&mut host.0, NS_CALL_LOCK).await;
+    set_room_level(&mut host.0, &room(), "off").await;
+    expire(&visit, BOB).await;
+    pass(&visit.fixture).await;
+    notice(&mut bob.0, "admission-unanswered", UNANSWERED, &[]).await;
+    assert_eq!(audit_event_count(&visit, "knock_expired").await, 1);
+}
+
+#[tokio::test]
+async fn moderators_hear_that_a_wait_ended_when_the_person_joins_before_the_notice() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    pass(&visit.fixture).await;
+    notice(&mut bob.0, "admission-waiting", WAITING, &[]).await;
+    waiting(&mut host.0).await;
+    answer(&mut host.0, NS_CALL_DENY, BOB).await;
+    set_affiliation(&mut host, BOB, Affiliation::Member).await;
+    join_call(&mut bob.0, "after-denial").await;
+    pass(&visit.fixture).await;
+    closed(&mut host.0, "withdrawn").await;
+    pass(&visit.fixture).await;
+    tokio::join!(
+        assert_no_admission_notice(&mut host.0),
+        assert_no_admission_notice(&mut bob.0)
+    );
+}
+
+#[tokio::test]
+async fn a_moderator_who_reloads_hears_open_waits_again_once() {
+    let (visit, mut host) = live().await;
+    set_affiliation(&mut host, "moderator@example.com", Affiliation::Admin).await;
+    let mut before = Client(visit.fixture.client("moderator").await);
+    join_room(&mut before.0, "moderator").await;
+    resumable(&mut before, "60").await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    pass(&visit.fixture).await;
+    waiting(&mut host.0).await;
+
+    // The page reloads while its old stream could still resume.
+    let resource = full_jid(&before.0);
+    lose(&visit, before).await;
+    let mut after = visit
+        .fixture
+        .resource("moderator", resource.resource().as_str())
+        .await;
+    join_room(&mut after, "moderator").await;
+    pass(&visit.fixture).await;
+    waiting(&mut after).await;
+    join_room(&mut after, "moderator").await;
+    pass(&visit.fixture).await;
+    assert_no_admission_notice(&mut after).await;
+}
+
+#[tokio::test]
+async fn a_former_moderator_does_not_hear_a_wait_it_was_owed() {
+    let (visit, mut host) = live().await;
+    set_affiliation(&mut host, "moderator@example.com", Affiliation::Admin).await;
+    hang_up(&mut host, "host", None).await;
+    let mut occupant = visit.fixture.client("occupant").await;
+    join_room(&mut occupant, "occupant").await;
+    let mut former = visit.fixture.client("moderator").await;
+    join_room(&mut former, "moderator").await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    set_affiliation(&mut host, "moderator@example.com", Affiliation::None).await;
+    pass(&visit.fixture).await;
+    waiting(&mut host.0).await;
+    assert_no_admission_notice(&mut former).await;
+}
+
+#[tokio::test]
+async fn a_visiting_moderator_hears_a_wait_once_its_standing_can_be_read_again() {
+    let (visit, mut host) = hosted(&[HOME]).await;
+    set_room_level(&mut host, &room(), "outsiders").await;
+    grant(&mut host, "visiting-mod@other.example", Affiliation::Admin).await;
+    join_call(&mut host, "host").await;
+    let mut visiting_mod = visit.visitor("visiting-mod").await;
+    join_room(&mut visiting_mod.0, "visiting-mod").await;
+    join_call(&mut visiting_mod.0, "visiting-mod").await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+
+    rename_table(&visit, "visitor_standings", "unreadable_standings").await;
+    pass(&visit.fixture).await;
+    waiting(&mut host).await;
+    rename_table(&visit, "unreadable_standings", "visitor_standings").await;
+    pass(&visit.fixture).await;
+    waiting(&mut visiting_mod.0).await;
+    pass(&visit.fixture).await;
+    tokio::join!(
+        assert_no_admission_notice(&mut host),
+        assert_no_admission_notice(&mut visiting_mod.0)
+    );
+}
+
+async fn rename_table(visit: &Visit, from: &str, to: &str) {
+    visit
+        .fixture
+        .database
+        .guard()
+        .await
+        .expect("database")
+        .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), ())
+        .await
+        .expect("rename table");
+}
+
+#[tokio::test]
+async fn answers_owed_to_absent_devices_do_not_block_later_ones() {
+    let (visit, mut host) = live().await;
+    let binding = visit.binding().await;
+    let now = now_ms();
+    for absent in 0..40 {
+        let account = format!("absent-{absent}@other.example");
+        visit
+            .fixture
+            .database
+            .guard()
+            .await
+            .expect("database")
+            .execute(
+                "INSERT INTO call_waiting_room (binding_id, account, state, changed_at_ms,
+                 denial_count, last_wait_at_ms, waiter_notice, waiter_device)
+                 VALUES (?, ?, 'denied', ?, 1, ?, 'denied', ?)",
+                waddle_server::db_params![
+                    binding.id.to_string(),
+                    account.as_str(),
+                    now - 1_000,
+                    now - 2_000,
+                    format!("{account}/web")
+                ],
+            )
+            .await
+            .expect("answer owed to an absent device");
+    }
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    answer(&mut host.0, NS_CALL_DENY, BOB).await;
+    pass(&visit.fixture).await;
+    pass(&visit.fixture).await;
+    notice(&mut bob.0, "admission-denied", DENIED, &[]).await;
 }

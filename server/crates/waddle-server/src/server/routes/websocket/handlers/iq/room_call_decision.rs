@@ -11,7 +11,7 @@ use waddle_xmpp::{StanzaErrorCondition, XmppError};
 
 use super::room_call_mute_all::{command_missing, recheck_moderator, require_moderator};
 use super::room_call_selection::{prompt, selection};
-use crate::call_waiting_room::moderation::{Decision, Outcome, Selection, SelectionScope};
+use crate::call_waiting_room::moderation::{Decision, Outcome, Request, Selection, SelectionScope};
 use crate::server::routes::websocket::WebSocketState;
 
 const PERSON: &str = "person";
@@ -104,7 +104,16 @@ async fn execute(
         .await
         .map_err(hide_moderator_refusal)?;
     let decision = manager
-        .answer_wait(host.binding, requester, selected, outcome, scope)
+        .answer_wait(
+            host.binding,
+            requester,
+            Request {
+                selection: selected,
+                outcome,
+                scope,
+            },
+            &state,
+        )
         .await
         .map_err(|error| {
             warn!(%room, %error, "Could not commit waiting-room answer");

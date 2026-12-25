@@ -2,6 +2,7 @@
 #![cfg(feature = "test-support")]
 
 mod admission_notices;
+mod admission_races;
 mod admit_deny;
 mod call_token_refresh;
 mod host_mute;

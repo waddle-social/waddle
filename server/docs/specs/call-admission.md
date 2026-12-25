@@ -4,7 +4,7 @@ How a person held by a room's waiting-room level (#3336) asks to be let into
 the room's call, and how a moderator answers (#1561). The levels and where they
 are stored are in [waiting-room-level.md](waiting-room-level.md).
 
-Status: Server slices 1–4 are implemented. The gate applies to room-call starts,
+Status: The server slices are implemented. The gate applies to room-call starts,
 joins, rejoins, token publication, Muji markers, and SFU join reports. Bound
 accounts can knock, withdraw, and read their wait with durable limits and expiry.
 Moderators can admit or deny a wait. The server sends personal notices, times
@@ -130,7 +130,10 @@ and XEP-0045 shows real JIDs to moderators.
 
 The first answer wins. The second moderator gets `<item-not-found/>`. While the
 call is locked, `admit` is refused with a text that says so, and people keep
-waiting; `deny` still works.
+waiting. `deny` still works. `admit` checks room entry and visitor policy again.
+If the person can no longer enter, it returns `<item-not-found/>` and the wait
+stays open. If that person is still ineligible at timeout, the wait ends as
+unanswered.
 
 ## Who is told
 
@@ -149,7 +152,8 @@ Personal notices (`urn:waddle:call-notice:0`), sent from the room's bare JID.
 A moderator who enters the room while somebody waits is told as well. The body of
 `admission-unanswered` says that nobody was available. If the person is no longer
 held when the knock times out, because the level or its role changed, it gets
-`admission-granted` instead. The same two notices, `admission-granted` and
+`admission-granted` instead. In a locked call, or after a removal, it gets
+`admission-unanswered` whatever the level is. The same two notices, `admission-granted` and
 `knock-closed`, are owed when the account passes the gate from another device
 while it waits.
 
@@ -183,7 +187,8 @@ that is unavailable at timeout supplies no standing, so the wait expires as
 unanswered.
 
 When the call ends, everybody who still waits is owed `admission-call-ended`.
-Earlier personal answers stay owed to their original devices. Those rows go
+So is a device whose `admission-granted` was not delivered yet. Other personal
+answers stay owed to their original devices. Those rows go
 when the notice is accepted or five minutes have passed since the transition.
 A new call has its own rows.
 
@@ -203,7 +208,5 @@ the end of the call.
 
 ## Before the gate ships
 
-- The web screens to knock (#1563) and to admit (#1562) exist. Until then a
-  visitor without a lasting role would have no way in.
-- Rooms in use in production without a `channels` row are counted and given one.
-- disco#info stops showing a level for a room without a row.
+- Ship the web controls to knock (#1563) and to admit (#1562).
+- Count rooms in use in production without a `channels` row and give them one.

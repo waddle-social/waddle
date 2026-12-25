@@ -94,9 +94,9 @@ WHEN OLD.ended_at_ms IS NULL AND NEW.ended_at_ms IS NOT NULL
 BEGIN
     UPDATE call_waiting_room
     SET state = 'withdrawn', changed_at_ms = MAX(changed_at_ms, NEW.ended_at_ms),
-        waiter_notice = 'call-ended', waiter_device = waiting_device, moderator_notice = NULL,
-        waiting_device = NULL, expires_at_ms = NULL
-    WHERE binding_id = NEW.binding_id AND state = 'waiting';
+        waiter_notice = 'call-ended', waiter_device = COALESCE(waiting_device, waiter_device),
+        moderator_notice = NULL, waiting_device = NULL, expires_at_ms = NULL
+    WHERE binding_id = NEW.binding_id AND (state = 'waiting' OR waiter_notice = 'granted');
 
     DELETE FROM call_waiting_room WHERE binding_id = NEW.binding_id AND waiter_notice IS NULL;
 

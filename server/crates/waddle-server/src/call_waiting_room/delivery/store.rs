@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use jid::{BareJid, FullJid};
 
 use crate::call_binding::{BindingId, CallBindingError};
@@ -159,9 +161,38 @@ pub(super) async fn current(db: &Database, v: &Version) -> Result<Option<Owed>, 
         .filter(|row| row.version == *v))
 }
 
+/// The rooms whose live call has somebody waiting.
+pub(super) async fn waiting_rooms(
+    db: &Database,
+    now: i64,
+) -> Result<HashSet<BareJid>, CallBindingError> {
+    let mut rows = db
+        .guard()
+        .await?
+        .query(
+            "SELECT DISTINCT b.call_id
+             FROM call_waiting_room w JOIN call_sfu_bindings b USING (binding_id)
+             WHERE w.state='waiting' AND w.expires_at_ms>?
+             AND b.ended_at_ms IS NULL AND b.termination_requested_at_ms IS NULL",
+            db_params![now],
+        )
+        .await?;
+    let mut rooms = HashSet::new();
+    while let Some(row) = rows.next_row() {
+        rooms.insert(
+            row.get::<String>(0)?
+                .parse()
+                .map_err(|_| CallBindingError::InvalidRecord)?,
+        );
+    }
+    Ok(rooms)
+}
+
+/// Who waits in `room` now and began to by `started_by`, oldest first.
 pub(super) async fn waits(
     db: &Database,
-    binding: BindingId,
+    room: &BareJid,
+    started_by: i64,
     now: i64,
 ) -> Result<Vec<Version>, CallBindingError> {
     let mut rows = db
@@ -169,11 +200,12 @@ pub(super) async fn waits(
         .await?
         .query(
             &format!(
-                "{RECORD} WHERE w.binding_id=? AND w.state='waiting' AND w.expires_at_ms>?
-         AND b.ended_at_ms IS NULL AND b.termination_requested_at_ms IS NULL
+                "{RECORD} WHERE b.call_id=? AND w.state='waiting' AND w.expires_at_ms>?
+         AND w.last_wait_at_ms<=? AND b.ended_at_ms IS NULL
+         AND b.termination_requested_at_ms IS NULL
          ORDER BY w.last_wait_at_ms, w.account LIMIT 50"
             ),
-            db_params![binding.to_string(), now],
+            db_params![room.as_str(), now, started_by],
         )
         .await?;
     let mut waits = Vec::new();

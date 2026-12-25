@@ -2553,7 +2553,7 @@ async fn v21_validates_waiting_room_state_and_history() {
 }
 
 #[tokio::test]
-async fn v21_validates_admission_notices_and_keeps_owed_answers_after_end() {
+async fn v21_validates_admission_notices_and_settles_owed_answers_at_the_end() {
     let dir = TempDir::new().expect("temporary directory");
     let (db, _) = two_tenants(&dir).await;
     for sql in [INSERT_NOTICE_PROVIDER, INSERT_NOTICE_BINDING] {
@@ -2654,7 +2654,13 @@ async fn v21_validates_admission_notices_and_keeps_owed_answers_after_end() {
                 "call-ended",
                 "bea@example/phone"
             ),
-            ("cal@example", "admitted", 35, "granted", "cal@example/web"),
+            (
+                "cal@example",
+                "withdrawn",
+                40,
+                "call-ended",
+                "cal@example/web"
+            ),
             ("dei@example", "denied", 36, "denied", "dei@example/phone"),
             (
                 "eli@example",
@@ -2663,7 +2669,13 @@ async fn v21_validates_admission_notices_and_keeps_owed_answers_after_end() {
                 "unanswered",
                 "eli@example/web"
             ),
-            ("fia@example", "withdrawn", 38, "granted", "fia@example/web"),
+            (
+                "fia@example",
+                "withdrawn",
+                40,
+                "call-ended",
+                "fia@example/web"
+            ),
         ],
     );
     assert_eq!(count(&db, "call_waiting_room").await, 6);
