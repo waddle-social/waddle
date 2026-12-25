@@ -201,8 +201,10 @@ function keepWaiting(wait: CallWait, expiresAt: number, elsewhere = false): void
  * holds the wait.
  */
 async function lookAfterWait(xmpp: XmppSendIq, room: string): Promise<Answer> {
+  const asked = generation;
   const state = await readKnock(xmpp, room);
-  if (state.status !== "waiting") return state;
+  // Cancelled meanwhile: a knock now would be a new one.
+  if (state.status !== "waiting" || asked !== generation) return state;
   try {
     return await knock(xmpp, room);
   } catch (error) {
@@ -249,9 +251,13 @@ function refused(error: unknown, question: Question, attempt: number): void {
   schedule(() => void ask(question, attempt + 1), delay);
 }
 
-/** Let in: straight into the call, unless another one is going on. */
+/**
+ * Let in: straight into the call, unless another one is going on. Long after
+ * the wait, as when a laptop wakes up, the person joins by hand.
+ */
 function enter(wait: CallWait): void {
-  if ($callInProgress.get() || !transportOf(wait.account)) end("admitted");
+  const late = deadline !== null && Date.now() > deadline + LOOK_AGAIN_MS;
+  if (late || $callInProgress.get() || !transportOf(wait.account)) end("admitted");
   else void joinAdmitted();
 }
 
@@ -313,10 +319,7 @@ export function restoreCallWait(
 ): void {
   if ($callWait.get()) return;
   const wait = readStored();
-  if (!wait || wait.expiresAt + ANSWER_GRACE_MS < Date.now()) {
-    store(null);
-    return;
-  }
+  if (!wait) return;
   connection = from;
   deadline = wait.expiresAt + ANSWER_GRACE_MS;
   joinCall = () => join(wait.roomJid, wait.media);

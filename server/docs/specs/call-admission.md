@@ -219,7 +219,8 @@ the end of the call.
   carries that condition in place of `<update-rejected/>`, and clients read it as a
   refused update, never as a refused room join.
 - `admission-granted` starts an ordinary join, without moving the person to the
-  room. During another call the client offers the join instead.
+  room. During another call, or long after the wait ran
+  out, the client offers the join instead.
 - After a reconnect or a reload the client reads its knock. If it still waits, it
   knocks again, which moves the wait to the new connection. If the room refuses
   that, as while the call is locked, the wait goes on and the client looks again

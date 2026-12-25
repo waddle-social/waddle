@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, jest, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, jest, mock, spyOn, test } from "bun:test";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WaddleSession } from "../src/lib/server-auth";
 import type { WasmMessage, WasmPresence } from "../src/lib/xmpp/wasm-types";
@@ -477,6 +477,37 @@ describe("a waiting person's connection", () => {
 
     expect(join).toHaveBeenCalledWith(ROOM, AUDIO);
     expect($callWait.get()).toBeNull();
+  });
+
+  test("a wait cancelled while a reconnect reads it does not knock again", async () => {
+    const { room, sender, client } = await waiting();
+    let reply: (xml: string) => void = () => undefined;
+    room.answers.get = () => new Promise((resolve) => { reply = resolve; });
+    resumeCallWait(sender, client.fullJid);
+    cancelCallWait();
+    reply(state("waiting"));
+    await settled();
+    expect(room.sent.at(-1)).toContain("<withdraw");
+    expect($callWait.get()).toBeNull();
+  });
+
+  test("a reload long after the wait ran out still finds the approval, and leaves joining to the person", async () => {
+    const { room, sender, client } = await waiting();
+    $callWait.set(null);
+    room.answers.get = () => state("admitted");
+    const join = mock(async () => true);
+    const now = Date.now();
+    const clock = spyOn(Date, "now").mockImplementation(() => now + 20 * 60_000);
+    try {
+      restoreCallWait({ getTransport: () => sender, getSelfFullJid: () => client.fullJid }, join);
+      await settled();
+      expect($callWait.get()?.phase).toBe("admitted");
+      expect(join).not.toHaveBeenCalled();
+      await joinAdmitted();
+      expect(join).toHaveBeenCalledWith(ROOM, AUDIO);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   test("a wait that ended is not brought back by a reload", async () => {
