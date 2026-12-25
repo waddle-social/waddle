@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { nextTick, ref } from "vue";
 import { $callState, clearCallState } from "../src/lib/calls/call-store";
-import { rediscoverOnRoomSettingsChange, resetMuteAllState } from "../src/lib/calls/call-mute-all";
+import { $callLockOffer, $callLockPending, rediscoverOnRoomSettingsChange, resetMuteAllState } from "../src/lib/calls/call-mute-all";
+import { $removeOffered } from "../src/lib/calls/call-remove";
 import { $raiseOffer } from "../src/lib/calls/call-waiting-room-raise";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
@@ -155,6 +156,9 @@ describe("what the rooms list does with it (#3782)", () => {
 
 describe("what a running room call does with it (#3782)", () => {
   const RAISE = "urn:waddle:call:waiting-room:0";
+  const REMOVE = "urn:waddle:call:remove:0";
+  const LOCK = "urn:waddle:call:lock:0";
+  const UNLOCK = "urn:waddle:call:unlock:0";
 
   afterEach(() => {
     clearCallState();
@@ -164,7 +168,7 @@ describe("what a running room call does with it (#3782)", () => {
   /** In the call of `ROOM`, at the highest level: the room offers no raise until its level is lowered. */
   function inCall() {
     let changed: (roomJid: string) => void = () => {};
-    const room = { offersRaise: false, asked: 0 };
+    const room = { offers: [] as string[], asked: 0 };
     const unfollow = rediscoverOnRoomSettingsChange({
       onRoomSettingsChanged(hook) {
         changed = hook;
@@ -174,7 +178,7 @@ describe("what a running room call does with it (#3782)", () => {
         async send_raw_iq() {
           room.asked += 1;
           return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#items" node="http://jabber.org/protocol/commands">`
-            + `${room.offersRaise ? `<item jid="${ROOM}" node="${RAISE}" name="Raise call waiting room"/>` : ""}</query></iq>`;
+            + `${room.offers.map((node) => `<item jid="${ROOM}" node="${node}"/>`).join("")}</query></iq>`;
         },
       }),
     });
@@ -192,10 +196,47 @@ describe("what a running room call does with it (#3782)", () => {
   test("a moderator sees the raise control once an owner lowers the level", async () => {
     const { room, changed } = inCall();
     expect($raiseOffer.get()).toBeNull();
-    room.offersRaise = true;
+    room.offers = [RAISE];
     changed(ROOM);
     await Bun.sleep(0);
     expect($raiseOffer.get()).toEqual({ room: ROOM, sid: "sid-1", identity: "ana@example.com/web" });
+  });
+
+  test("controls the room still offers stay as they are, so an open dialog and a sent command go on", async () => {
+    const { room, changed } = inCall();
+    room.offers = [RAISE, REMOVE, LOCK];
+    changed(ROOM);
+    await Bun.sleep(0);
+    const raise = $raiseOffer.get();
+    const lock = $callLockOffer.get();
+    expect(lock?.action).toBe("lock");
+    $callLockPending.set(true);
+    const removal: boolean[] = [];
+    const stop = $removeOffered.listen((offered) => removal.push(offered));
+
+    changed(ROOM);
+    expect($raiseOffer.get()).toBe(raise);
+    await Bun.sleep(0);
+    stop();
+    expect($raiseOffer.get()).toBe(raise);
+    expect($callLockOffer.get()).toBe(lock);
+    expect($callLockPending.get()).toBe(true);
+    expect(removal).toEqual([]);
+  });
+
+  test("a control the room no longer offers goes, and a lock turned by someone else follows", async () => {
+    const { room, changed } = inCall();
+    room.offers = [RAISE, REMOVE, LOCK];
+    changed(ROOM);
+    await Bun.sleep(0);
+    $callLockPending.set(true);
+    room.offers = [UNLOCK];
+    changed(ROOM);
+    await Bun.sleep(0);
+    expect($raiseOffer.get()).toBeNull();
+    expect($removeOffered.get()).toBe(false);
+    expect($callLockOffer.get()?.action).toBe("unlock");
+    expect($callLockPending.get()).toBe(false);
   });
 
   test("another room's change asks nothing, and neither does one outside a call", async () => {
