@@ -7,7 +7,11 @@ import { isLiveKitJoin, type CallMedia, type LiveKitJoin } from "./types";
  * builds where `send_call_*` is not yet present.
  */
 export type CallWireSender = {
-  /** The mixer's address as discovered by the shared Rust client. */
+  /**
+   * The address of the mixer that serves the room's calls, discovered by the
+   * shared Rust client and cached for the session; `null` when its host lists
+   * none.
+   */
   room_call_service?: (room_jid: string) => Promise<string | null>;
   send_call_propose?: (peer_bare_jid: string, sid: string, audio: boolean, video: boolean) => Promise<unknown>;
   send_call_proceed?: (peer_full_jid: string, sid: string) => Promise<unknown>;

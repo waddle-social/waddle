@@ -3165,12 +3165,16 @@ export class BrowserXmppClient {
   }
 
   /**
-   * Fetch XEP-0215 relay credentials from the call's mixer. A refusal of
-   * admission must reach the caller. Other failures fall back to LiveKit's ICE
-   * servers.
+   * Fetch XEP-0215 relay credentials from the call's mixer.
+   *
+   * Throws only when the mixer refuses us the call (`forbidden`). `[]` stands
+   * for "none advertised" and for every other failure alike, because the
+   * caller does the same in both: connect without an ICE list, since an empty
+   * one would replace LiveKit's own servers with nothing.
    */
   async fetchExternalServices(mixerJid: string): Promise<ExternalService[]> {
-    // Bound the lookup so a stalled mixer cannot hang the call join.
+    // The wasm-side `send_iq_command` waits without limit; bound the lookup
+    // so a stalled mixer cannot hang the call join.
     const TIMEOUT_MS = 10_000;
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     let timedOut = false;
@@ -3204,6 +3208,8 @@ export class BrowserXmppClient {
         return [];
       }
       if (!Array.isArray(result)) {
+        // The wasm method is typed `Promise<any>`: a changed shape on the Rust
+        // side would otherwise pass unnoticed.
         console.warn(
           "[xmpp] fetch_external_services returned a non-array value; " +
           "connecting with LiveKit's default ICE servers:",

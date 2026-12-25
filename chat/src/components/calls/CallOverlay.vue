@@ -102,7 +102,10 @@ watch(
     } catch (err) {
       const current = $callState.get();
       if (cancelled || current.phase !== "active" || current.sid !== sid) return;
-      // Roll back the XMPP call state if relay admission or media connect fails.
+      // The mixer refused us relay access, or room.connect() failed. Capture
+      // (mic/cam) runs after connect and is best-effort, so it never gets
+      // here. Run the full hangup path so SFU, session and Muji presence
+      // state rolls back before the slot goes.
       // Media first, protocol second (#1446): release any capture the
       // partial join grabbed, with the bounded wire teardown running
       // concurrently in the background — neither stalls the other.
