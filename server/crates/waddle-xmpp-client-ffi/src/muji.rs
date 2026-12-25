@@ -34,7 +34,7 @@ use crate::{WaddleClient, WaddleError};
 
 /// The mixer a caller names for a room's call: a domain-only JID, as
 /// [`WaddleClient::room_call_service`] returns it.
-pub(crate) fn muji_mixer_target(mixer_jid: &str) -> Result<jid::Jid, WaddleError> {
+pub(crate) fn mixer_target(mixer_jid: &str) -> Result<jid::Jid, WaddleError> {
     let mixer: jid::BareJid = mixer_jid.parse().map_err(|_| WaddleError::InvalidJid)?;
     if mixer.node().is_some() {
         return Err(WaddleError::InvalidJid);
@@ -91,7 +91,7 @@ pub(crate) fn muji_presence_stanza(
 /// parity — `<muji room=…/>` first, then audio content, plus video
 /// content when requested, each with the empty LiveKit transport
 /// placeholder the server rewrites). Takes the pre-parsed mixer JID
-/// ([`muji_mixer_target`]) so no parse can fail here.
+/// ([`mixer_target`]) so no parse can fail here.
 pub(crate) fn muji_session_initiate_iq(
     mixer: &jid::Jid,
     sid: &SessionId,
@@ -150,7 +150,7 @@ impl WaddleClient {
             .map_err(|_| WaddleError::InvalidJid)?;
         let room = self.require_bare_jid(&room_jid)?;
         let sid = require_session_id(sid)?;
-        let mixer = muji_mixer_target(&mixer_jid)?;
+        let mixer = mixer_target(&mixer_jid)?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = muji_session_initiate_iq(&mixer, &sid, &initiator, room.as_str(), video);
         send_iq_with_timeout(&handle, iq)
@@ -176,7 +176,7 @@ impl WaddleClient {
     ) -> Result<(), WaddleError> {
         let room = self.require_bare_jid(&room_jid)?;
         let sid = require_session_id(sid)?;
-        let mixer = muji_mixer_target(&mixer_jid)?;
+        let mixer = mixer_target(&mixer_jid)?;
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
         let iq = muji_session_terminate_iq(&mixer, room.as_str(), &sid);
         terminate_result(send_iq_with_timeout(&handle, iq).await)

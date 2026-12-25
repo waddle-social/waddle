@@ -15,7 +15,7 @@ use waddle_xmpp_client::ClientError;
 use crate::convert::jingle_reason_from_ffi;
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
-use crate::muji::muji_mixer_target;
+use crate::muji::mixer_target;
 use crate::stanza::{iq_set, message_with_jmi};
 use crate::{
     WaddleCallSessionTerminateOutcome, WaddleClient, WaddleError, WaddleExternalService,
@@ -440,7 +440,7 @@ impl WaddleClient {
         &self,
         mixer_jid: String,
     ) -> Result<Vec<WaddleExternalService>, WaddleError> {
-        let mixer = muji_mixer_target(&mixer_jid)?;
+        let mixer = mixer_target(&mixer_jid)?;
         let Some(handle) = self.clone_handle().await else {
             return Err(WaddleError::NotConnected);
         };

@@ -361,18 +361,20 @@ mod tests {
     #[test]
     fn only_the_mixer_can_answer_relay_discovery() {
         let mixer: Jid = "calls.waddle.test".parse().expect("mixer JID");
-        let reply = |from: &str| -> Element {
-            format!("<iq xmlns='jabber:client' type='result' id='req-1' {from}/>")
-                .parse()
-                .expect("valid IQ")
+        let reply = |from: Option<&str>| {
+            Element::builder("iq", "jabber:client")
+                .attr(minidom::rxml::xml_ncname!("type").to_owned(), "result")
+                .attr(minidom::rxml::xml_ncname!("id").to_owned(), "req-1")
+                .attr(minidom::rxml::xml_ncname!("from").to_owned(), from)
+                .build()
         };
-        assert!(is_reply_from(&reply("from='CALLS.WADDLE.TEST'"), &mixer));
+        assert!(is_reply_from(&reply(Some("CALLS.WADDLE.TEST")), &mixer));
         for untrusted in [
-            "",
-            "from='waddle.test'",
-            "from='calls.waddle.test/resource'",
+            None,
+            Some("waddle.test"),
+            Some("calls.waddle.test/resource"),
         ] {
-            assert!(!is_reply_from(&reply(untrusted), &mixer), "{untrusted}");
+            assert!(!is_reply_from(&reply(untrusted), &mixer), "{untrusted:?}");
         }
     }
 
