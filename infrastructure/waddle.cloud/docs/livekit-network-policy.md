@@ -28,6 +28,15 @@ relay range, metrics namespace and webhook destination.
   way to the sentinels (#1535). That store brings its own policy,
   `<release>-store-policy`, described in the
   [chart README](../charts/livekit-sfu/README.md#connect-to-it).
+- Setting `coturn.enabled` requires `networkPolicy.enabled`. The chart adds
+  a `<release>-turn` policy that selects the release's coturn pods.
+  It permits TCP from the Gateway ingress and nodes to
+  `coturn.tlsContainerPort`, and UDP from nodes and `world` to `coturn.udpPort`.
+  The coturn and SFU policies allow UDP from coturn to this release's RTC
+  UDP port and from the SFU to the release's coturn relay range. When the RTC
+  NodePort is enabled, coturn can also send UDP to node identities on that
+  RTC port. Coturn limits relay peers to `coturn.peerIP`. See the
+  [chart README](../charts/livekit-sfu/README.md#coturn).
 - Embedded TURN forwards media to the advertised RTC candidate over UDP,
   including for a client connected over TURN/TLS. When that candidate is a
   NodePort, the policy permits egress to `host` and `remote-node` only on

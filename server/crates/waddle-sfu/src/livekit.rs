@@ -1419,7 +1419,18 @@ impl LiveKitTeardownExecutor {
         if intent.binding_id.is_some() && live.binding_id.is_none() {
             return finish(TeardownExecution::Occupied, "binding_unattributed");
         }
-        if live.binding_id != intent.binding_id {
+        // An observed revocation names a specific participant in a proved
+        // room. The SID below must still match before removal.
+        let exact_revocation = intent.room_sid.is_some()
+            && matches!(
+                intent.target,
+                TeardownTargetLite::RemovedParticipant {
+                    cause: ParticipantRemovalCause::ObservedRevokedCredential,
+                    participant_sid: Some(_),
+                    ..
+                }
+            );
+        if live.binding_id != intent.binding_id && !exact_revocation {
             return finish(
                 TeardownExecution::StaleGeneration,
                 "binding_unattributed_or_changed",
@@ -4598,6 +4609,17 @@ impl SfuService for LiveKitSfu {
             })
             .map(|(identity, _)| identity.clone())
             .collect()
+    }
+
+    fn may_join_media(&self, call_id: &CallId, identity: &Identity) -> bool {
+        self.direct_call_parties(call_id).contains(identity)
+            && (self.participant_last_minted_at(call_id, identity).is_some()
+                || self.calls.get(call_id).is_some_and(|entry| {
+                    entry
+                        .participants
+                        .get(identity)
+                        .is_some_and(|participant| participant.participant_sid.is_some())
+                }))
     }
 
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool {

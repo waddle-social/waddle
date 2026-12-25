@@ -41,7 +41,12 @@ use crate::xep0050_call_mute_all_ws::{assert_error, execute};
 
 #[derive(Default)]
 pub(super) struct MuteAdmin {
-    occupancy: Mutex<Vec<waddle_sfu::LiveParticipant>>,
+    pub(super) occupancy: Mutex<Vec<waddle_sfu::LiveParticipant>>,
+    pub(super) room_sid: Mutex<Option<waddle_sfu::RoomSid>>,
+    pub(super) foreign: AtomicUsize,
+    pub(super) removals: Mutex<Vec<Identity>>,
+    pub(super) grant_updates: Mutex<Vec<Identity>>,
+    pub(super) grant_updated: Notify,
     pub(super) inventory: Mutex<Vec<ParticipantPublications>>,
     pub(super) inventory_reads: AtomicUsize,
     fail_listing: AtomicBool,
@@ -68,15 +73,24 @@ impl LiveKitAdmin for MuteAdmin {
     fn list_rooms(&self, _: AdminCallSite) -> AdminFuture<'_, Vec<ListedRoom>> {
         Box::pin(async {
             let participants = self.occupancy.lock().expect("occupancy");
-            if participants.is_empty() {
+            let foreign = self.foreign.load(Ordering::Relaxed);
+            if participants.is_empty() && foreign == 0 {
                 return Ok(Vec::new());
             }
             Ok(vec![ListedRoom {
                 name: waddle_sfu::ListedRoomName::Waddle(
                     CallId::try_new(room().as_str()).expect("room"),
                 ),
-                sid: Some(waddle_sfu::RoomSid::try_new("RM_removal").expect("room SID")),
-                num_participants: Some(participants.len() as u64),
+                sid: Some(
+                    self.room_sid
+                        .lock()
+                        .expect("room SID")
+                        .clone()
+                        .unwrap_or_else(|| {
+                            waddle_sfu::RoomSid::try_new("RM_removal").expect("room SID")
+                        }),
+                ),
+                num_participants: Some((participants.len() + foreign) as u64),
             }])
         })
     }
@@ -88,6 +102,10 @@ impl LiveKitAdmin for MuteAdmin {
         identity: &'a Identity,
     ) -> AdminFuture<'a, ()> {
         Box::pin(async move {
+            self.removals
+                .lock()
+                .expect("removals")
+                .push(identity.clone());
             self.occupancy
                 .lock()
                 .expect("occupancy")
@@ -104,10 +122,17 @@ impl LiveKitAdmin for MuteAdmin {
         &'a self,
         _: AdminCallSite,
         _: &'a CallId,
-        _: &'a Identity,
+        identity: &'a Identity,
         _: waddle_sfu::MediaCapabilities,
     ) -> AdminFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            self.grant_updates
+                .lock()
+                .expect("grant updates")
+                .push(identity.clone());
+            self.grant_updated.notify_one();
+            Ok(())
+        })
     }
 
     fn room_occupancy<'a>(
@@ -118,7 +143,7 @@ impl LiveKitAdmin for MuteAdmin {
         Box::pin(async {
             Ok(RoomOccupancy {
                 waddle: self.occupancy.lock().expect("occupancy").clone(),
-                foreign: 0,
+                foreign: self.foreign.load(Ordering::Relaxed),
             })
         })
     }
@@ -552,7 +577,7 @@ pub(super) fn completion_note(reply: Iq) -> Note {
     result.notes.into_iter().next().expect("completion note")
 }
 
-async fn live_mute_fixture() -> (Fixture, WsXmppClient, Arc<MuteAdmin>, CallBinding) {
+pub(super) async fn live_mute_fixture() -> (Fixture, WsXmppClient, Arc<MuteAdmin>, CallBinding) {
     let endpoint =
         WebsocketUrl::try_new(PROVIDER_URL.parse().expect("shared URL")).expect("endpoint");
     let key = ApiKey::new("fixture-shared-mute-key");

@@ -98,6 +98,7 @@ pub fn call_features() -> Vec<Feature> {
 pub fn calls_mixer_features() -> Vec<Feature> {
     vec![
         Feature::disco_info(),
+        Feature::ext_disco(),
         Feature::muji(),
         Feature::coin(),
         Feature::jingle(),

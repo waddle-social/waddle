@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"net"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -107,5 +108,20 @@ func TestUDPRoundTripperTimesOutWhenUnreachable(t *testing.T) {
 	// 203.0.113.0/24 (TEST-NET-3) is reserved and unrouted, so nothing replies.
 	if _, err := turnprobe.Probe(udpRoundTripper("203.0.113.1:30478", 200*time.Millisecond)); err == nil {
 		t.Fatal("expected timeout error for unreachable address, got nil")
+	}
+}
+
+func TestVerifyTurnAllocateOnlyRequiresPeer(t *testing.T) {
+	flag := verifyTurnUDPCmd.Flags().Lookup("allocate-only")
+	if flag == nil {
+		t.Fatal("verify-turn-udp has no --allocate-only flag")
+	}
+	if err := flag.Value.Set("true"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = flag.Value.Set("false") })
+	err := runVerifyTurnUDP(verifyTurnUDPCmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "--allocate-only requires --peer") {
+		t.Fatalf("expected missing peer error, got %v", err)
 	}
 }

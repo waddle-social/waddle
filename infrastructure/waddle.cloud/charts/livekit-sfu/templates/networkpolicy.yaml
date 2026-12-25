@@ -1,6 +1,7 @@
 {{- if .Values.networkPolicy.enabled -}}
 {{- $rtc := .Values.livekit.rtc -}}
 {{- $turn := .Values.livekit.turn -}}
+{{- $embedded := include "livekit-sfu.embeddedTurnEnabled" . -}}
 {{- $webhooks := list -}}
 {{- $external := false -}}
 {{- if .Values.webhook.enabled -}}
@@ -46,7 +47,7 @@ spec:
         - ports:
             - port: {{ .Values.livekit.port | quote }}
               protocol: TCP
-            {{- if and $turn.enabled $turn.tls_port }}
+            {{- if and $embedded $turn.tls_port }}
             - port: {{ $turn.tls_port | quote }}
               protocol: TCP
             {{- end }}
@@ -54,10 +55,20 @@ spec:
       toPorts:
         - ports:
             {{- include "livekit-sfu.rtcPorts" . | trim | nindent 12 }}
-            {{- if and $turn.enabled $turn.udp_port }}
+            {{- if and $embedded $turn.udp_port }}
             - port: {{ $turn.udp_port | quote }}
               protocol: UDP
             {{- end }}
+    {{- if include "livekit-sfu.coturnEnabled" . }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- include "livekit-sfu.coturn.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ $rtc.udp_port | quote }}
+              protocol: UDP
+    {{- end }}
   egress:
     - toEndpoints:
         - matchLabels:
@@ -103,7 +114,18 @@ spec:
             - port: {{ . | quote }}
               protocol: TCP
     {{- end }}
-    {{- if and $turn.enabled .Values.nodePorts.rtc.enabled $rtc.udp_port }}
+    {{- if include "livekit-sfu.coturnEnabled" . }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace | quote }}
+            {{- include "livekit-sfu.coturn.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.coturn.relayPortMin | quote }}
+              endPort: {{ .Values.coturn.relayPortMax }}
+              protocol: UDP
+    {{- end }}
+    {{- if and $embedded .Values.nodePorts.rtc.enabled $rtc.udp_port }}
     # Embedded TURN sends UDP to the advertised RTC peer on the node's
     # public IP. This hop can carry a node identity even for TURN/TLS.
     - toEntities: [host, remote-node]
@@ -116,7 +138,7 @@ spec:
       toPorts:
         - ports:
             {{- include "livekit-sfu.rtcPorts" . | trim | nindent 12 }}
-            {{- if $turn.enabled }}
+            {{- if $embedded }}
             - port: {{ $turn.relay_range_start | quote }}
               endPort: {{ $turn.relay_range_end }}
               protocol: UDP
