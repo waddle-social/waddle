@@ -1,4 +1,5 @@
 import type { CallEvent } from "@/lib/calls/types";
+import type { ApplicationCondition } from "./stanza-error-context";
 
 export interface WasmMessageRejection {
   stanza_id: string;
@@ -9,7 +10,7 @@ export interface WasmMessageRejection {
     condition: string;
     text?: string | null;
     /** The application-specific condition beside the defined one (RFC 6120 §8.3.4). */
-    application_condition?: { namespace: string; name: string } | null;
+    application_condition?: ApplicationCondition | null;
   };
 }
 
@@ -348,6 +349,8 @@ export interface WasmPresence {
   error_type?: string;
   /** Server-provided `<text/>` of the error, absent when none. */
   error_text?: string;
+  /** Application-specific condition beside the defined one, absent when none. */
+  application_condition?: ApplicationCondition;
 }
 
 /**

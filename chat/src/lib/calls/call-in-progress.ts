@@ -1,7 +1,9 @@
-import { computed } from "nanostores";
+import { atom, computed } from "nanostores";
 import { isBusy } from "./call-activity-dock";
 import { $callState } from "./call-store";
-import { $startingRoomCalls } from "./muc-call-actions";
+
+// Joining the room can take place before the call enters muc-pending.
+export const $startingRoomCalls = atom(0);
 
 /** Replacing this document would interrupt a call or the attempt to join one. */
 export const $callInProgress = computed(

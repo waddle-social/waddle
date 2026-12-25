@@ -8,7 +8,8 @@ Status: The server slices are implemented. The gate applies to room-call starts,
 joins, rejoins, token publication, Muji markers, and SFU join reports. Bound
 accounts can knock, withdraw, and read their wait with durable limits and expiry.
 Moderators can admit or deny a wait. The server sends personal notices, times
-out waits, and resumes delivery after a restart. Web controls are pending.
+out waits, and resumes delivery after a restart. The web client has the controls
+to knock and to answer (see [Web client](#web-client)); native clients do not yet.
 
 ## Who is held
 
@@ -211,7 +212,26 @@ Kind `call`, in the owning tenant's trail, committed with the change:
 `knock_expired` and `knock_withdrawn`. A wait that ends with its call is told by
 the end of the call.
 
+## Web client
+
+- **Knocking (#1563).** A join refused with `<knock-required/>`, by the marker's
+  presence error or by the Jingle request, knocks by itself. The marker's refusal
+  carries that condition in place of `<update-rejected/>`, and clients read it as a
+  refused update, never as a refused room join.
+- `admission-granted` starts an ordinary join, without moving the person to the
+  room. During another call, or long after the wait ran
+  out, the client offers the join instead.
+- After a reconnect or a reload the client reads its knock. If it still waits, it
+  knocks again, which moves the wait to the new connection. If the room refuses
+  that, as while the call is locked, the wait goes on and the client looks again
+  every 30 seconds. It also reads the knock when the wait should have run out and
+  no notice came.
+- **Answering (#1562).** The list is built from `knock-waiting` and `knock-closed`,
+  and is shown only while the room gives the device the role `moderator`. It is
+  hidden while nobody is in the call, and emptied on a new session, after which the
+  rooms tell it again.
+  An answer runs the command and picks the option whose label is the account.
+
 ## Before the gate ships
 
-- Ship the web controls to knock (#1563) and to admit (#1562).
 - Count rooms in use in production without a `channels` row and give them one.

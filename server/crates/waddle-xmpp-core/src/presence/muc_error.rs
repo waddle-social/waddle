@@ -5,6 +5,8 @@
 use minidom::Element;
 use serde::Serialize;
 
+use crate::waddle_call_admission::{KNOCK_REQUIRED, NS_CALL_ADMISSION};
+
 const NS: &str = "urn:waddle:muc:0";
 const JOIN: &str = "join-rejected";
 const UPDATE: &str = "update-rejected";
@@ -26,7 +28,9 @@ impl MucPresenceErrorKind {
     pub fn from_condition(namespace: &str, name: &str) -> Option<Self> {
         match (namespace, name) {
             (NS, JOIN) => Some(Self::Join),
-            (NS, UPDATE) => Some(Self::Update),
+            // An error carries one application condition. The waiting room's
+            // own one takes that place, and only a call marker gets it.
+            (NS, UPDATE) | (NS_CALL_ADMISSION, KNOCK_REQUIRED) => Some(Self::Update),
             _ => None,
         }
     }

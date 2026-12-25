@@ -21,6 +21,7 @@ pub mod roster;
 pub mod stanza;
 pub mod sync;
 pub mod types;
+pub mod waddle_call_admission;
 pub mod waddle_call_lifecycle;
 pub mod waddle_call_notice;
 pub mod waddle_call_token;

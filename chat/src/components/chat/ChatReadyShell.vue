@@ -25,6 +25,9 @@ import {
   resumeDmCallActivity,
 } from "@/lib/calls/dm-call-actions";
 import { leaveRetainedMucCallAction, startMucCallAction } from "@/lib/calls/muc-call-actions";
+import { restoreCallWait } from "@/lib/calls/call-wait";
+import CallWaitCard from "@/components/calls/CallWaitCard.vue";
+import CallWaitingList from "@/components/calls/CallWaitingList.vue";
 import {
   $mucCallTerminatePendingSessions,
   hydrateMucCallTerminatePendingSessions,
@@ -545,16 +548,16 @@ function joinChannelCallFromActivity(channelId: string | null, roomJid: string, 
   } else {
     void selectChannelByRoomJid(roomJid);
   }
-  joinRoomCallFromActivity(roomJid, media);
+  void joinRoomCallFromActivity(roomJid, media);
 }
 
 function joinGroupDmCallFromActivity(roomJid: string, media: CallMedia): void {
   ui.activeCommunitySurface.value = null;
-  joinRoomCallFromActivity(roomJid, media, () => selectGroupDm(roomJid));
+  void joinRoomCallFromActivity(roomJid, media, () => selectGroupDm(roomJid));
 }
 
-function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?: () => Promise<boolean>): void {
-  void startMucCallAction({
+function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?: () => Promise<boolean>): Promise<boolean> {
+  return startMucCallAction({
     roomJid,
     media,
     selectRoom,
@@ -570,6 +573,20 @@ function joinRoomCallFromActivity(roomJid: string, media: CallMedia, selectRoom?
       await getClientJoiner()?.(roomJid);
     },
   });
+}
+
+// A reload does not lose our place in a call's waiting room.
+onMounted(() => restoreCallWait({
+  getTransport: () => connectionStore.client?.callCommandTransport() ?? null,
+  getSelfFullJid,
+}, joinRoomCallFromActivity));
+
+/** A call's room as the waiting-room cards name it. */
+function callRoomLabel(roomJid: string): string {
+  const key = bareJidKey(roomJid);
+  const channel = waddles.channels.value.find((candidate) => candidate.jid && bareJidKey(candidate.jid) === key);
+  if (channel) return `#${channel.name}`;
+  return groupDmConversations.value.find((group) => bareJidKey(group.roomJid) === key)?.name ?? jidLocalpart(roomJid);
 }
 
 function leaveRetainedChannelCall(roomJid: string): void {
@@ -1453,5 +1470,7 @@ async function joinActiveRoomWithPassword(password: string) {
     </CommunityShell>
 
     <ChatAppModals :controller="controller" />
+    <CallWaitCard :room-label="callRoomLabel" />
+    <CallWaitingList :room-label="callRoomLabel" />
   </div>
 </template>

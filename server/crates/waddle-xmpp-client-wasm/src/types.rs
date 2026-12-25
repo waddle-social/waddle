@@ -849,6 +849,19 @@ pub struct WaddlePresence {
     /// Server-provided `<text/>` of the error, omitted when absent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_text: Option<String>,
+    /// Application-specific condition beside the defined one (RFC 6120
+    /// §8.3.4), omitted when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_condition: Option<WaddleApplicationCondition>,
+}
+
+/// An application-specific error condition, named by its element.
+#[derive(Debug, Serialize)]
+pub struct WaddleApplicationCondition {
+    /// Namespace of the condition element.
+    pub namespace: String,
+    /// Local name of the condition element.
+    pub name: String,
 }
 
 /// Group-call preparation, participation, and media state from occupant presence.
