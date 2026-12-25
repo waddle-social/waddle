@@ -4,10 +4,12 @@ import { $callState, clearCallState } from "../src/lib/calls/call-store";
 import { $callLockOffer, $callLockPending, rediscoverOnRoomSettingsChange, resetMuteAllState } from "../src/lib/calls/call-mute-all";
 import { $removeOffered } from "../src/lib/calls/call-remove";
 import { $raiseOffer } from "../src/lib/calls/call-waiting-room-raise";
+import { isForumChannel } from "../src/lib/channel-types";
 import { BrowserXmppClient } from "../src/lib/xmpp-client";
 import type { WasmMessage } from "../src/lib/xmpp/wasm-types";
 import { useWaddleDirectory } from "../src/waddles/directory";
 import { discoInfoXml, withFakeDomParser } from "./helpers/disco-xml";
+import { browserClientOver } from "./helpers/browser-client";
 import { installMockBrowserGlobals } from "./helpers/mock-browser-storage";
 
 installMockBrowserGlobals();
@@ -79,24 +81,24 @@ describe("what the rooms list does with it (#3782)", () => {
     run: (w: ReturnType<typeof useWaddleDirectory>, changed: (roomJid: string) => void) => Promise<void>,
   ) {
     await withFakeDomParser(async () => {
-      let changed: (roomJid: string) => void = () => { throw new Error("nobody listens"); };
       const room = (id: string, jid: string, position: number) => ({
         id, name: id, jid, channelType: "text", position, pinPermission: "admins-only", waitingRoom: "outsiders",
       });
-      const client = {
+      let changed: (roomJid: string) => void = () => { throw new Error("nobody listens"); };
+      const client = browserClientOver({
+        send_raw_iq: async (xml) => answers(/ to="([^"]+)"/.exec(xml)?.[1] ?? ""),
+      }, {
         listRoomMembers: mock(async () => []),
         listRoomBots: mock(async () => []),
         discoverTopology: mock(async () => ({
           spaces: [],
           rooms: [room("general", ROOM, 0), room("random", OTHER_ROOM, 1)],
         })),
-        agent: null,
         onRoomSettingsChanged(hook: (roomJid: string) => void) {
           changed = hook;
           return () => {};
         },
-        send_raw_iq: async (xml: string) => answers(/ to="([^"]+)"/.exec(xml)?.[1] ?? ""),
-      } as unknown as BrowserXmppClient;
+      });
       const w = useWaddleDirectory(ref(client), ref(null), String, ref(""), () => {});
       await w.loadStructure("general");
       await run(w, changed);
@@ -121,6 +123,19 @@ describe("what the rooms list does with it (#3782)", () => {
       expect(channel(w, "random")).toMatchObject({ pinPermission: "anyone", waitingRoom: "off" });
       expect(w.currentChannel.value).toMatchObject({ pinPermission: "admins-only", waitingRoom: "outsiders" });
     }));
+
+  test("a room turned into a forum, or back, is used as one", async () => {
+    let features = ["urn:xmpp:forums:0"];
+    await listed(() => discoInfoXml({ features }), async (w, changed) => {
+      changed(ROOM);
+      await settled();
+      expect(isForumChannel(w.currentChannel.value)).toBe(true);
+      features = [];
+      changed(ROOM);
+      await settled();
+      expect(isForumChannel(w.currentChannel.value)).toBe(false);
+    });
+  });
 
   test("an open settings form keeps what the user typed", () =>
     listed(() => info("everyone", "anyone"), async (w, changed) => {

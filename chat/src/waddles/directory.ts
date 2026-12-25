@@ -821,14 +821,14 @@ export function useWaddleDirectory(
       return false;
     }
     const client = xmppClient.value;
-    if (!client) {
+    if (!client?.agent) {
       actionError.value = "XMPP session is not ready.";
       return false;
     }
     isSubmitting.value = true;
     try {
       client.assertRoomIdAvailable?.(channel.id);
-      await configureMucRoom(client, channel.jid, {
+      await configureMucRoom(client.agent, channel.jid, {
         name: editChannelForm.value.name.trim(),
         description: editChannelForm.value.description.trim(),
         pinPermission: editChannelForm.value.pinPermission,
@@ -885,11 +885,11 @@ export function useWaddleDirectory(
   async function loadChannelAccessSettings(): Promise<void> {
     const generation = clientGeneration;
     const channel = currentChannel.value;
-    const client = xmppClient.value;
+    const agent = xmppClient.value?.agent;
     channelAccessError.value = "";
-    if (!channel?.jid || !client) return;
+    if (!channel?.jid || !agent) return;
     try {
-      const access = await fetchMucRoomAccess(client, channel.jid);
+      const access = await fetchMucRoomAccess(agent, channel.jid);
       if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
       editChannelForm.value = { ...editChannelForm.value, waitingRoom: access.waitingRoom, newWaitingRoom: undefined };
       if (access.isPublic === null) return;
@@ -915,21 +915,21 @@ export function useWaddleDirectory(
 
   /** Read what a listed room publishes about its settings again: the open room's, or `roomJid`'s. */
   async function refreshRoomSettings(roomJid = currentChannel.value?.jid): Promise<void> {
-    const client = xmppClient.value;
-    if (!roomJid || !client) return;
+    const agent = xmppClient.value?.agent;
+    if (!roomJid || !agent) return;
     const generation = clientGeneration;
     const key = bareJidKey(roomJid);
     const read = (settingsReads.get(key) ?? 0) + 1;
     settingsReads.set(key, read);
-    const settings = await discoverRoomSettings(client, roomJid);
+    const settings = await discoverRoomSettings(agent, roomJid);
     // A later change of the same room has its own read under way.
     if (!settings || generation !== clientGeneration || settingsReads.get(key) !== read) return;
-    const { features, ...rest } = settings;
+    const { features, channelType, ...rest } = settings;
     for (const channel of channels.value) {
       if (!channel.jid || bareJidKey(channel.jid) !== key) continue;
       // Set in place: a new channel object would reset the settings form.
       // What a room on another server supports is learned when it is joined.
-      Object.assign(channel, rest, features && !channel.remoteHost ? { features } : {});
+      Object.assign(channel, rest, { channel_type: channelType }, features && !channel.remoteHost ? { features } : {});
     }
     for (const group of groupDms.value) {
       if (bareJidKey(group.roomJid) === key) group.pinPermission = settings.pinPermission;

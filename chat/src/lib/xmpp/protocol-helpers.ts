@@ -15,6 +15,8 @@ const NS_PUBSUB_NODE_CONFIG = "http://jabber.org/protocol/pubsub#node_config";
 
 type HybridClient = Partial<WaddleClient> & {
   send_raw_iq?: (xml: string) => Promise<string>;
+  /** `BrowserXmppClient` sends no raw IQ: pass its `agent`. */
+  agent?: never;
 };
 
 export const FIELD_PIN_PERMISSION = "{urn:waddle:roomconfig}pinpermission";
