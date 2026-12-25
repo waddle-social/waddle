@@ -957,6 +957,35 @@ async fn a_moderator_in_the_room_hears_a_wait_once_no_moderator_is_in_the_call()
         assert_no_admission_notice(&mut host.0),
         assert_no_admission_notice(&mut moderator)
     );
+
+    // Whoever heard of the wait hears its end, also with a moderator in the
+    // call again.
+    join_call(&mut host.0, "host-again").await;
+    answer(&mut host.0, NS_CALL_DENY, BOB).await;
+    pass(&visit.fixture).await;
+    closed(&mut host.0, "denied").await;
+    closed(&mut moderator, "denied").await;
+    pass(&visit.fixture).await;
+    tokio::join!(
+        assert_no_admission_notice(&mut host.0),
+        assert_no_admission_notice(&mut moderator)
+    );
+}
+
+#[tokio::test]
+async fn a_moderator_who_entered_during_a_wait_hears_that_it_ended() {
+    let (visit, mut host) = live().await;
+    let mut bob = visit.visitor("bob").await;
+    status(&ask(&mut bob, "set", "knock").await, "waiting");
+    set_affiliation(&mut host, "moderator@example.com", Affiliation::Admin).await;
+    let mut moderator = visit.fixture.client("moderator").await;
+    join_room(&mut moderator, "moderator").await;
+    pass(&visit.fixture).await;
+    waiting(&mut moderator).await;
+    let reply = ask(&mut bob, "set", "withdraw").await;
+    assert_eq!(reply.attr("type"), Some("result"));
+    pass(&visit.fixture).await;
+    closed(&mut moderator, "withdrawn").await;
 }
 
 #[tokio::test]
@@ -969,6 +998,7 @@ async fn a_moderator_who_joins_the_call_hears_an_open_wait() {
     status(&ask(&mut bob, "set", "knock").await, "waiting");
     pass(&visit.fixture).await;
     waiting(&mut host.0).await;
+    assert_no_admission_notice(&mut moderator).await;
 
     join_call(&mut moderator, "moderator").await;
     pass(&visit.fixture).await;

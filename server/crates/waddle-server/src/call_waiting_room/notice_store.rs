@@ -22,6 +22,17 @@ pub(super) struct Version {
     oldest: Option<i64>,
 }
 
+impl Version {
+    /// Whether both are states of one wait: a new wait moves its starts.
+    pub(super) fn same_wait(&self, other: &Self) -> bool {
+        self.binding == other.binding
+            && self.account == other.account
+            && self.last == other.last
+            && self.previous == other.previous
+            && self.oldest == other.oldest
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Waiter {
     pub(super) notice: WaiterNotice,

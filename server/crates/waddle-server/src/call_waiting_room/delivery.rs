@@ -10,7 +10,7 @@ use waddle_xmpp::muc::room_registry_actor::{CheckRoomActorClaim, GetRoom};
 use waddle_xmpp::muc::MucRoom;
 use waddle_xmpp::{Affiliation, Role};
 use waddle_xmpp_core::OccupancySessionGeneration;
-use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
+use xmpp_parsers::stanza_error::DefinedCondition;
 
 use super::expiry;
 use super::notice_store::{self as store, Due, Owed, Version, NOTICE_MS};
@@ -123,13 +123,18 @@ impl NoticeDelivery {
         let cutoff = now - NOTICE_MS;
         pass.waiter_sent
             .retain(|(version, _, _)| version.changed > cutoff);
+        // Who heard of a wait is to hear its end, which is owed after it.
         pass.moderator_sent
-            .retain(|(version, _), _| version.changed > cutoff);
-        self.joined.lock().await.retain(|join| join.at > cutoff);
+            .retain(|(version, _), _| version.changed > cutoff - NOTICE_MS);
         let mut rooms: HashMap<BareJid, Vec<Version>> = HashMap::new();
         for (room, wait) in store::open_waits(db, now).await? {
             rooms.entry(room).or_default().push(wait);
         }
+        // A wait that this pass did not see began later than an older join.
+        self.joined
+            .lock()
+            .await
+            .retain(|join| join.at >= now || (join.at > cutoff && rooms.contains_key(&join.room)));
         for (room, waits) in rooms {
             let joined = self.joined_in(&room).await;
             if let Err(error) = pass
@@ -192,7 +197,7 @@ impl DeliveryPass {
         room: &BareJid,
         device: &FullJid,
     ) -> Result<AccountStanding, NoStanding> {
-        if self.silent.contains(room) {
+        if self.snapshot(state, room).await.is_err() {
             return Err(NoStanding::Unreadable);
         }
         let resolver = &state.deps.app_state.tenant_resolver;
@@ -203,12 +208,7 @@ impl DeliveryPass {
                 DefinedCondition::Forbidden | DefinedCondition::RegistrationRequired => {
                     NoStanding::Barred
                 }
-                _ => {
-                    if refusal.type_ == ErrorType::Wait {
-                        self.silent.insert(room.clone());
-                    }
-                    NoStanding::Unreadable
-                }
+                _ => NoStanding::Unreadable,
             })
     }
 
@@ -306,16 +306,35 @@ impl DeliveryPass {
             else {
                 return Ok(());
             };
+            let complete = moderators.complete;
+            let recipients = self.who_heard(&version, moderators);
             let told = self
-                .tell(state, db, room, &version, kind, moderators.to_tell)
+                .tell(state, db, room, &version, kind, recipients)
                 .await?;
-            if !told || !moderators.complete {
+            if !told || !complete {
                 return Ok(());
             }
         }
         store::clear(db, version.clone(), None, Some(kind)).await?;
         self.moderator_sent.remove(&(version, kind));
         Ok(())
+    }
+
+    /// The moderators to tell that the wait of `version` ended: those that a
+    /// knock is for now, and those that heard of this one.
+    fn who_heard(&self, version: &Version, moderators: Moderators) -> Vec<Device> {
+        let heard: HashSet<&FullJid> = self
+            .moderator_sent
+            .iter()
+            .filter(|((wait, kind), _)| {
+                *kind == ModeratorNotice::Waiting && wait.same_wait(version)
+            })
+            .flat_map(|(_, devices)| devices.iter().map(|device| &device.jid))
+            .collect();
+        let Moderators { all, to_tell, .. } = moderators;
+        all.into_iter()
+            .filter(|device| to_tell.contains(device) || heard.contains(&device.jid))
+            .collect()
     }
 
     /// Tell who waits in `room` to its moderators that do not know yet: those

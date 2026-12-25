@@ -142,7 +142,7 @@ Personal notices (`urn:waddle:call-notice:0`), sent from the room's bare JID.
 | Code | To | When |
 | --- | --- | --- |
 | `knock-waiting` | Moderators in the call; if there are none, moderators in the room | Somebody starts to wait. Value `account` |
-| `knock-closed` | The same | A wait ended. Values `account` and `outcome` |
+| `knock-closed` | The same, and moderators who heard of the wait | A wait ended. Values `account` and `outcome` |
 | `admission-waiting` | The device that waits | It starts to wait |
 | `admission-granted` | The device that waits | A moderator admitted it |
 | `admission-denied` | The device that waits | A moderator denied it |
@@ -152,14 +152,15 @@ Personal notices (`urn:waddle:call-notice:0`), sent from the room's bare JID.
 These moderators are looked up for as long as the person waits. If the last
 moderator leaves the call, those in the room are told. A moderator who joins the
 call or enters the room while somebody waits is told as well. Nobody is told twice.
-Somebody the room refuses meanwhile, by a ban for example, is sent nothing more. The body of
+Somebody the room refuses meanwhile, by a ban for example, is sent nothing more.
+If the room cannot be read, as after a restart, the notice is sent. The body of
 `admission-unanswered` says that nobody was available. If the person is no longer
 held when the knock times out, because the level or its role changed, it gets
 `admission-granted` instead. That is not an admission: if the level is raised
-before the person joins, the person has to knock again. In a locked call, or after a removal, it gets
-`admission-unanswered` whatever the level is. The same two notices, `admission-granted` and
-`knock-closed`, are owed when the account passes the gate from another device
-while it waits.
+before the person joins, the person has to knock again. In a locked call, or
+after a removal, it gets `admission-unanswered` whatever the level is. The same
+two notices, `admission-granted` and `knock-closed`, are owed when the account
+passes the gate from another device while it waits.
 
 An owed notice is tried until it is delivered or 5 minutes have passed.
 
