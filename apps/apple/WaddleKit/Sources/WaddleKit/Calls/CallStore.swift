@@ -181,6 +181,7 @@ import Observation
                     } catch let refusal as CallRelayRefusal {
                         return .failure(refusal)
                     } catch {
+                        // Media then keeps the servers LiveKit names itself.
                         return .success([])
                     }
                 },

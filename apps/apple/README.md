@@ -131,8 +131,9 @@ symbols passes a lower `precision`.
 
 `Waddle/Calls/LiveKitCallMediaController.swift` joins the SFU room named by the
 credentials in the Jingle transport and publishes the microphone and camera.
-WaddleKit checks the token's grant and maps the server's XEP-0215 services to
-ICE servers before it connects; it never imports the SDK.
+WaddleKit checks the token's grant and maps the XEP-0215 services of the
+call's own mixer to ICE servers before it connects; a mixer that refuses them
+ends the call. It never imports the SDK.
 
 `Features/Calls/CallDock.swift` is the call surface on every platform: a
 card above the signed-in shell, from the first ring to the reason the call
