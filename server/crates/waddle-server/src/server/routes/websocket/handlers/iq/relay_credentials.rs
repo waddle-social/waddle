@@ -66,11 +66,12 @@ async fn issue(
     let router = manager.router();
     let identity = Identity::from_jid(sender.clone());
     // The registry drops a resource as soon as it hangs up, leaves or is
-    // displaced, and is filled again from the SFU after a restart.
-    let in_call = |admission: &RelayAdmission| {
+    // displaced, and is filled again from the SFU after a restart. A 1:1
+    // caller is admitted at once but may join only after the accept.
+    let may_join = |admission: &RelayAdmission| {
         router
             .with_binding_service(&admission.call, admission.binding, |sfu| {
-                sfu.direct_call_parties(&admission.call).contains(&identity)
+                sfu.may_join_media(&admission.call, &identity)
             })
             .unwrap_or(false)
     };
@@ -85,7 +86,7 @@ async fn issue(
             ))
         })?
         .into_iter()
-        .find(in_call)
+        .find(may_join)
         .ok_or_else(|| {
             Box::new(forbidden_iq_error(
                 "No active call admission at this mixer.",

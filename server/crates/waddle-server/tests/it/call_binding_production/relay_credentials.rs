@@ -13,6 +13,7 @@ use waddle_sfu::{
     TurnHost, TurnSharedSecret,
 };
 use waddle_xmpp::disco::DISCO_INFO_NS;
+use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
 use waddle_xmpp::xep::xep0215::NS_EXT_DISCO;
 use xmpp_parsers::iq::Iq;
@@ -297,7 +298,7 @@ async fn stun_only_requests_need_an_admission_and_share_the_turn_budget() {
     let limited = alice.iq("get", MIXER, "stun-limited", stun).await;
     assert_eq!(condition(&limited), Some("policy-violation"), "{limited:?}");
     let error = limited
-        .get_child("error", "jabber:client")
+        .get_child("error", JABBER_CLIENT)
         .expect("stanza error");
     assert_eq!(error.attr("type"), Some("cancel"));
 }
@@ -379,7 +380,7 @@ fn expiry(service: &Element) -> i64 {
 }
 
 #[tokio::test]
-async fn both_direct_call_parties_get_turn_from_their_mixer() {
+async fn a_direct_caller_gets_turn_only_once_the_call_is_accepted() {
     let visit = Visit::start(&owner(true, true)).await;
     let mut alice = Client(visit.fixture.client("alice").await);
     let mut bob = Client(visit.fixture.client("bob").await);
@@ -395,6 +396,10 @@ async fn both_direct_call_parties_get_turn_from_their_mixer() {
         "session-initiate",
     )
     .await;
+    // The invitation carries Bob's join token. Alice has none yet.
+    assert_forbidden(&services(&mut alice, MIXER).await);
+    assert_shared_turn(&services(&mut bob, MIXER).await);
+
     send_direct_jingle(
         &mut bob,
         &mut alice,

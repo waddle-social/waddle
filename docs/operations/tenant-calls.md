@@ -291,10 +291,11 @@ started it.
 
 The mixer uses the requesting resource's latest admission to a live call
 at that tenant. Clients can ask after session acceptance, before connecting
-to LiveKit, and renew while their admission is active. In a 1:1 call both
-parties can ask from the moment the call is placed. A resource that was never
-admitted, hung up, left or was removed receives `forbidden`, including for
-STUN-only requests.
+to LiveKit, and renew while their admission is active. Relay credentials never
+come before the join token. In a 1:1 call the person called can ask once the
+invitation arrives, and the caller once the call is accepted. A resource that
+was never admitted, has no join token yet, hung up, left or was removed
+receives `forbidden`, including for STUN-only requests.
 
 After a server restart, a participant that is still connected receives
 `forbidden` until the server has read the call from the SFU again. Ask again
