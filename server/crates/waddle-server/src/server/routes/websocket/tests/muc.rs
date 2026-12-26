@@ -5573,6 +5573,9 @@ fn empty_muji() -> waddle_xmpp::xep::xep0272::Muji {
 
 #[derive(Default)]
 struct RecordingSfu {
+    /// LiveKit has every occupant in the call, whether or not a test
+    /// registered it.
+    everyone_joined: bool,
     occupant_sessions: std::sync::Mutex<
         std::collections::HashMap<
             (waddle_sfu::CallId, waddle_sfu::Identity),
@@ -5591,6 +5594,13 @@ struct RecordingSfu {
 }
 
 impl RecordingSfu {
+    fn with_everyone_joined() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            everyone_joined: true,
+            ..Self::default()
+        })
+    }
+
     fn snapshot(&self) -> Vec<(waddle_sfu::CallId, waddle_sfu::Identity)> {
         self.calls.lock().expect("recording lock").clone()
     }
@@ -5645,6 +5655,16 @@ impl waddle_sfu::SfuService for RecordingSfu {
             .lock()
             .expect("recording lock")
             .contains_key(&(call_id.clone(), identity.clone()))
+    }
+
+    fn has_joined(
+        &self,
+        call_id: &waddle_sfu::CallId,
+        identity: &waddle_sfu::Identity,
+        occupant: waddle_xmpp_core::OccupancySessionGeneration,
+    ) -> bool {
+        self.everyone_joined
+            || self.participant_occupant_session(call_id, identity) == Some(occupant)
     }
 
     fn participant_occupant_session(
@@ -6103,7 +6123,7 @@ async fn empty_muji_presence_unregisters_the_sfu_participant() {
 
 #[tokio::test]
 async fn empty_muji_presence_ends_the_active_call_thread() {
-    let recorder = std::sync::Arc::new(RecordingSfu::default());
+    let recorder = RecordingSfu::with_everyone_joined();
     let state = state_with_recording_sfu(std::sync::Arc::clone(&recorder)).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "presence-clear-ended@muc.example.com"
@@ -6328,7 +6348,7 @@ async fn active_muji_presence_without_an_sfu_for_the_rooms_tenant_does_not_regis
 
 #[tokio::test]
 async fn active_muji_presence_with_sfu_registers_call_thread_anchor() {
-    let recorder = std::sync::Arc::new(RecordingSfu::default());
+    let recorder = RecordingSfu::with_everyone_joined();
     let state = state_with_recording_sfu(std::sync::Arc::clone(&recorder)).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "with-sfu-anchor@muc.example.com".parse().expect("room jid");
@@ -6367,7 +6387,7 @@ async fn active_muji_presence_with_sfu_registers_call_thread_anchor() {
 
 #[tokio::test]
 async fn resumed_muc_join_presence_replays_existing_muji_state() {
-    let state = create_test_websocket_state().await;
+    let state = state_with_recording_sfu(RecordingSfu::with_everyone_joined()).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "muji-resume-replay@muc.example.com"
         .parse()
@@ -6441,7 +6461,7 @@ async fn resumed_muc_join_presence_replays_existing_muji_state() {
 
 #[tokio::test]
 async fn resumed_muc_join_presence_replays_own_muji_without_plain_broadcast() {
-    let state = create_test_websocket_state().await;
+    let state = state_with_recording_sfu(RecordingSfu::with_everyone_joined()).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "muji-resume-own-replay@muc.example.com"
         .parse()
@@ -6537,7 +6557,7 @@ async fn resumed_muc_join_presence_replays_own_muji_without_plain_broadcast() {
 
 #[tokio::test]
 async fn resumed_muc_join_presence_replays_muji_when_room_is_full() {
-    let state = create_test_websocket_state().await;
+    let state = state_with_recording_sfu(RecordingSfu::with_everyone_joined()).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "muji-resume-full-room@muc.example.com"
         .parse()
@@ -6617,7 +6637,7 @@ async fn resumed_muc_join_presence_replays_muji_when_room_is_full() {
 
 #[tokio::test]
 async fn same_nick_late_join_replays_existing_muji_with_exact_owner() {
-    let state = create_test_websocket_state().await;
+    let state = state_with_recording_sfu(RecordingSfu::with_everyone_joined()).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "same-nick-muji-replay@muc.example.com"
         .parse()
@@ -6919,7 +6939,7 @@ async fn same_nick_plain_presence_preserves_sibling_preparing_owner() {
 
 #[tokio::test]
 async fn same_nick_originator_leave_broadcasts_muji_clear() {
-    let state = create_test_websocket_state().await;
+    let state = state_with_recording_sfu(RecordingSfu::with_everyone_joined()).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "same-nick-muji-clear@muc.example.com"
         .parse()
@@ -7103,7 +7123,7 @@ async fn stale_explicit_leave_superseded_by_replacement_unregisters_only_the_old
 
 #[tokio::test]
 async fn same_nick_active_leave_broadcasts_departed_clear_before_preparing_sibling() {
-    let state = create_test_websocket_state().await;
+    let state = state_with_recording_sfu(RecordingSfu::with_everyone_joined()).await;
     let owner_session = create_test_server_owner_session(state.as_ref(), "alice").await;
     let room_jid: BareJid = "same-nick-active-preparing-leave@muc.example.com"
         .parse()

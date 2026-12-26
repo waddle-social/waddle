@@ -32,7 +32,8 @@ const NS_MUJI: &str = "urn:xmpp:jingle:muji:0";
 use waddle_xmpp::muc::{NS_MUC_ADMIN, NS_MUC_OWNER};
 use waddle_xmpp::ns::JABBER_CLIENT as NS_JABBER_CLIENT;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
-use waddle_xmpp::xep::xep0167::NS_JINGLE_RTP;
+use waddle_xmpp::xep::xep0167::{MediaKind, NS_JINGLE_RTP};
+use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent};
 use waddle_xmpp::xep::xep_waddle_livekit_transport::NS_WADDLE_LIVEKIT_TRANSPORT;
 use waddle_xmpp::xep::{
     CallClientPlatform, CallDurationBucket, CallEndReason, CallLifecycleKind, CallLifecycleReport,
@@ -802,7 +803,7 @@ fn livekit_webhook_auth(body: &[u8]) -> String {
     format!("Bearer {token}")
 }
 
-struct IssuedMujiMedia {
+pub(super) struct IssuedMujiMedia {
     attributes: waddle_sfu::ParticipantAttributes,
     room_sid: waddle_sfu::RoomSid,
     participant_sid: waddle_sfu::ParticipantSid,
@@ -987,6 +988,19 @@ async fn send_muji_session_initiate_expect_forbidden(
     }
 }
 
+/// `client` in `room`'s call as the SFU reports it, so the room shows the
+/// call marker it sends next.
+pub(super) async fn enter_call_media(
+    server: &TestServer,
+    client: &mut WsXmppClient,
+    room: &str,
+) -> IssuedMujiMedia {
+    let media = send_muji_session_initiate(client, room, "enter-media").await;
+    let identity = client.full_jid.clone().expect("client bound");
+    post_participant_joined_webhook(server, room, &identity, &media).await;
+    media
+}
+
 async fn recv_until_muji_and_anchor(client: &mut WsXmppClient) -> Vec<String> {
     let mut frames = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1091,6 +1105,7 @@ async fn muji_presence_reflects_to_senders_sibling_resource() {
              </muji>
            </presence>"#
     );
+    enter_call_media(&server, &mut web, &room).await;
     web.send(&muji_active)
         .await
         .expect("web sends active muji presence");
@@ -1333,6 +1348,7 @@ async fn muji_session_initiate_from_non_occupant_is_forbidden() {
         )
         .build();
     let active = element_to_xml(active);
+    let admin_media = enter_call_media(&server, &mut admin_web, &room).await;
     admin_web
         .send(&active)
         .await
@@ -1346,10 +1362,8 @@ async fn muji_session_initiate_from_non_occupant_is_forbidden() {
     );
 
     send_muji_session_initiate_expect_forbidden(&mut bob, &room, "bob-forbidden").await;
-    let admin_media = send_muji_session_initiate(&mut admin_web, &room, "admin-allowed").await;
 
     let admin_web_full_jid = admin_web.full_jid.clone().expect("admin/web has full jid");
-    post_participant_joined_webhook(&server, &room, &admin_web_full_jid, &admin_media).await;
     post_participant_left_webhook(&server, &room, &admin_web_full_jid, &admin_media).await;
     admin_mobile
         .recv_matching(|frame| frame.contains("<call-thread-ended") && frame.contains("<apply-to"))
@@ -1419,6 +1433,7 @@ async fn group_dm_muji_call_lifecycle_uses_existing_muc_gate() {
                 .build(),
         )
         .build();
+    let admin_media = enter_call_media(&server, &mut admin_web, &room).await;
     admin_web
         .send(&element_to_xml(active))
         .await
@@ -1446,13 +1461,10 @@ async fn group_dm_muji_call_lifecycle_uses_existing_muc_gate() {
         "non-member must not be able to enter members-only group-DM room: {carol_join}"
     );
     send_muji_session_initiate_expect_forbidden(&mut carol, &room, "carol-forbidden").await;
-    let admin_media =
-        send_muji_session_initiate(&mut admin_web, &room, "admin-group-dm-allowed").await;
     let bob_media = send_muji_session_initiate(&mut bob, &room, "bob-group-dm-allowed").await;
 
     let admin_full_jid = admin_web.full_jid.clone().expect("admin full jid");
     let bob_full_jid = bob.full_jid.clone().expect("bob full jid");
-    post_participant_joined_webhook(&server, &room, &admin_full_jid, &admin_media).await;
     post_participant_joined_webhook(&server, &room, &bob_full_jid, &bob_media).await;
     post_participant_left_webhook(&server, &room, &admin_full_jid, &admin_media).await;
     recv_muji_leave_reflection(&mut bob, &room, "admin").await;
@@ -1540,6 +1552,7 @@ async fn livekit_last_participant_left_fastens_ended_summary_to_call_thread_anch
              </muji>
            </presence>"#
     );
+    let web_media = enter_call_media(&server, &mut web, &room).await;
     web.send(&active).await.expect("web sends active muji");
 
     let active_frames = recv_until_muji_and_anchor(&mut mobile).await;
@@ -1556,6 +1569,7 @@ async fn livekit_last_participant_left_fastens_ended_summary_to_call_thread_anch
     let anchor_origin_id = origin_id(&anchor_element)
         .unwrap_or_else(|| panic!("anchor must carry origin-id: {anchor}"));
 
+    let mobile_media = enter_call_media(&server, &mut mobile, &room).await;
     mobile
         .send(&active)
         .await
@@ -1565,13 +1579,8 @@ async fn livekit_last_participant_left_fastens_ended_summary_to_call_thread_anch
     })
     .await
     .expect("web receives mobile active muji reflection");
-    let web_media = send_muji_session_initiate(&mut web, &room, "web-ended").await;
-    let mobile_media = send_muji_session_initiate(&mut mobile, &room, "mobile-ended").await;
-
     let web_full_jid = web.full_jid.clone().expect("web has full jid");
     let mobile_full_jid = mobile.full_jid.clone().expect("mobile has full jid");
-    post_participant_joined_webhook(&server, &room, &web_full_jid, &web_media).await;
-    post_participant_joined_webhook(&server, &room, &mobile_full_jid, &mobile_media).await;
     post_participant_left_webhook(&server, &room, &web_full_jid, &web_media).await;
     let no_early_ended = tokio::time::timeout(std::time::Duration::from_millis(750), async {
         mobile
@@ -1631,6 +1640,92 @@ async fn livekit_last_participant_left_fastens_ended_summary_to_call_thread_anch
         "archived ended fastening must target the anchor origin id: {}",
         archived_ended[0]
     );
+}
+
+/// The first caller leaves while LiveKit does not have the second yet: that
+/// is still one call, with one start and one end.
+#[tokio::test]
+async fn a_call_handed_over_before_the_second_caller_connects_keeps_its_thread() {
+    let (_livekit_admin, server) = start_call_server(&[(BOB, BOB_PW), (CAROL, CAROL_PW)]).await;
+    let admin_pass = server.fixed_account_password().to_string();
+    let mut admin = WsXmppClient::connect_and_auth(
+        &server.ws_url(),
+        DOMAIN,
+        "admin",
+        &admin_pass,
+        "over-admin",
+    )
+    .await
+    .expect("admin connects");
+    let mut bob = WsXmppClient::connect_and_auth(&server.ws_url(), DOMAIN, BOB, BOB_PW, "over-bob")
+        .await
+        .expect("bob connects");
+    let mut carol =
+        WsXmppClient::connect_and_auth(&server.ws_url(), DOMAIN, CAROL, CAROL_PW, "over-carol")
+            .await
+            .expect("carol connects");
+    let room = format!("handover-{}@muc.{DOMAIN}", uuid::Uuid::new_v4());
+    muji_join_room(&mut admin, &room, "admin").await;
+    ws_common::iq::unlock_created_room(&mut admin, &room).await;
+    muji_join_room(&mut bob, &room, BOB).await;
+    muji_join_room(&mut carol, &room, CAROL).await;
+    let marker = |nick: &str| {
+        let content = MujiContent::new("audio", Creator::Initiator, MediaKind::Audio);
+        String::from(
+            &Element::builder("presence", NS_JABBER_CLIENT)
+                .attr(
+                    minidom::rxml::xml_ncname!("to").to_owned(),
+                    format!("{room}/{nick}"),
+                )
+                .append(Element::builder("x", NS_MUC))
+                .append(Muji::with_contents(vec![content]).to_element())
+                .build(),
+        )
+    };
+
+    let admin_media = enter_call_media(&server, &mut admin, &room).await;
+    admin.send(&marker("admin")).await.expect("admin's marker");
+    let started = recv_until_muji_and_anchor(&mut carol).await;
+    let anchor: Element = started
+        .iter()
+        .find(|frame| frame.contains("<call-thread") && frame.contains(NS_CALL_THREAD))
+        .expect("anchor")
+        .parse()
+        .expect("anchor XML");
+    let anchor = origin_id(&anchor).expect("anchor origin-id");
+
+    // Bob is on his way: accepted, but not in LiveKit yet.
+    bob.send(&marker(BOB)).await.expect("bob's marker");
+    let bob_media = send_muji_session_initiate(&mut bob, &room, "bob-on-his-way").await;
+    let admin_jid = admin.full_jid.clone().expect("admin's address");
+    post_participant_left_webhook(&server, &room, &admin_jid, &admin_media).await;
+    recv_muji_leave_reflection(&mut carol, &room, "admin").await;
+
+    let bob_jid = bob.full_jid.clone().expect("bob's address");
+    post_participant_joined_webhook(&server, &room, &bob_jid, &bob_media).await;
+    carol
+        .recv_matching(|frame| {
+            frame.contains("<presence")
+                && frame.contains(&format!("{room}/{BOB}"))
+                && frame.contains("<muji")
+        })
+        .await
+        .expect("bob is shown in the call");
+    post_participant_left_webhook(&server, &room, &bob_jid, &bob_media).await;
+    let ended = carol
+        .recv_matching(|frame| frame.contains("<call-thread-ended") && frame.contains("<apply-to"))
+        .await
+        .expect("the call ends with its last participant");
+    let ended: Element = ended.parse().expect("ended XML");
+    assert_eq!(
+        apply_to_child(&ended).and_then(|apply_to| apply_to.attr("id")),
+        Some(anchor.as_str())
+    );
+
+    let archive = query_room_mam(&mut carol, &room, "handover-mam").await;
+    let archived = |text: &str| archive.iter().filter(|frame| frame.contains(text)).count();
+    assert_eq!(archived("started a call"), 1, "{archive:?}");
+    assert_eq!(archived("<call-thread-ended"), 1, "{archive:?}");
 }
 
 // ── XEP-0045 role → LiveKit media grants, end to end ──────────────────────
@@ -1966,6 +2061,7 @@ async fn plain_session_terminate_clears_the_callers_room_call_presence() {
                 .build(),
         )
         .build();
+    enter_call_media(&server, &mut admin, &room).await;
     admin
         .send(&element_to_xml(active))
         .await

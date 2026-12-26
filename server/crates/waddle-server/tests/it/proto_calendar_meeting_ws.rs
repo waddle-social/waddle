@@ -49,7 +49,6 @@ const NS_JINGLE: &str = "urn:xmpp:jingle:1";
 const NS_JINGLE_RTP: &str = "urn:xmpp:jingle:apps:rtp:1";
 const NS_MUJI: &str = "urn:xmpp:jingle:muji:0";
 const NS_LIVEKIT: &str = "urn:waddle:transports:livekit:0";
-const NS_CALL_THREAD: &str = "urn:waddle:call-thread:0";
 
 /// The events of this suite take place on 2030-06-05, 19:00 to 20:00 UTC.
 /// Their rooms are due to be archived 30 days after they end.
@@ -1449,8 +1448,8 @@ async fn the_sweep_admits_an_attendee_a_failed_grant_left_out() {
     assert_eq!(affiliation(&carol), Some("member"));
 }
 
-/// A real call: Bob advertises Muji content in the room, which archives the
-/// call's anchor there, and nobody ever connects to it.
+/// Bob advertises a call in the room but never connects to it, so the room
+/// never announces that one started.
 #[tokio::test]
 async fn cancelling_removes_a_room_whose_only_call_nobody_joined() {
     let _guard = TEST_SERIAL.lock().await;
@@ -1488,11 +1487,11 @@ async fn cancelling_removes_a_room_whose_only_call_nobody_joined() {
         .bob
         .recv_matching(|frame| {
             parse_frame(frame).is_some_and(|stanza| {
-                stanza.name() == "message" && stanza.has_child("call-thread", NS_CALL_THREAD)
+                stanza.name() == "presence" && stanza.has_child("muji", NS_MUJI)
             })
         })
         .await
-        .expect("the call's anchor is broadcast");
+        .expect("Bob sees his own marker");
     let archived = people
         .server
         .sql_query(
@@ -1500,8 +1499,7 @@ async fn cancelling_removes_a_room_whose_only_call_nobody_joined() {
             &sql_params![room.as_str()],
         )
         .await;
-    assert_eq!(archived.len(), 1, "the anchor is in the archive");
-    assert_eq!(archived[0].get_str(0), room, "written by the room itself");
+    assert!(archived.is_empty(), "no call started");
 
     assert!(is_result(&retract(&mut people.bob, &id).await));
     assert!(

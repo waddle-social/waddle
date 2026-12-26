@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 use jid::{BareJid, FullJid};
 use serde::{Deserialize, Serialize};
+use xmpp_parsers::presence::Presence;
 
 use super::affiliation::{AffiliationList, FederatedAffiliationConfig, FederatedPermissionPolicy};
 use super::pin::{PinPermission, PinnedEntry};
@@ -206,6 +207,31 @@ pub struct Occupant {
     pub home_server: Option<String>,
 }
 
+/// The XEP-0272 `<muji/>` one session advertises.
+#[derive(Debug, Clone)]
+pub(super) struct CallMarker {
+    muji: Muji,
+    /// Set while the room tells no other occupant of the marker, because the
+    /// SFU does not have the session in the call: the presence that carried
+    /// it, to relay once the SFU does.
+    held: Option<Box<Presence>>,
+}
+
+impl CallMarker {
+    pub(super) fn shown(muji: Muji) -> Self {
+        Self { muji, held: None }
+    }
+
+    /// The marker as other occupants see it.
+    fn seen_by_others(&self) -> Option<&Muji> {
+        self.held.is_none().then_some(&self.muji)
+    }
+
+    pub(super) fn is_active(&self) -> bool {
+        self.muji.is_active()
+    }
+}
+
 /// MUC room actor state.
 #[derive(Debug, Clone)]
 pub struct MucRoom {
@@ -268,7 +294,14 @@ pub struct MucRoom {
     /// sibling resource's advertisement. The room-level wire shape is
     /// still one occupant presence per nick; `muji_for_nick` aggregates
     /// these session entries, preferring active contents over preparing.
-    pub(super) muji_state: HashMap<String, HashMap<FullJid, Muji>>,
+    ///
+    /// Occupants are told of an entry only while it is not held
+    /// ([`CallMarker`]).
+    pub(super) muji_state: HashMap<String, HashMap<FullJid, CallMarker>>,
+    /// Whether the room was shown the call its active markers belong to.
+    /// Read through [`call_continues`](Self::call_continues), since the last
+    /// marker of a call can go in several ways.
+    call_shown: bool,
     /// Per-session in-call presence state (`urn:waddle:in-call:0`,
     /// #1029/#1030), keyed by nick then by full JID, carrying the full
     /// [`InCallPresenceState`](crate::xep::InCallPresenceState) (raised
@@ -310,6 +343,10 @@ pub struct MujiPresenceState {
     /// True when this update changed the room from no active Muji call
     /// to at least one active call advertisement.
     pub active_call_started: bool,
+    /// True when the call the room was last shown never ran out of
+    /// participants: one whose marker the room held was still coming when
+    /// the last one shown left.
+    pub continues_call: bool,
 }
 
 impl MucRoom {
@@ -345,6 +382,7 @@ impl MucRoom {
             generation_floor: u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or(0),
             pinned_entries: Vec::new(),
             muji_state: HashMap::new(),
+            call_shown: false,
             in_call_state: HashMap::new(),
             locked: false,
         }
@@ -393,48 +431,98 @@ impl MucRoom {
         originator: FullJid,
         muji: Muji,
     ) -> MujiPresenceState {
-        let had_active_call = self.room_has_active_muji();
         if muji.is_empty() {
-            if let Some(entries) = self.muji_state.get_mut(nick) {
-                entries.remove(&originator);
-                if entries.is_empty() {
-                    self.muji_state.remove(nick);
-                }
-            }
-            let room_muji = self.muji_for_nick(nick);
-            let active_call_started =
-                !had_active_call && room_muji.as_ref().is_some_and(Muji::is_active);
-            MujiPresenceState {
-                sender_muji: None,
-                room_muji,
-                session_mujis: self.muji_sessions_for_nick(nick),
-                active_call_started,
-            }
-        } else {
-            self.muji_state
-                .entry(nick.to_owned())
-                .or_default()
-                .insert(originator, muji.clone());
-            let room_muji = self.muji_for_nick(nick);
-            let active_call_started =
-                !had_active_call && room_muji.as_ref().is_some_and(Muji::is_active);
-            MujiPresenceState {
-                sender_muji: Some(muji),
-                room_muji,
-                session_mujis: self.muji_sessions_for_nick(nick),
-                active_call_started,
-            }
+            return self.clear_muji_presence(nick, &originator);
+        }
+        let had_active_call = self.room_has_active_muji();
+        let continues_call = self.call_continues();
+        self.call_shown = continues_call || muji.is_active();
+        self.muji_state
+            .entry(nick.to_owned())
+            .or_default()
+            .insert(originator, CallMarker::shown(muji.clone()));
+        let room_muji = self.muji_for_nick(nick);
+        MujiPresenceState {
+            sender_muji: Some(muji),
+            active_call_started: !had_active_call && self.room_has_active_muji(),
+            continues_call,
+            room_muji,
+            session_mujis: self.muji_sessions_for_nick(nick),
         }
     }
 
-    /// Currently-advertised `<muji/>` element for `nick`, if any.
+    /// Store `originator`'s call marker without showing it to the room.
+    /// `stanza` is the presence that carried it, to relay once it is shown.
+    ///
+    /// A `<preparing/>` the room showed for the session goes: others who are
+    /// preparing MUST wait for it to do so (XEP-0272 §Joining), and must not
+    /// have to wait for this session's media.
+    pub fn hold_call_marker(
+        &mut self,
+        nick: &str,
+        originator: FullJid,
+        muji: Muji,
+        stanza: Box<Presence>,
+    ) -> MujiPresenceState {
+        let continues_call = self.call_continues();
+        self.call_shown = continues_call;
+        self.muji_state.entry(nick.to_owned()).or_default().insert(
+            originator,
+            CallMarker {
+                muji: muji.clone(),
+                held: Some(stanza),
+            },
+        );
+        MujiPresenceState {
+            sender_muji: Some(muji),
+            active_call_started: false,
+            continues_call,
+            room_muji: self.muji_for_nick(nick),
+            session_mujis: self.muji_sessions_for_nick(nick),
+        }
+    }
+
+    /// Whether the call the room was shown still has a participant, one
+    /// whose marker the room holds included.
+    fn call_continues(&self) -> bool {
+        self.call_shown
+            && self
+                .muji_state
+                .values()
+                .flat_map(HashMap::values)
+                .any(CallMarker::is_active)
+    }
+
+    /// Whether the room keeps `session`'s call marker from the others.
+    pub fn holds_marker(&self, nick: &str, session: &FullJid) -> bool {
+        self.call_marker(nick, session)
+            .is_some_and(|marker| marker.held.is_some())
+    }
+
+    /// Show the marker the room holds for `session`, and return the presence
+    /// that carried it. `None` when it holds none.
+    pub fn show_held_marker(
+        &mut self,
+        nick: &str,
+        session: &FullJid,
+    ) -> Option<(MujiPresenceState, Box<Presence>)> {
+        let marker = self.muji_state.get(nick)?.get(session)?.clone();
+        let stanza = marker.held?;
+        let state = self.upsert_muji_presence(nick, session.clone(), marker.muji);
+        Some((state, stanza))
+    }
+
+    /// `<muji/>` element other occupants see for `nick`, if any.
     /// Used by the join handler to enrich the replayed occupant
     /// presence list with active-call indicators for late joiners.
     pub fn muji_for_nick(&self, nick: &str) -> Option<Muji> {
         let entries = self.muji_state.get(nick)?;
         let mut preparing = false;
         let mut contents = Vec::new();
-        let mut ordered_entries: Vec<_> = entries.iter().collect();
+        let mut ordered_entries: Vec<_> = entries
+            .iter()
+            .filter_map(|(jid, marker)| Some((jid, marker.seen_by_others()?)))
+            .collect();
         ordered_entries.sort_by_key(|(jid, _)| jid.to_string());
         for (_, muji) in ordered_entries {
             preparing |= muji.preparing;
@@ -458,19 +546,28 @@ impl MucRoom {
         self.muji_state
             .values()
             .flat_map(|entries| entries.values())
+            .filter_map(CallMarker::seen_by_others)
             .any(Muji::is_active)
     }
 
-    /// Currently-advertised Muji payload for one exact session.
-    pub fn muji_for_session(&self, nick: &str, jid: &FullJid) -> Option<Muji> {
-        self.muji_state
-            .get(nick)
-            .and_then(|entries| entries.get(jid))
-            .filter(|muji| !muji.is_empty())
-            .cloned()
+    fn call_marker(&self, nick: &str, jid: &FullJid) -> Option<&CallMarker> {
+        self.muji_state.get(nick)?.get(jid)
     }
 
-    /// Exact per-session Muji payloads for `nick`, sorted by full JID
+    /// Muji payload one exact session advertises, also while the room holds
+    /// it back from the other occupants.
+    pub fn muji_for_session(&self, nick: &str, jid: &FullJid) -> Option<Muji> {
+        self.call_marker(nick, jid)
+            .map(|marker| marker.muji.clone())
+    }
+
+    /// Muji payload of one exact session as other occupants see it.
+    pub fn shown_muji_for_session(&self, nick: &str, jid: &FullJid) -> Option<Muji> {
+        self.call_marker(nick, jid)?.seen_by_others().cloned()
+    }
+
+    /// Exact per-session Muji payloads other occupants see for `nick`,
+    /// sorted by full JID
     /// for deterministic replay and broadcast ordering.
     pub fn muji_sessions_for_nick(&self, nick: &str) -> Vec<(FullJid, Muji)> {
         let Some(entries) = self.muji_state.get(nick) else {
@@ -478,8 +575,7 @@ impl MucRoom {
         };
         let mut entries: Vec<_> = entries
             .iter()
-            .filter(|(_, muji)| !muji.is_empty())
-            .map(|(jid, muji)| (jid.clone(), muji.clone()))
+            .filter_map(|(jid, marker)| Some((jid.clone(), marker.seen_by_others()?.clone())))
             .collect();
         entries.sort_by_key(|(jid, _)| jid.to_string());
         entries
@@ -492,7 +588,7 @@ impl MucRoom {
     /// the participant's MUC presence when leaving the conference.
     /// A regular available presence without `<muji/>` is therefore a
     /// canonical clear signal for an occupant that previously
-    /// advertised Muji state.
+    /// advertised Muji state. The session's in-call state goes with it.
     pub fn clear_muji_presence(&mut self, nick: &str, originator: &FullJid) -> MujiPresenceState {
         if let Some(entries) = self.muji_state.get_mut(nick) {
             entries.remove(originator);
@@ -500,11 +596,13 @@ impl MucRoom {
                 self.muji_state.remove(nick);
             }
         }
+        self.clear_in_call_state(nick, originator);
         MujiPresenceState {
             sender_muji: None,
             room_muji: self.muji_for_nick(nick),
             session_mujis: self.muji_sessions_for_nick(nick),
             active_call_started: false,
+            continues_call: self.call_continues(),
         }
     }
 
@@ -553,16 +651,30 @@ impl MucRoom {
             .unwrap_or_default()
     }
 
-    /// Per-session in-call states for `nick` (only non-empty), sorted by
-    /// full JID for deterministic replay and broadcast ordering.
+    /// [`in_call_state_for_session`](Self::in_call_state_for_session) as
+    /// other occupants see it: that of a call's participant, so nothing
+    /// unless they see the session's call marker with contents.
+    pub fn shown_in_call_state(&self, nick: &str, jid: &FullJid) -> InCallPresenceState {
+        let in_call = self
+            .call_marker(nick, jid)
+            .and_then(CallMarker::seen_by_others);
+        if in_call.is_some_and(Muji::is_active) {
+            self.in_call_state_for_session(nick, jid)
+        } else {
+            InCallPresenceState::default()
+        }
+    }
+
+    /// Per-session in-call states other occupants see for `nick` (only
+    /// non-empty), sorted by full JID for deterministic broadcast ordering.
     pub fn in_call_sessions_for_nick(&self, nick: &str) -> Vec<(FullJid, InCallPresenceState)> {
         let Some(sessions) = self.in_call_state.get(nick) else {
             return Vec::new();
         };
         let mut sessions: Vec<(FullJid, InCallPresenceState)> = sessions
-            .iter()
+            .keys()
+            .map(|jid| (jid.clone(), self.shown_in_call_state(nick, jid)))
             .filter(|(_, state)| !state.is_empty())
-            .map(|(jid, state)| (jid.clone(), *state))
             .collect();
         sessions.sort_by_key(|(jid, _)| jid.to_string());
         sessions
@@ -1074,6 +1186,22 @@ mod in_call_state_tests {
         }
     }
 
+    /// A room whose `sessions` of alice are shown in its call.
+    fn room_with_alice_in_call(sessions: &[&FullJid]) -> MucRoom {
+        use crate::xep::xep0167::MediaKind;
+        use crate::xep::xep0272::{Creator, MujiContent};
+        let mut r = room();
+        for session in sessions {
+            let audio = MujiContent::new("audio", Creator::Initiator, MediaKind::Audio);
+            r.upsert_muji_presence(
+                "alice",
+                (*session).clone(),
+                Muji::with_contents(vec![audio]),
+            );
+        }
+        r
+    }
+
     fn nick_has_raised_hand(r: &MucRoom, nick: &str) -> bool {
         r.in_call_sessions_for_nick(nick)
             .iter()
@@ -1082,8 +1210,8 @@ mod in_call_state_tests {
 
     #[test]
     fn upsert_records_and_empty_state_clears_for_a_session() {
-        let mut r = room();
         let web = full("alice@example.com/web");
+        let mut r = room_with_alice_in_call(&[&web]);
 
         r.upsert_in_call_state("alice", web.clone(), raised());
         assert!(r.in_call_state_for_session("alice", &web).hand_raised);
@@ -1096,8 +1224,8 @@ mod in_call_state_tests {
 
     #[test]
     fn mute_is_carried_per_session_independently_of_the_hand() {
-        let mut r = room();
         let web = full("alice@example.com/web");
+        let mut r = room_with_alice_in_call(&[&web]);
 
         // Muted but hand down — the session entry exists and carries mute.
         r.upsert_in_call_state("alice", web.clone(), muted());
@@ -1117,8 +1245,8 @@ mod in_call_state_tests {
 
     #[test]
     fn hand_and_mute_combine_for_one_session() {
-        let mut r = room();
         let web = full("alice@example.com/web");
+        let mut r = room_with_alice_in_call(&[&web]);
         let both = InCallPresenceState {
             hand_raised: true,
             muted: true,
@@ -1129,9 +1257,9 @@ mod in_call_state_tests {
 
     #[test]
     fn in_call_state_aggregates_across_sessions() {
-        let mut r = room();
         let web = full("alice@example.com/web");
         let mobile = full("alice@example.com/mobile");
+        let mut r = room_with_alice_in_call(&[&web, &mobile]);
 
         // Web raises; mobile explicitly empty must not contribute.
         r.upsert_in_call_state("alice", web.clone(), raised());
@@ -1157,9 +1285,23 @@ mod in_call_state_tests {
     }
 
     #[test]
-    fn remove_occupant_clears_in_call_state() {
-        let mut r = room();
+    fn a_raised_hand_goes_with_the_call_marker() {
         let web = full("alice@example.com/web");
+        let mut r = room_with_alice_in_call(&[&web]);
+        r.upsert_in_call_state("alice", web.clone(), raised());
+
+        r.clear_muji_presence("alice", &web);
+        assert_eq!(
+            r.shown_in_call_state("alice", &web),
+            InCallPresenceState::default()
+        );
+        assert!(!r.in_call_state_for_session("alice", &web).hand_raised);
+    }
+
+    #[test]
+    fn remove_occupant_clears_in_call_state() {
+        let web = full("alice@example.com/web");
+        let mut r = room_with_alice_in_call(&[&web]);
         r.upsert_in_call_state("alice", web, raised());
         r.remove_occupant("alice");
         assert!(r.in_call_sessions_for_nick("alice").is_empty());

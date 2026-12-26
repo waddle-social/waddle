@@ -263,6 +263,20 @@ pub trait SfuService: Send + Sync + 'static {
     /// before revoking any other participant's token state.
     fn has_call_participant(&self, call_id: &CallId, identity: &Identity) -> bool;
 
+    /// Whether the SFU has shown `identity` connected to `call_id` for the
+    /// occupancy `occupant`. A participant the service only accepted, or
+    /// gave a join token, is registered but has not joined, and media an
+    /// earlier connection of the same address left behind is not this one's.
+    /// `false` where joins are not tracked.
+    fn has_joined(
+        &self,
+        _call_id: &CallId,
+        _identity: &Identity,
+        _occupant: OccupancySessionGeneration,
+    ) -> bool {
+        false
+    }
+
     /// Signaling authority excludes a displaced responder even while the
     /// registry still retains its media to await durable teardown.
     fn direct_call_parties(&self, call_id: &CallId) -> Vec<Identity> {

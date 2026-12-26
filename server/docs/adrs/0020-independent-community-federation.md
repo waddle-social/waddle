@@ -446,8 +446,8 @@ JIDs. Both issues must be resolved before remote grants can be used.
   one respect: it can take part in the tenant's calls (ADR-0023, #3349). The
   tenant's call mixer is offered to it while the tenant offers calls and lets
   visitors in (`calls.visitorsEnabled`). Its presence in a room carries the
-  XEP-0272 call marker as a local member's does, whether or not the tenant
-  offers calls; with visitors off, the room refuses a new marker from it. No
+  XEP-0272 call marker and in-call markers as a local member's does, whether or
+  not the tenant offers calls; with visitors off, the room refuses a new marker from it. No
   S2S stream carries such a sender, so the enabled set above is unchanged for
   other servers.
 - Within MUC and the Spaces service, what a remote sender sees and reaches

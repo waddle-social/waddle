@@ -295,7 +295,7 @@ async fn a_room_answers_as_a_conference_and_a_missing_one_with_item_not_found() 
     assert_eq!(missing.attr("type"), Some("error"));
     assert_eq!(error_condition(&missing).as_deref(), Some("item-not-found"));
 
-    // No node of the service or of a room is described to remote askers.
+    // No other node of a room is described to remote askers.
     let node = Element::builder("query", DISCO_INFO)
         .attr(
             minidom::rxml::xml_ncname!("node").to_owned(),

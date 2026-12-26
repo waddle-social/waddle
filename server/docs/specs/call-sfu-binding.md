@@ -170,6 +170,29 @@ a duplicate identity evicted on rejoin) is observed after the mint, so a
 token minted then would be revoked with it. The server advertises the
 namespace with its other call features.
 
+## Call markers
+
+A room shows its other occupants that somebody is in the call (the XEP-0272
+`<muji/>` with contents, and the raised hand and mute of `urn:waddle:in-call:0`
+beside it) only when the SFU has that occupant in the call. This is the same
+for a member and a visitor.
+
+- `<preparing/>` is relayed at once: it claims no media.
+- The sender sees its own marker at once. The room holds it from everyone else
+  until LiveKit reports that the occupant joined, for the occupancy the token
+  was issued to. Then the others see the marker and the room posts that a call
+  started.
+- Somebody who joins the room meanwhile does not see a held marker.
+- A marker held until the occupant leaves the call or the room is dropped, and
+  no call was started.
+- When LiveKit's report is lost, or reaches a replica that does not hold the
+  room, the reconcile pass of the room's replica shows the marker (every 60
+  seconds).
+- A change to a marker that is already shown is relayed at once.
+- A call whose first participant leaves while another's marker is held goes on:
+  that marker, once shown, does not post a second start.
+- The raised hand and mute go when the marker beside them goes.
+
 ## Visitors
 
 An account of another tenant of the same process joins a room's call with the
@@ -193,6 +216,9 @@ asked, so calls may be off there.
   a hang-up (below), in the same per-account limit as a member's room-call
   requests (60 in 30 seconds), before the request costs the owner a metric, an
   ask of the room or a read. A malformed request is charged too.
+- A visitor's `<muji/>` and `urn:waddle:in-call:0` markers are rebuilt from
+  what the room can read before it takes them. The room names the extensions
+  it lets a visitor send at XEP-0045's `muc#traffic` node.
 - With the switch off, a new call marker from a visitor is refused with an
   error presence. A visitor already in the call keeps its place and its marker.
   Once it drops out, it cannot rejoin.

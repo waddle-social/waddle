@@ -44,8 +44,8 @@ use waddle_server::test_support::{
 };
 use waddle_sfu::{
     AdminCallSite, ApiKey, ApiSecret, CallBindingId, CallId, Identity, ListedRoom, LiveKitAdmin,
-    LiveKitSfu, ParticipantAttributes, RoomOccupancy, SfuConfig, SfuError, TenantSfu, TurnHost,
-    TurnSharedSecret, WebsocketUrl,
+    LiveKitSfu, ParticipantAttributes, RoomOccupancy, SfuConfig, SfuError, SfuService, TenantSfu,
+    TurnHost, TurnSharedSecret, WebsocketUrl,
 };
 use waddle_xmpp::registry::OutboundStanza;
 use waddle_xmpp::xep::xep0167::opus_audio_description;
@@ -2134,7 +2134,23 @@ async fn prior_terminal_sweep_finishes_before_next_muji_advertisement_not_jingle
             .get(&room)
             .map(|entry| entry.thread_id.clone())
     };
+    let livekit_has_alice_in = |binding: &CallBinding| {
+        let mut evidence = waddle_sfu::ObservedCallSids::new(
+            Some(waddle_sfu::RoomSid::try_new("RM_advertised").expect("room SID")),
+            Some(waddle_sfu::ParticipantSid::try_new("PA_advertised").expect("participant SID")),
+        );
+        evidence.binding_id = Some(binding.id);
+        assert_eq!(
+            manager.router().register_call_participant_observed(
+                &call,
+                &Identity::from_jid(alice.clone()),
+                &evidence,
+            ),
+            waddle_sfu::SidObservationDisposition::Applied
+        );
+    };
     let previous = manager.admit(&call, true).await.expect("previous call");
+    livekit_has_alice_in(&previous);
     // Model its previously published advertisement/thread, then terminalize
     // the binding without delivering the queued actor cleanup yet.
     let old_frames = connection.dispatch(muji_presence(contents())).await;
@@ -2175,8 +2191,7 @@ async fn prior_terminal_sweep_finishes_before_next_muji_advertisement_not_jingle
             .any(|frame| frame.contains("<muji") && !frame.contains("type=\"error\"")),
         "Step 2 echo: {step_two:?}"
     );
-    let new_thread = thread_id().expect("fresh active thread");
-    assert_ne!(new_thread, old_thread);
+    assert!(thread_id().is_none(), "nobody is in the fresh call yet");
     let mixer: jid::Jid = "calls.example.com".parse().expect("mixer");
     let initiate = |sid: &str| {
         jingle_iq(
@@ -2201,11 +2216,6 @@ async fn prior_terminal_sweep_finishes_before_next_muji_advertisement_not_jingle
         .expect("binding lookup")
         .expect("successor binding");
     assert_ne!(previous.id, successor.id);
-    assert_eq!(
-        thread_id(),
-        Some(new_thread.clone()),
-        "Step 3 must not end the freshly advertised call thread"
-    );
     let snapshot = actor.ask(GetSnapshot).await.expect("room snapshot");
     assert!(
         snapshot
@@ -2214,6 +2224,10 @@ async fn prior_terminal_sweep_finishes_before_next_muji_advertisement_not_jingle
             .is_some_and(|muji| muji.is_active()),
         "Step 3 must preserve the Step 2 advertisement"
     );
+    livekit_has_alice_in(&successor);
+    connection.dispatch(muji_presence(contents())).await;
+    let new_thread = thread_id().expect("fresh active thread");
+    assert_ne!(new_thread, old_thread);
 
     // If a terminal transition races after an allowed Step 2 and before
     // Step 3, the client must restart preparation rather than receiving a

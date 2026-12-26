@@ -527,7 +527,9 @@ async fn a_visitors_turn_comes_from_the_bound_dedicated_sfu_even_while_draining(
         .expect("tenant selects its dedicated fake SFU");
 
     let _alice = visit.fixture.creator_with_waiting_room_off().await;
-    let mut bob = bob_in_call(&visit).await;
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    join_call(&mut bob.0, "visit").await;
     assert_turn(
         &services(&mut bob, HOME).await,
         HOME,

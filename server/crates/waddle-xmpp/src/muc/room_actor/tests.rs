@@ -10966,7 +10966,7 @@ async fn rejoin_under_a_new_generation_does_not_snapshot_the_displaced_muji_stat
         .ask(UpsertMujiPresence {
             sender_jid: sibling.clone(),
             occupant: Some(sibling_session),
-            muji: crate::xep::xep0272::Muji::preparing(),
+            muji: audio_muji(),
         })
         .await
         .expect("sibling muji update")

@@ -72,7 +72,7 @@ const HOME_FEDERATION_FEATURE: &str = "urn:waddle:s2s:0";
 /// How long a case waits for something that should arrive.
 pub(crate) const ARRIVES: Duration = Duration::from_secs(10);
 /// How long a case waits before concluding that nothing arrives.
-const QUIET: Duration = Duration::from_secs(1);
+pub(crate) const QUIET: Duration = Duration::from_secs(1);
 
 pub(crate) fn tenant(tenant_id: &str, host: &str) -> TenantManifestSpec {
     TenantManifestSpec {

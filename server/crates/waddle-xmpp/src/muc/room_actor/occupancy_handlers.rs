@@ -1,6 +1,6 @@
 use crate::metrics::MucOccupancyHandlerTimer;
 use crate::muc::durable::AffiliationEntry;
-use crate::muc::room::Occupant;
+use crate::muc::room::{MujiPresenceState, Occupant};
 use crate::muc::RoomMutationEffects;
 use crate::xep::xep0272::Muji;
 use crate::xep::InCallPresenceState;
@@ -9,6 +9,7 @@ use std::convert::Infallible;
 use jid::{BareJid, FullJid};
 use kameo::message::Context;
 use waddle_xmpp_core::OccupancySessionGeneration;
+use xmpp_parsers::presence::Presence;
 
 use super::{
     affiliation_overflows_full_room, JoinDenialReason, JoinExistingOccupant, JoinOutcome,
@@ -386,13 +387,20 @@ impl RoomActor {
                 .flat_map(|o| {
                     self.room.occupant_sessions(&o.nick).into_iter().map(|jid| {
                         let displaced = displaces_session && jid == msg.sender_jid;
-                        let muji = (!displaced)
-                            .then(|| self.room.muji_for_session(&o.nick, &jid))
-                            .flatten();
-                        let in_call = if displaced {
+                        let (muji, in_call) = if displaced {
                             Default::default()
+                        } else if jid == msg.sender_jid {
+                            // A session entering again sees its own marker
+                            // also while the room holds it.
+                            (
+                                self.room.muji_for_session(&o.nick, &jid),
+                                self.room.in_call_state_for_session(&o.nick, &jid),
+                            )
                         } else {
-                            self.room.in_call_state_for_session(&o.nick, &jid)
+                            (
+                                self.room.shown_muji_for_session(&o.nick, &jid),
+                                self.room.shown_in_call_state(&o.nick, &jid),
+                            )
                         };
                         JoinExistingOccupant {
                             jid,
@@ -1029,7 +1037,21 @@ pub struct UpsertMujiPresence {
 /// the authorization of a new advertisement in the mailbox.
 pub struct UpsertMujiPresenceGuardedAsync {
     pub upsert: UpsertMujiPresence,
-    pub authorize: Box<dyn FnOnce() -> futures::future::BoxFuture<'static, bool> + Send>,
+    pub authorize: Box<dyn FnOnce() -> futures::future::BoxFuture<'static, MarkerAdmission> + Send>,
+}
+
+/// What the room does with a call advertisement.
+#[derive(Debug)]
+pub enum MarkerAdmission {
+    /// Show it to the room.
+    Show,
+    /// Keep it, telling only its sender, until [`ShowHeldMarker`]: the
+    /// marker has contents and the SFU does not have its sender in the
+    /// call. The presence is the one to relay then. A session whose active
+    /// marker the room shows already keeps showing: only leaving hides it.
+    Hold(Box<Presence>),
+    /// Leave the room as it is: its previous call is still being cleared.
+    Refuse,
 }
 
 #[derive(Debug)]
@@ -1056,11 +1078,13 @@ impl kameo::message::Message<UpsertMujiPresenceGuardedAsync> for RoomActor {
         {
             return Ok(GuardedMujiPresenceOutcome::Superseded);
         }
-        if !(msg.authorize)().await {
-            return Ok(GuardedMujiPresenceOutcome::Refused);
-        }
+        let held = match (msg.authorize)().await {
+            MarkerAdmission::Show => None,
+            MarkerAdmission::Hold(stanza) => Some(stanza),
+            MarkerAdmission::Refuse => return Ok(GuardedMujiPresenceOutcome::Refused),
+        };
         Ok(self
-            .upsert_muji_presence(msg.upsert)
+            .upsert_muji_presence(msg.upsert, held)
             .map_or(GuardedMujiPresenceOutcome::Superseded, |outcome| {
                 GuardedMujiPresenceOutcome::Applied(Box::new(outcome))
             }))
@@ -1095,9 +1119,9 @@ impl kameo::message::Message<ClearMujiPresenceGuardedAsync> for RoomActor {
 }
 
 /// Read the full JIDs of occupant sessions currently advertising active
-/// XEP-0272 Muji contents. This narrow query lets room-scoped convergence
-/// enumerate actor-owned state without exposing the actor's complete room
-/// snapshot or relying on a node-local SFU registry.
+/// XEP-0272 Muji contents, held markers included. This narrow query lets
+/// room-scoped convergence enumerate actor-owned state without exposing the
+/// actor's complete room snapshot or relying on a node-local SFU registry.
 pub struct GetActiveMujiSessions;
 
 #[derive(Debug, Clone)]
@@ -1116,6 +1140,25 @@ pub struct MujiPresenceUpdateOutcome {
     pub session_mujis: Vec<(FullJid, Muji)>,
     /// True when this update starts the room's active call state.
     pub active_call_started: bool,
+    /// See [`MujiPresenceState::continues_call`].
+    pub continues_call: bool,
+    /// The room keeps `sender_muji` from the other occupants for now
+    /// ([`MarkerAdmission::Hold`]).
+    pub held: bool,
+}
+
+impl MujiPresenceUpdateOutcome {
+    fn new(update: PresenceUpdateOutcome, state: MujiPresenceState, held: bool) -> Self {
+        Self {
+            update,
+            sender_muji: state.sender_muji,
+            active_muji: state.room_muji,
+            session_mujis: state.session_mujis,
+            active_call_started: state.active_call_started,
+            continues_call: state.continues_call,
+            held,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1138,7 +1181,7 @@ impl kameo::message::Message<UpsertMujiPresence> for RoomActor {
         if self.session_is_superseded(&msg.sender_jid, msg.occupant) {
             return Ok(None);
         }
-        Ok(self.upsert_muji_presence(msg))
+        Ok(self.upsert_muji_presence(msg, None))
     }
 }
 
@@ -1146,40 +1189,102 @@ impl RoomActor {
     fn upsert_muji_presence(
         &mut self,
         msg: UpsertMujiPresence,
+        held: Option<Box<Presence>>,
     ) -> Option<MujiPresenceUpdateOutcome> {
-        let sender_occupant = self.room.find_occupant_by_real_jid(&msg.sender_jid)?;
-        let sender_nick = sender_occupant.nick.clone();
-        let sender_real_jid = sender_occupant.real_jid.clone();
-        let sender_role = sender_occupant.role;
-        let sender_affiliation = sender_occupant.affiliation;
-        let room_jid = self.room.room_jid.clone();
-        let recipients = self
+        let update = self.muji_update_of(&msg.sender_jid)?;
+        let nick = &update.sender_nick;
+        // Bound to the session that emitted it, so that session's leave
+        // clears the call advertisement also while the occupant's other
+        // sessions stay in the room.
+        let shows_active = self
             .room
-            .occupants
-            .values()
-            .flat_map(|o| self.room.occupant_sessions(&o.nick))
-            .collect();
-        // Bind the call advertisement to the specific session that
-        // emitted it so a partial-session leave (one resource of a
-        // multi-resource occupant) clears the chip even when the
-        // user's other sessions remain in the room.
-        let muji_state =
-            self.room
-                .upsert_muji_presence(&sender_nick, msg.sender_jid.clone(), msg.muji);
-        Some(MujiPresenceUpdateOutcome {
-            update: PresenceUpdateOutcome {
-                sender_nick,
-                sender_real_jid,
-                sender_role,
-                sender_affiliation,
-                room_jid,
-                recipients,
-            },
-            sender_muji: muji_state.sender_muji,
-            active_muji: muji_state.room_muji,
-            session_mujis: muji_state.session_mujis,
-            active_call_started: muji_state.active_call_started,
+            .shown_muji_for_session(nick, &msg.sender_jid)
+            .is_some_and(|muji| muji.is_active());
+        let (state, held) = match held {
+            Some(stanza) if !shows_active => (
+                self.room
+                    .hold_call_marker(nick, msg.sender_jid, msg.muji, stanza),
+                true,
+            ),
+            _ => (
+                self.room
+                    .upsert_muji_presence(nick, msg.sender_jid, msg.muji),
+                false,
+            ),
+        };
+        Some(MujiPresenceUpdateOutcome::new(update, state, held))
+    }
+
+    /// Whom a change of `session`'s call marker is told, and about whom.
+    fn muji_update_of(&self, session: &FullJid) -> Option<PresenceUpdateOutcome> {
+        let occupant = self.room.find_occupant_by_real_jid(session)?;
+        Some(PresenceUpdateOutcome {
+            sender_nick: occupant.nick.clone(),
+            sender_real_jid: occupant.real_jid.clone(),
+            sender_role: occupant.role,
+            sender_affiliation: occupant.affiliation,
+            room_jid: self.room.room_jid.clone(),
+            recipients: self
+                .room
+                .occupants
+                .values()
+                .flat_map(|o| self.room.occupant_sessions(&o.nick))
+                .collect(),
         })
+    }
+}
+
+/// Show the call marker the room holds for `session`, if it holds one and
+/// `authorize` confirms, in the actor's turn, that the SFU has the session's
+/// current occupancy in the call.
+pub struct ShowHeldMarker {
+    pub session: FullJid,
+    pub authorize: Box<
+        dyn FnOnce(OccupancySessionGeneration) -> futures::future::BoxFuture<'static, bool> + Send,
+    >,
+}
+
+/// A held call marker the room now shows.
+#[derive(Debug)]
+pub struct ShownMarker {
+    pub update: MujiPresenceUpdateOutcome,
+    /// See [`InCallPresenceUpdateOutcome::in_call_sessions`].
+    pub in_call_sessions: Vec<(FullJid, InCallPresenceState)>,
+    /// The presence that carried the marker.
+    pub stanza: Box<Presence>,
+}
+
+impl kameo::message::Message<ShowHeldMarker> for RoomActor {
+    type Reply = Result<Option<Box<ShownMarker>>, Infallible>;
+
+    async fn handle(
+        &mut self,
+        msg: ShowHeldMarker,
+        _ctx: &mut Context<Self, Self::Reply>,
+    ) -> Self::Reply {
+        if !self.effectful_work_is_permitted().await {
+            return Ok(None);
+        }
+        let Some(update) = self.muji_update_of(&msg.session) else {
+            return Ok(None);
+        };
+        let nick = update.sender_nick.clone();
+        let Some(occupant) = self.room.session_generation(&msg.session) else {
+            return Ok(None);
+        };
+        if !self.room.holds_marker(&nick, &msg.session) || !(msg.authorize)(occupant).await {
+            return Ok(None);
+        }
+        Ok(self
+            .room
+            .show_held_marker(&nick, &msg.session)
+            .map(|(state, stanza)| {
+                Box::new(ShownMarker {
+                    update: MujiPresenceUpdateOutcome::new(update, state, false),
+                    in_call_sessions: self.room.in_call_sessions_for_nick(&nick),
+                    stanza,
+                })
+            }))
     }
 }
 
@@ -1194,39 +1299,17 @@ impl kameo::message::Message<ClearMujiPresence> for RoomActor {
         if !self.effectful_work_is_permitted().await {
             return Ok(None);
         }
-        let Some(sender_occupant) = self.room.find_occupant_by_real_jid(&msg.sender_jid) else {
+        let Some(update) = self.muji_update_of(&msg.sender_jid) else {
             return Ok(None);
         };
         if self.session_is_superseded(&msg.sender_jid, msg.occupant) {
             return Ok(Some(ClearMujiPresenceOutcome::Superseded));
         }
-        let sender_nick = sender_occupant.nick.clone();
-        let sender_real_jid = sender_occupant.real_jid.clone();
-        let sender_role = sender_occupant.role;
-        let sender_affiliation = sender_occupant.affiliation;
-        let muji_state = self.room.clear_muji_presence(&sender_nick, &msg.sender_jid);
-        let room_jid = self.room.room_jid.clone();
-        let recipients = self
+        let state = self
             .room
-            .occupants
-            .values()
-            .flat_map(|o| self.room.occupant_sessions(&o.nick))
-            .collect();
+            .clear_muji_presence(&update.sender_nick, &msg.sender_jid);
         Ok(Some(ClearMujiPresenceOutcome::Updated(Box::new(
-            MujiPresenceUpdateOutcome {
-                update: PresenceUpdateOutcome {
-                    sender_nick,
-                    sender_real_jid,
-                    sender_role,
-                    sender_affiliation,
-                    room_jid,
-                    recipients,
-                },
-                sender_muji: muji_state.sender_muji,
-                active_muji: muji_state.room_muji,
-                session_mujis: muji_state.session_mujis,
-                active_call_started: muji_state.active_call_started,
-            },
+            MujiPresenceUpdateOutcome::new(update, state, false),
         ))))
     }
 }
@@ -1244,7 +1327,7 @@ impl kameo::message::Message<GetActiveMujiSessions> for RoomActor {
             .muji_state
             .values()
             .flat_map(|entries| entries.iter())
-            .filter(|(_, muji)| muji.is_active())
+            .filter(|(_, marker)| marker.is_active())
             .map(|(session, _)| session.clone())
             .collect();
         sessions.sort_by_key(ToString::to_string);

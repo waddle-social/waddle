@@ -146,6 +146,10 @@ fn room_metadata_form(
 /// XEP-0045 §7.12 well-known disco node for reserved-nick discovery.
 const NODE_ROOMUSER_ITEM: &str = "x-roomuser-item";
 
+/// XEP-0045 §18.1.1: the well-known disco node for the extensions a room
+/// lets through.
+pub(crate) const NODE_MUC_TRAFFIC: &str = "http://jabber.org/protocol/muc#traffic";
+
 /// Snapshot-ask deadline for reserved-nick discovery: a wedged room
 /// actor must not stall disco#info handling.
 const RESERVED_NICK_ASK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);

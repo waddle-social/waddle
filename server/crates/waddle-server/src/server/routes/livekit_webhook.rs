@@ -57,6 +57,7 @@ use super::muc_muji_clear::{
 };
 use super::webhook_delivery::{WebhookDeliveryObservation, WebhookDeliveryStore, WebhookEventId};
 use super::webhook_ingress::{self, WebhookIngressLimits};
+use super::websocket::handlers::presence::show_held_marker;
 use super::websocket::{note_participant_left_by_call_id, WebSocketState};
 use crate::server::tenant_runtime::TenantRuntime;
 
@@ -598,7 +599,7 @@ async fn eject_waiting_participant(
 }
 
 async fn process_participant_joined(
-    state: &WebSocketState,
+    state: &Arc<WebSocketState>,
     call_id: &CallId,
     env: &ParticipantEnvelope,
     binding: Option<&CallBinding>,
@@ -702,6 +703,14 @@ async fn process_participant_joined(
                 warn!(room = %call_id, call.id = %call_id_field, "asking LiveKit to retry participant_joined after a transient failure");
                 WebhookEffectOutcome::Retryable("voice_grant_reassert_failed")
             } else {
+                if let (Ok(room), Ok(session)) = (
+                    call_id.as_str().parse::<BareJid>(),
+                    env.participant.identity.parse::<FullJid>(),
+                ) {
+                    if let Err(error) = show_held_marker(state, room, session).await {
+                        warn!(room = %call_id, %error, "could not show a held call marker");
+                    }
+                }
                 WebhookEffectOutcome::Completed
             }
         }
@@ -1008,7 +1017,7 @@ pub fn spawn_reconciliation_task(state: Arc<WebSocketState>, reconciler: Arc<dyn
 /// then repair each swept MUC advertisement without repeating the already
 /// completed SFU departure or revoking a successor's credentials.
 async fn reconcile_once(
-    state: &WebSocketState,
+    state: &Arc<WebSocketState>,
     reconciler: &dyn SfuReconciler,
     grace: chrono::Duration,
     non_occupant_streaks: &mut super::sfu_voice_reconcile::NonOccupantStreaks,
@@ -1504,7 +1513,7 @@ mod tests {
     use waddle_xmpp::muc::room_actor::UpsertMujiPresence;
     use waddle_xmpp::protocol::ConnectionPhase;
     use waddle_xmpp::xep::xep0167::MediaKind;
-    use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent};
+    use waddle_xmpp::xep::xep0272::{Creator, Muji, MujiContent, NS_MUJI};
 
     #[derive(Clone, Default)]
     struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
@@ -1837,13 +1846,7 @@ mod tests {
             voices: AtomicUsize::new(0),
         };
         let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
-        reconcile_once(
-            state.as_ref(),
-            &probe,
-            chrono::Duration::zero(),
-            &mut streaks,
-        )
-        .await;
+        reconcile_once(&state, &probe, chrono::Duration::zero(), &mut streaks).await;
         assert_eq!(probe.scans.load(Ordering::SeqCst), 1);
         assert_eq!(probe.voices.load(Ordering::SeqCst), 1);
     }
@@ -1897,7 +1900,7 @@ mod tests {
         .await;
         let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
         reconcile_once(
-            state.as_ref(),
+            &state,
             sfu.as_ref(),
             chrono::Duration::seconds(120),
             &mut streaks,
@@ -1986,13 +1989,7 @@ mod tests {
             })),
         };
         let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
-        reconcile_once(
-            state.as_ref(),
-            &reconciler,
-            chrono::Duration::zero(),
-            &mut streaks,
-        )
-        .await;
+        reconcile_once(&state, &reconciler, chrono::Duration::zero(), &mut streaks).await;
         let room = snapshot_room(state.as_ref(), &room_jid).await.room;
         assert_eq!(room.session_generation(&alice), Some(actor_generation));
         assert!(room.muji_for_session("alice", &alice).is_none());
@@ -2004,6 +2001,116 @@ mod tests {
             recorder.snapshot().is_empty(),
             "actor-only cleanup cannot unregister provider media"
         );
+    }
+
+    struct LiveReconciler(Vec<Identity>);
+
+    impl waddle_sfu::SfuReconciler for LiveReconciler {
+        fn reconcile_active_calls(&self, _: chrono::Duration) -> waddle_sfu::ReconcileFuture<'_> {
+            Box::pin(async { waddle_sfu::ReconcilePassSummary::default() })
+        }
+
+        fn live_participants<'a>(
+            &'a self,
+            _: &'a CallId,
+        ) -> waddle_sfu::LiveParticipantsFuture<'a> {
+            Box::pin(async { Some(self.0.clone()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn reconciliation_shows_a_marker_whose_join_report_was_lost() {
+        let recorder = Arc::new(RecordingSfu::default());
+        let state = create_test_websocket_state_with_sfu(recorder.clone()).await;
+        let owner = create_test_server_owner_session(state.as_ref(), "alice").await;
+        let room: BareJid = "lost-report@muc.example.com".parse().expect("room");
+        let alice: FullJid = "alice@example.com/web".parse().expect("JID");
+        let bob: FullJid = "bob@example.com/web".parse().expect("JID");
+        let (to_bob, mut bobs) = tokio::sync::mpsc::channel(32);
+        state
+            .deps
+            .protocol
+            .connection_registry
+            .register(bob.clone(), to_bob);
+        let alices_generation = waddle_xmpp_core::OccupancySessionGeneration::mint();
+        for (session, nick, generation, authenticated) in [
+            (&alice, "alice", alices_generation, Some(&owner)),
+            (
+                &bob,
+                "bob",
+                waddle_xmpp_core::OccupancySessionGeneration::mint(),
+                None,
+            ),
+        ] {
+            let responses = crate::server::routes::websocket::handlers::presence::handle_muc_join(
+                state.as_ref(),
+                "example.com",
+                &room,
+                session,
+                nick,
+                None,
+                crate::server::routes::websocket::handlers::presence::MucJoinConnectionContext {
+                    occupancy_session: generation,
+                    authenticated_session: authenticated,
+                    registry_owner: None,
+                },
+            )
+            .await;
+            crate::server::routes::websocket::tests::unlock_room_the_join_created(
+                state.as_ref(),
+                &room,
+                &responses,
+            )
+            .await;
+        }
+        let mut marker = xmpp_parsers::presence::Presence::available();
+        marker.to = Some(
+            room.with_resource_str("alice")
+                .expect("occupant address")
+                .into(),
+        );
+        marker.payloads.push(active_muji().to_element());
+        crate::server::routes::websocket::handlers::presence::handle_presence_with_occupancy_session(
+            marker,
+            "example.com",
+            "muc.example.com",
+            state.as_ref(),
+            &ConnectionPhase::ready(alice.clone(), false),
+            Some(&owner),
+            (alices_generation, None),
+        )
+        .await;
+        let mut shown_to_bob = || {
+            std::iter::from_fn(|| bobs.try_recv().ok())
+                .filter(|outbound| {
+                    matches!(&outbound.stanza, waddle_xmpp::Stanza::Presence(presence)
+                        if presence.payloads.iter().any(|payload| payload.is("muji", NS_MUJI)))
+                })
+                .count()
+        };
+        assert_eq!(shown_to_bob(), 0);
+        let voices = crate::server::routes::websocket::get_room_actor(state.as_ref(), &room)
+            .await
+            .expect("room")
+            .ask(waddle_xmpp::muc::room_actor::OccupantVoices)
+            .await
+            .expect("occupants");
+        assert_eq!(voices.len(), 2, "both are in the room: {voices:?}");
+
+        let joined = vec![Identity::from_jid(alice.clone())];
+        recorder.set_participants(joined.clone());
+        let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
+        for (pass, markers) in [("shows it", 1), ("has nothing new to show", 0)] {
+            reconcile_once(
+                &state,
+                &LiveReconciler(joined.clone()),
+                chrono::Duration::zero(),
+                &mut streaks,
+            )
+            .await;
+            assert_eq!(shown_to_bob(), markers, "a pass that {pass}");
+        }
+        assert!(state.deps.protocol.call_threads.contains_key(&room));
     }
 
     async fn assert_cold_owner_provider_media_preserves_the_call_thread(target_is_live: bool) {
@@ -2149,13 +2256,7 @@ mod tests {
             })),
         };
         let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
-        reconcile_once(
-            state.as_ref(),
-            &reconciler,
-            chrono::Duration::zero(),
-            &mut streaks,
-        )
-        .await;
+        reconcile_once(&state, &reconciler, chrono::Duration::zero(), &mut streaks).await;
         let jobs = state
             .deps
             .protocol
@@ -2191,13 +2292,7 @@ mod tests {
         };
         let mut streaks = super::super::sfu_voice_reconcile::NonOccupantStreaks::default();
 
-        reconcile_once(
-            state.as_ref(),
-            &reconciler,
-            chrono::Duration::zero(),
-            &mut streaks,
-        )
-        .await;
+        reconcile_once(&state, &reconciler, chrono::Duration::zero(), &mut streaks).await;
 
         assert_eq!(
             metrics.histogram_count("waddle.call.reconcile.pass_duration", &[]),

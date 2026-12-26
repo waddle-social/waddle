@@ -34,6 +34,8 @@ use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0166::NS_JINGLE;
 use waddle_xmpp::xep::xep0167::MediaKind;
 use waddle_xmpp::xep::xep0272::{find_muji, Creator, Muji, MujiContent, NS_MUJI};
+use waddle_xmpp::xep::xep_waddle_call_thread::NS_WADDLE_CALL_THREAD;
+use waddle_xmpp::xep::xep_waddle_in_call::NS_WADDLE_IN_CALL;
 use waddle_xmpp::xep::xep_waddle_livekit_transport::{
     WaddleLiveKitTransport, NS_WADDLE_LIVEKIT_TRANSPORT,
 };
@@ -43,7 +45,7 @@ use xmpp_parsers::iq::Iq;
 use xmpp_parsers::jingle::Action;
 use xmpp_parsers::stanza_error::DefinedCondition;
 
-use crate::co_hosted_tenant_federation::{Client, ARRIVES};
+use crate::co_hosted_tenant_federation::{features, Client, ARRIVES, QUIET};
 
 use super::host_mute::races::set_role;
 use super::participant_notices::{
@@ -551,6 +553,8 @@ async fn a_visitors_call_marker_reaches_the_room_rebuilt() {
         Some(Muji::preparing())
     );
 
+    enters_media(&visit, &mut bob).await;
+
     let sent: Element = "<muji xmlns='urn:xmpp:jingle:muji:0' room='den@muc.other.example'>\
            <content creator='initiator' name='audio'>\
              <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='audio' ssrc='1'>\
@@ -568,6 +572,306 @@ async fn a_visitors_call_marker_reaches_the_room_rebuilt() {
         Some(rebuilt.clone())
     );
     assert_eq!(marker(&bobs_presence(&mut alice).await), Some(rebuilt));
+}
+
+/// Bob joins the call under the session `visit` and LiveKit reports him in it.
+async fn enters_media(visit: &Visit, bob: &mut Client) {
+    let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    report(
+        &app,
+        "participant_joined",
+        &full_jid(&bob.0),
+        &token.attributes,
+    )
+    .await;
+}
+
+/// The room's "started a call" message, if `client` gets one in time.
+async fn call_started(client: &mut Client, within: Duration) -> Option<Element> {
+    client
+        .receives(within, |stanza| {
+            stanza.name() == "message" && stanza.has_child("call-thread", NS_WADDLE_CALL_THREAD)
+        })
+        .await
+}
+
+#[tokio::test]
+async fn a_call_marker_reaches_the_room_once_livekit_has_its_occupant() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    bobs_presence(&mut alice).await;
+    let audio = contents(&[MediaKind::Audio]);
+
+    publish(&mut bob, Some(audio.to_element())).await;
+    assert_eq!(marker(&bobs_presence(&mut bob).await), Some(audio.clone()));
+    assert_eq!(marker(&bobs_presence(&mut alice).await), None);
+
+    // The service accepting him is not the SFU having him.
+    let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
+    assert_eq!(call_started(&mut alice, QUIET).await, None);
+
+    report(
+        &app,
+        "participant_joined",
+        &full_jid(&bob.0),
+        &token.attributes,
+    )
+    .await;
+    assert_eq!(marker(&bobs_presence(&mut alice).await), Some(audio));
+    assert!(call_started(&mut alice, ARRIVES).await.is_some());
+}
+
+/// Bob's in-room presence with a call marker and in-call markers. As in
+/// [`publish`], only one with a call marker has the `muc` element.
+async fn publish_in_call(bob: &mut Client, muji: Option<Muji>, in_call: Element) {
+    let muc = muji
+        .is_some()
+        .then(|| Element::builder("x", NS_MUC).build());
+    bob.send(
+        Element::builder("presence", JABBER_CLIENT)
+            .attr(attr!("to"), BOB)
+            .append_all(muc)
+            .append_all(muji.map(|muji| muji.to_element()))
+            .append(in_call)
+            .build(),
+    )
+    .await;
+}
+
+fn in_call_markers(presence: &Element) -> Option<Element> {
+    presence.get_child("in-call", NS_WADDLE_IN_CALL).cloned()
+}
+
+#[tokio::test]
+async fn a_visitors_in_call_markers_reach_the_room_while_it_is_in_the_call() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    bobs_presence(&mut alice).await;
+    let audio = contents(&[MediaKind::Audio]);
+    let raised = |sid: Option<&str>| {
+        ["hand-raised", "muted", "other"]
+            .into_iter()
+            .fold(
+                Element::builder("in-call", NS_WADDLE_IN_CALL).attr(attr!("sid"), sid),
+                |in_call, state| in_call.append(Element::builder(state, NS_WADDLE_IN_CALL)),
+            )
+            .build()
+    };
+    let rebuilt: Element = "<in-call xmlns='urn:waddle:in-call:0'><hand-raised/><muted/></in-call>"
+        .parse()
+        .expect("in-call markers");
+
+    // Until LiveKit has him, neither his call nor his hand is told.
+    publish_in_call(&mut bob, Some(audio.clone()), raised(None)).await;
+    let own = bobs_presence(&mut bob).await;
+    assert_eq!(in_call_markers(&own), Some(rebuilt.clone()));
+    let seen = bobs_presence(&mut alice).await;
+    assert_eq!((marker(&seen), in_call_markers(&seen)), (None, None));
+
+    enters_media(&visit, &mut bob).await;
+    let seen = bobs_presence(&mut alice).await;
+    assert_eq!(marker(&seen), Some(audio.clone()));
+    assert_eq!(in_call_markers(&seen), Some(rebuilt.clone()));
+
+    // A later change is told at once, without anything the room cannot read.
+    publish_in_call(
+        &mut bob,
+        Some(audio),
+        Element::builder("in-call", NS_WADDLE_IN_CALL).build(),
+    )
+    .await;
+    assert_eq!(in_call_markers(&bobs_presence(&mut alice).await), None);
+
+    // Out of the call there is no hand to raise.
+    publish_in_call(&mut bob, None, raised(Some("visit"))).await;
+    let seen = bobs_presence(&mut alice).await;
+    assert_eq!((marker(&seen), in_call_markers(&seen)), (None, None));
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_before_livekit_has_it_started_no_call() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
+    let mut bob = visit.visitor("bob").await;
+    bob.join(ROOM, "bob").await;
+    bobs_presence(&mut alice).await;
+    publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
+    assert_eq!(marker(&bobs_presence(&mut alice).await), None);
+    let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
+
+    publish(&mut bob, None).await;
+    assert_eq!(marker(&bobs_presence(&mut alice).await), None);
+
+    // LiveKit's late report finds nothing to tell.
+    let app = livekit_application_router(Arc::clone(&visit.fixture.state));
+    let jid = full_jid(&bob.0);
+    report(&app, "participant_joined", &jid, &token.attributes).await;
+    let told = alice
+        .receives(QUIET, |stanza| {
+            stanza.name() == "message" || find_muji(stanza).is_some()
+        })
+        .await;
+    assert!(told.is_none(), "{told:?}");
+}
+
+const NODE_TRAFFIC: &str = "http://jabber.org/protocol/muc#traffic";
+
+/// The answer to a query for the extensions a room allows (XEP-0045
+/// §18.1.1).
+async fn traffic(client: &mut Client) -> Element {
+    let query = Element::builder("query", DISCO_INFO_NS)
+        .attr(attr!("node"), NODE_TRAFFIC)
+        .build();
+    client.iq("get", ROOM, "traffic", query).await
+}
+
+/// One payload a visitor may send of every namespace the room lets through,
+/// for a presence and for a message with the text "hi @alice". The latter
+/// speak of the message the visitor sent with the id `own`, to which the
+/// room gave the id `in_room`; its retraction is last.
+fn allowed_payloads(in_room: &str) -> (Vec<Element>, Vec<Element>) {
+    let of_own = |name: &str, ns: &str| Element::builder(name, ns).attr(attr!("id"), in_room);
+    let ns_reactions = "urn:xmpp:reactions:0";
+    let reactions = of_own("reactions", ns_reactions)
+        .append(Element::builder("reaction", ns_reactions).append("👋"))
+        .build();
+    let reply = of_own("reply", "urn:xmpp:reply:0").build();
+    let retract = of_own("retract", "urn:xmpp:message-retract:1").build();
+    let parse = |payloads: &[&str]| {
+        payloads
+            .iter()
+            .map(|payload| payload.parse().expect("payload"))
+            .collect()
+    };
+    (
+        parse(&[
+            "<c xmlns='http://jabber.org/protocol/caps' hash='sha-1' node='https://c.example' \
+               ver='QgayPKawpkPSDYmwT/WM94uAlu0='/>",
+            "<muji xmlns='urn:xmpp:jingle:muji:0'><content creator='initiator' name='audio'>\
+               <description xmlns='urn:xmpp:jingle:apps:rtp:1' media='audio'/></content></muji>",
+            "<in-call xmlns='urn:waddle:in-call:0'><muted/></in-call>",
+        ]),
+        parse(&[
+            "<origin-id xmlns='urn:xmpp:sid:0' id='origin'/>",
+            "<replace xmlns='urn:xmpp:message-correct:0' id='own'/>",
+            "<fallback xmlns='urn:xmpp:fallback:0' for='urn:xmpp:reply:0'/>",
+            "<markable xmlns='urn:xmpp:chat-markers:0'/>",
+            "<active xmlns='http://jabber.org/protocol/chatstates'/>",
+            "<file-sharing xmlns='urn:xmpp:sfs:0'>\
+               <file xmlns='urn:xmpp:file:metadata:0'><name>a.png</name></file>\
+               <sources><url-data xmlns='http://jabber.org/protocol/url-data' \
+                 target='https://files.example/a.png'/></sources></file-sharing>",
+            "<reference xmlns='urn:xmpp:reference:0' type='mention' begin='3' end='9' \
+               uri='xmpp:alice@example.com'/>",
+        ])
+        .into_iter()
+        .chain([reactions, reply, retract])
+        .collect(),
+    )
+}
+
+/// The room tells a visitor which extensions it lets through, and lets
+/// through exactly those.
+#[tokio::test]
+async fn the_room_lists_the_extensions_it_lets_a_visitor_send() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
+    let mut bob = bob_in_call(&visit).await;
+    while marker(&bobs_presence(&mut alice).await).is_none() {}
+
+    let answer = traffic(&mut bob).await;
+    assert_eq!(answer.attr("type"), Some("result"), "{answer:?}");
+    let query = answer.get_child("query", DISCO_INFO_NS).expect("query");
+    assert_eq!(query.attr("node"), Some(NODE_TRAFFIC));
+    let mut listed = features(&answer);
+    listed.sort();
+
+    let unlisted = Element::builder("hats", "urn:waddle:hats:0").build();
+    let message = |id: &str, payload: Option<&Element>| {
+        Element::builder("message", JABBER_CLIENT)
+            .attr(attr!("to"), ROOM)
+            .attr(attr!("type"), "groupchat")
+            .attr(attr!("id"), id)
+            .append(
+                Element::builder("body", JABBER_CLIENT)
+                    .append("hi @alice")
+                    .build(),
+            )
+            .append_all(payload.cloned())
+            .append(unlisted.clone())
+            .build()
+    };
+    bob.send(message("own", None)).await;
+    let own = alice
+        .receives(ARRIVES, |stanza| stanza.attr("id") == Some("own"))
+        .await
+        .expect("Bob's message");
+    let in_room = own
+        .get_child("stanza-id", "urn:xmpp:sid:0")
+        .and_then(|id| id.attr("id"))
+        .expect("the room's id");
+    let (in_presence, in_messages) = allowed_payloads(in_room);
+    let mut passed = Vec::new();
+    bob.send(
+        Element::builder("presence", JABBER_CLIENT)
+            .attr(attr!("to"), BOB)
+            .append_all(in_presence.iter().cloned())
+            .append(unlisted.clone())
+            .build(),
+    )
+    .await;
+    let seen = bobs_presence(&mut alice).await;
+    assert!(!seen.children().any(|child| child.ns() == unlisted.ns()));
+    passed.extend(
+        in_presence
+            .iter()
+            .map(Element::ns)
+            .filter(|ns| seen.children().any(|child| child.ns() == *ns)),
+    );
+    for payload in &in_messages {
+        bob.send(message(payload.name(), Some(payload))).await;
+    }
+    for payload in &in_messages {
+        let seen = alice
+            .receives(ARRIVES, |stanza| {
+                stanza.name() == "message"
+                    && stanza
+                        .children()
+                        .any(|child| child.is(payload.name(), payload.ns().as_str()))
+            })
+            .await
+            .unwrap_or_else(|| panic!("{payload:?} reaches the room"));
+        assert!(!seen.children().any(|child| child.ns() == unlisted.ns()));
+        passed.push(payload.ns());
+    }
+    passed.sort();
+    assert_eq!(listed, passed);
+}
+
+/// The room lets every extension of its own server's accounts through but
+/// those it authors, which no list of what is allowed can say. A room that
+/// does not exist says nothing about its traffic.
+#[tokio::test]
+async fn the_room_keeps_no_list_for_its_own_servers_accounts() {
+    let visit = Visit::start(&owner(true, true)).await;
+    let mut alice = Client(visit.fixture.creator_with_waiting_room_off().await);
+    let answer = traffic(&mut alice).await;
+    assert_eq!(condition(&answer), Some("feature-not-implemented"));
+
+    let mut bob = visit.visitor("bob").await;
+    let query = Element::builder("query", DISCO_INFO_NS)
+        .attr(attr!("node"), NODE_TRAFFIC)
+        .build();
+    let nowhere = bob
+        .iq("get", "nowhere@muc.example.com", "nowhere", query)
+        .await;
+    assert_eq!(condition(&nowhere), Some("item-not-found"));
 }
 
 #[tokio::test]
@@ -628,13 +932,14 @@ async fn a_visitor_is_held_when_it_tries_to_start_the_next_call() {
     super::waiting_room_gate::assert_held(&frames, false);
 }
 
-/// Bob seated in the room and in its call under the session `visit`.
+/// Bob seated in the room and in its call under the session `visit`, where
+/// LiveKit has him, so the room shows his marker.
 pub(super) async fn bob_in_call(visit: &Visit) -> Client {
     let mut bob = visit.visitor("bob").await;
     bob.join(ROOM, "bob").await;
     publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
     bobs_presence(&mut bob).await;
-    join_call(&mut bob.0, "visit").await;
+    enters_media(visit, &mut bob).await;
     assert!(visit.in_call(&full_jid(&bob.0)));
     bob
 }
@@ -862,10 +1167,10 @@ async fn livekits_reports_about_a_visitor_are_the_owners() {
     publish(&mut bob, Some(contents(&[MediaKind::Audio]).to_element())).await;
     bobs_presence(&mut bob).await;
     let token = token(&join_call(&mut bob.0, "visit").await).expect("visitor token");
-    while marker(&bobs_presence(&mut alice).await).is_none() {}
     let jid = full_jid(&bob.0);
 
     report(&app, "participant_joined", &jid, &token.attributes).await;
+    while marker(&bobs_presence(&mut alice).await).is_none() {}
     report(&app, "participant_left", &jid, &token.attributes).await;
 
     // Everyone in the room is told, the visitor at its own connection too.

@@ -89,7 +89,7 @@ mod community_rsvp;
 mod conn_state;
 mod destination_route;
 mod disco_info;
-pub(crate) use disco_info::muc_disco_info_for_remote;
+pub(crate) use disco_info::{muc_disco_info_for_remote, NODE_MUC_TRAFFIC};
 mod disco_items;
 pub(crate) use disco_items::{muc_rooms_for_remote, page_listing, RoomListings};
 mod call_token_refresh;

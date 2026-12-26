@@ -256,7 +256,7 @@ impl MucRoom {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::muc::room::RoomConfig;
+    use crate::muc::room::{CallMarker, RoomConfig};
 
     fn bare(value: &str) -> BareJid {
         value.parse().expect("valid bare JID")
@@ -372,7 +372,7 @@ mod tests {
         room.muji_state
             .entry("alice".to_string())
             .or_default()
-            .insert(alice.clone(), Muji::preparing());
+            .insert(alice.clone(), CallMarker::shown(Muji::preparing()));
         assert!(room.muji_for_session("alice", &alice).is_some());
 
         // Same generation (SM replay) keeps the advertisement.

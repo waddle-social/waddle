@@ -28,6 +28,7 @@ use crate::server::bootstrap_membership::DEPLOYMENT_SERVER_ID;
 use crate::server::xmpp_state::{get_xmpp_channel, XmppChannelRecord};
 use waddle_xmpp::protocol::ConnectionPhase;
 
+mod call_marker;
 mod muc;
 mod muc_update;
 mod probe;
@@ -35,6 +36,7 @@ mod regular;
 mod remote;
 mod subscription;
 
+pub(crate) use call_marker::show_held_marker;
 pub(crate) use muc::call_knock_standing;
 pub use muc::parse_room_jid_context;
 pub(crate) use muc::registered_remote_resource_write_accepted_delivery;
@@ -53,7 +55,9 @@ pub use muc::{
 #[cfg(test)]
 pub use muc::{handle_muc_join, MucJoinConnectionContext};
 pub(crate) use muc::{managed_channel_standing, principal_witness};
-pub(crate) use muc_update::{try_handle_muc_presence_update, PresenceNickAuthority};
+pub(crate) use muc_update::{
+    extract_in_call_presence_state, try_handle_muc_presence_update, PresenceNickAuthority,
+};
 use probe::handle_presence_probe;
 use regular::handle_regular_presence_update;
 pub(in crate::server::routes::websocket) use regular::present_pending_subscriptions;

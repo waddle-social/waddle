@@ -6,6 +6,8 @@ use minidom::Element;
 use tokio::sync::Mutex;
 use ws_common::{TestServer, WsXmppClient};
 
+use super::calls_e2e_ws::{enter_call_media, start_call_server};
+
 const DOMAIN: &str = "localhost";
 const ALICE: &str = "admin";
 const BOB: &str = "bob";
@@ -254,7 +256,7 @@ async fn grant_channel_member(admin: &mut WsXmppClient, channel_jid: &str, membe
 #[tokio::test]
 async fn raise_hand_presence_reflects_in_call_child_alongside_muji() {
     let _guard = TEST_SERIAL.lock().await;
-    let server = TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD)]);
+    let (_livekit, server) = start_call_server(&[(BOB, BOB_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "hand-alice").await;
     let mut bob = connect(&server, BOB, BOB_PASSWORD, "hand-bob").await;
@@ -263,6 +265,7 @@ async fn raise_hand_presence_reflects_in_call_child_alongside_muji() {
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
     join_room(&mut bob, &room, BOB).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     // Alice enters the call and raises her hand in one presence update.
     alice
         .send(&call_presence(&room, ALICE, true, false))
@@ -313,7 +316,7 @@ async fn leave_call_presence_forces_hand_lowered_despite_stale_marker() {
     // client still attached — otherwise a non-participant's hand is reflected
     // and replayed to late joiners.
     let _guard = TEST_SERIAL.lock().await;
-    let server = TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD)]);
+    let (_livekit, server) = start_call_server(&[(BOB, BOB_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "stale-alice").await;
     let mut bob = connect(&server, BOB, BOB_PASSWORD, "stale-bob").await;
@@ -322,6 +325,7 @@ async fn leave_call_presence_forces_hand_lowered_despite_stale_marker() {
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
     join_room(&mut bob, &room, BOB).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     // Alice raises her hand legitimately, then bob drains the raise.
     alice
         .send(&call_presence(&room, ALICE, true, false))
@@ -360,7 +364,7 @@ async fn leave_call_presence_forces_mute_cleared_despite_stale_marker() {
     // a buggy/hostile client still attached — otherwise a non-participant is
     // reflected and replayed to late joiners as muted.
     let _guard = TEST_SERIAL.lock().await;
-    let server = TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD)]);
+    let (_livekit, server) = start_call_server(&[(BOB, BOB_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "stale-mute-alice").await;
     let mut bob = connect(&server, BOB, BOB_PASSWORD, "stale-mute-bob").await;
@@ -369,6 +373,7 @@ async fn leave_call_presence_forces_mute_cleared_despite_stale_marker() {
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
     join_room(&mut bob, &room, BOB).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     // Alice enters the call muted legitimately, then bob drains the reflection.
     alice
         .send(&call_presence(&room, ALICE, false, true))
@@ -402,14 +407,15 @@ async fn leave_call_presence_forces_mute_cleared_despite_stale_marker() {
 #[tokio::test]
 async fn raised_hand_replays_to_late_joiner_and_clears_on_lower() {
     let _guard = TEST_SERIAL.lock().await;
-    let server =
-        TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]);
+    let (_livekit, server) =
+        start_call_server(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "late-alice").await;
     let room = format!("hand-{}@muc.{DOMAIN}", uuid::Uuid::new_v4());
     join_room(&mut alice, &room, ALICE).await;
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     // Alice enters the call and raises her hand, then drains her own echo
     // so the room actor has committed the state before Carol arrives.
     alice
@@ -462,10 +468,63 @@ async fn raised_hand_replays_to_late_joiner_and_clears_on_lower() {
 }
 
 #[tokio::test]
+async fn a_late_joiner_sees_a_caller_only_once_livekit_has_it() {
+    let _guard = TEST_SERIAL.lock().await;
+    let (_livekit, server) =
+        start_call_server(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]).await;
+    let alice_password = server.fixed_account_password().to_string();
+    let mut alice = connect(&server, ALICE, &alice_password, "held-alice").await;
+    let room = format!("held-{}@muc.{DOMAIN}", uuid::Uuid::new_v4());
+    join_room(&mut alice, &room, ALICE).await;
+    ws_common::iq::unlock_created_room(&mut alice, &room).await;
+    alice
+        .send(&call_presence(&room, ALICE, true, false))
+        .await
+        .expect("alice says she is in the call");
+    alice
+        .recv_matching(|f| f.contains("hand-raised"))
+        .await
+        .expect("alice sees her own marker");
+
+    let mut carol = connect(&server, CAROL, CAROL_PASSWORD, "held-carol").await;
+    carol
+        .send(&muc_join_presence(&room, CAROL))
+        .await
+        .expect("carol joins");
+    let replay = carol
+        .recv_until(|f| f.contains("<subject"))
+        .await
+        .expect("carol join replay");
+    let alice_from = format!("{room}/{ALICE}");
+    let of_alice: Vec<_> = replay.iter().filter(|f| f.contains(&alice_from)).collect();
+    assert!(!of_alice.is_empty(), "alice is in the room: {replay:?}");
+    assert!(
+        of_alice
+            .iter()
+            .all(|f| !f.contains(NS_MUJI) && !f.contains(NS_WADDLE_IN_CALL)),
+        "nothing says alice is in a call: {of_alice:?}"
+    );
+
+    enter_call_media(&server, &mut alice, &room).await;
+    let shown = carol
+        .recv_matching(|f| f.contains(&alice_from) && f.contains(NS_MUJI))
+        .await
+        .expect("carol sees alice's call");
+    assert!(
+        presence_in_call_child(&shown)
+            .is_some_and(|c| c.children().any(|g| g.name() == "hand-raised")),
+        "with her raised hand: {shown}"
+    );
+
+    let _ = carol.close().await;
+    let _ = alice.close().await;
+}
+
+#[tokio::test]
 async fn managed_members_only_join_replays_raised_hand_state() {
     let _guard = TEST_SERIAL.lock().await;
-    let server =
-        TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]);
+    let (_livekit, server) =
+        start_call_server(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut admin = connect(&server, ALICE, &alice_password, "managed-hand-admin").await;
     let mut bob = connect(&server, BOB, BOB_PASSWORD, "managed-hand-bob").await;
@@ -494,6 +553,7 @@ async fn managed_members_only_join_replays_raised_hand_state() {
     grant_channel_member(&mut admin, &channel_jid, &format!("{CAROL}@{DOMAIN}")).await;
 
     join_room(&mut bob, &channel_jid, BOB).await;
+    enter_call_media(&server, &mut bob, &channel_jid).await;
 
     bob.send(&call_presence(&channel_jid, BOB, true, false))
         .await
@@ -537,7 +597,7 @@ async fn mute_presence_reflects_in_call_child_alongside_muji() {
     // the raised hand — a `<muted/>` marker sibling of `<muji/>` (never
     // nested). The server reflects the room-authoritative state to peers.
     let _guard = TEST_SERIAL.lock().await;
-    let server = TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD)]);
+    let (_livekit, server) = start_call_server(&[(BOB, BOB_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "mute-alice").await;
     let mut bob = connect(&server, BOB, BOB_PASSWORD, "mute-bob").await;
@@ -546,6 +606,7 @@ async fn mute_presence_reflects_in_call_child_alongside_muji() {
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
     join_room(&mut bob, &room, BOB).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     // Alice enters the call muted in one presence update.
     alice
         .send(&call_presence(&room, ALICE, false, true))
@@ -592,14 +653,15 @@ async fn mute_presence_reflects_in_call_child_alongside_muji() {
 #[tokio::test]
 async fn muted_state_replays_to_late_joiner_and_clears_on_unmute() {
     let _guard = TEST_SERIAL.lock().await;
-    let server =
-        TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]);
+    let (_livekit, server) =
+        start_call_server(&[(BOB, BOB_PASSWORD), (CAROL, CAROL_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "mute-late-alice").await;
     let room = format!("mute-{}@muc.{DOMAIN}", uuid::Uuid::new_v4());
     join_room(&mut alice, &room, ALICE).await;
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     // Alice enters the call muted, then drains her own echo so the room actor
     // has committed the state before Carol arrives.
     alice
@@ -656,7 +718,7 @@ async fn hand_raised_and_muted_coexist_on_the_wire() {
     // Both sub-states advertised at once reflect as two sibling marker
     // children of one `<in-call/>` element.
     let _guard = TEST_SERIAL.lock().await;
-    let server = TestServer::start_with_extra_accounts(&[(BOB, BOB_PASSWORD)]);
+    let (_livekit, server) = start_call_server(&[(BOB, BOB_PASSWORD)]).await;
     let alice_password = server.fixed_account_password().to_string();
     let mut alice = connect(&server, ALICE, &alice_password, "both-alice").await;
     let mut bob = connect(&server, BOB, BOB_PASSWORD, "both-bob").await;
@@ -665,6 +727,7 @@ async fn hand_raised_and_muted_coexist_on_the_wire() {
     ws_common::iq::unlock_created_room(&mut alice, &room).await;
     join_room(&mut bob, &room, BOB).await;
 
+    enter_call_media(&server, &mut alice, &room).await;
     alice
         .send(&call_presence(&room, ALICE, true, true))
         .await
