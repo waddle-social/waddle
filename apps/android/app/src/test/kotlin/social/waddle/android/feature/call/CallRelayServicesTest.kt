@@ -15,6 +15,9 @@ import social.waddle.android.client.FAKE_CALL_SERVICE
 import social.waddle.android.client.RecordedCallVerb
 import social.waddle.android.client.calls.CallEndReason
 import social.waddle.android.client.calls.CallState
+import social.waddle.client.ffi.WaddleCallEvent
+import social.waddle.client.ffi.WaddleCallEventKind
+import social.waddle.client.ffi.WaddleClientEvent
 import social.waddle.client.ffi.WaddleException
 import social.waddle.client.ffi.WaddleExternalService
 import social.waddle.client.ffi.WaddleExternalServiceType
@@ -84,6 +87,25 @@ class CallRelayServicesTest {
         val sid = acceptDirectCall(harness)
 
         assertEquals(CallState.Ended(sid, CallEndReason.Refused("You can’t join this call.")), harness.state)
+        harness.manager.logout()
+    }
+
+    @Test
+    fun `the refusal explanation outlasts the peer's own end messages`() = runTest {
+        val harness = signedIn()
+        harness.client.externalServicesFailure = WaddleException.Stanza("forbidden", "This meeting is locked.")
+        val sid = acceptDirectCall(harness)
+
+        val ends = listOf(
+            WaddleCallEventKind.SessionTerminate(WaddleJingleReason.SUCCESS),
+            WaddleCallEventKind.Finish(WaddleJingleReason.SUCCESS, null),
+            WaddleCallEventKind.Reject(null, false),
+        )
+        for (end in ends) {
+            harness.factory.emit(WaddleClientEvent.Call(WaddleCallEvent(PEER, null, sid, end)))
+            runCurrent()
+            assertEquals(CallState.Ended(sid, CallEndReason.Refused("This meeting is locked.")), harness.state)
+        }
         harness.manager.logout()
     }
 

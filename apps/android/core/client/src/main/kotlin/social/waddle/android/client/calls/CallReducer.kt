@@ -65,6 +65,17 @@ private fun reduceProceed(current: CallState, event: WaddleCallEvent): CallState
     if (current is CallState.Incoming && current.sid == event.sid) CallState.Idle else current
 
 /**
+ * Whether an end event from the wire may (re)write this slot. A refused call
+ * keeps its explanation: the peer answers our own teardown with ordinary end
+ * messages for the same sid, which would hide why the call ended.
+ */
+private fun CallState.canBeEndedBy(event: WaddleCallEvent): Boolean =
+    this !is CallState.Idle &&
+        !isMucCallPhase &&
+        sidOrNull == event.sid &&
+        (this as? CallState.Ended)?.reason !is CallEndReason.Refused
+
+/**
  * XEP-0353 abort (`<reject/>` / `<retract/>`): only for the live slot.
  * MUC group-call phases are engine-owned — ending them here would skip
  * the leave presence, strand the preparation waiters, and retain the
@@ -76,7 +87,7 @@ private fun reduceAbort(
     expired: Boolean,
     kindReason: CallEndReason,
 ): CallState =
-    if (current !is CallState.Idle && !current.isMucCallPhase && current.sidOrNull == event.sid) {
+    if (current.canBeEndedBy(event)) {
         CallState.Ended(sid = event.sid, reason = if (expired) CallEndReason.Expired else kindReason)
     } else {
         current
@@ -134,7 +145,7 @@ private fun reduceEnd(
     event: WaddleCallEvent,
     reason: social.waddle.client.ffi.WaddleJingleReason?,
 ): CallState =
-    if (current !is CallState.Idle && !current.isMucCallPhase && current.sidOrNull == event.sid) {
+    if (current.canBeEndedBy(event)) {
         CallState.Ended(sid = event.sid, reason = CallEndReason.Finished(reason))
     } else {
         current
