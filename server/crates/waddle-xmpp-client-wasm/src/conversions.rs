@@ -260,6 +260,11 @@ pub(crate) fn inbound_to_js(message: InboundMessage) -> WaddleMessage {
         moderation_target_id: message.moderation_target_id,
         moderated_by: message.moderated_by.map(|jid| jid.to_string()),
         moderation_reason: message.moderation_reason,
+        muc_status_codes: message
+            .muc_status
+            .iter()
+            .map(|status| status.code())
+            .collect(),
         chat_state: message.chat_state,
         displayed_marker_requested: message.displayed_marker_requested,
         displayed_marker_id: message.displayed_marker_id,
@@ -402,6 +407,7 @@ pub(crate) fn inbox_push_to_js(
         moderation_target_id: None,
         moderated_by: None,
         moderation_reason: None,
+        muc_status_codes: Vec::new(),
         chat_state: None,
         displayed_marker_requested: false,
         displayed_marker_id: None,
@@ -1343,6 +1349,28 @@ mod inbound_to_js_tests {
         assert_eq!(ended.anchor_id, "anchor-stanza-id");
         assert_eq!(ended.ended, "2026-06-07T14:35:00+00:00");
         assert_eq!(ended.duration, "PT5M");
+    }
+
+    #[test]
+    fn a_room_message_carries_its_muc_status_codes() {
+        // XEP-0045 §10.2.1: the room tells that its configuration changed.
+        let notice = parse_message_element(
+            "<message xmlns='jabber:client' type='groupchat' from='general@muc.waddle.test' \
+                      to='alice@waddle.test/web'>\
+               <x xmlns='http://jabber.org/protocol/muc#user'>\
+                 <status code='171'/><status code='104'/>\
+               </x>\
+             </message>",
+        );
+        let value = serde_json::to_value(inbound_to_js(notice)).expect("serializes");
+        assert_eq!(value["muc_status_codes"], serde_json::json!([171, 104]));
+
+        let ordinary = parse_message_element(
+            "<message xmlns='jabber:client' type='groupchat' \
+                      from='general@muc.waddle.test/bob'><body>hi</body></message>",
+        );
+        let value = serde_json::to_value(inbound_to_js(ordinary)).expect("serializes");
+        assert!(value.get("muc_status_codes").is_none());
     }
 
     #[test]

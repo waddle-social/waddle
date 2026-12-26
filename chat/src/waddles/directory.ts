@@ -22,7 +22,7 @@ import {
   retractSpaceLink,
 } from "@/lib/xmpp/protocol-helpers";
 import { stanzaErrorContext } from "@/lib/xmpp/stanza-error-context";
-import { discoverWaitingRoomLevel, mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
+import { discoverRoomSettings, mucServiceDomain, spacesServiceDomain } from "@/lib/xmpp/discovery";
 import type { SpaceImageKind } from "@/lib/xmpp/space-images";
 import { bareJidKey, barePeerJid, jidLocalpart } from "@/lib/xmpp/jid";
 import { occupantJidDirectory } from "@/lib/avatars/author-jid";
@@ -354,7 +354,9 @@ export function useWaddleDirectory(
       const channel = channels.value.find((c) => c.remoteHost && c.jid && bareJidKey(c.jid) === roomJid);
       if (channel) channel.features = features;
     });
+    const unsubscribeSettings = client.onRoomSettingsChanged?.((roomJid) => void refreshRoomSettings(roomJid));
     onCleanup(() => {
+      unsubscribeSettings?.();
       unsubscribeNick?.();
       unsubscribeFeatures?.();
       unsubscribe?.();
@@ -819,16 +821,20 @@ export function useWaddleDirectory(
       return false;
     }
     const client = xmppClient.value;
-    if (!client) {
+    if (!client?.agent) {
       actionError.value = "XMPP session is not ready.";
       return false;
     }
     isSubmitting.value = true;
+    const typed = editChannelForm.value.description;
+    // The rooms list names no description. Sent only when changed, a save
+    // before the owner form was read does not erase the room's.
+    const description = typed !== (channel.description ?? "") ? typed.trim() : undefined;
     try {
       client.assertRoomIdAvailable?.(channel.id);
-      await configureMucRoom(client, channel.jid, {
+      await configureMucRoom(client.agent, channel.jid, {
         name: editChannelForm.value.name.trim(),
-        description: editChannelForm.value.description.trim(),
+        description,
         pinPermission: editChannelForm.value.pinPermission,
         waitingRoom: editChannelForm.value.newWaitingRoom,
         ...mucAccessParams(editChannelForm.value),
@@ -856,7 +862,7 @@ export function useWaddleDirectory(
         channels.value[idx] = {
           ...channels.value[idx],
           name: editChannelForm.value.name.trim(),
-          description: editChannelForm.value.description.trim(),
+          ...(description !== undefined ? { description } : {}),
           // Only stamp pinPermission locally when the user actually
           // chose a value in the dialog; otherwise the server-side
           // value (preserved by GET-then-SET) remains authoritative.
@@ -883,13 +889,20 @@ export function useWaddleDirectory(
   async function loadChannelAccessSettings(): Promise<void> {
     const generation = clientGeneration;
     const channel = currentChannel.value;
-    const client = xmppClient.value;
+    const agent = xmppClient.value?.agent;
     channelAccessError.value = "";
-    if (!channel?.jid || !client) return;
+    if (!channel?.jid || !agent) return;
     try {
-      const access = await fetchMucRoomAccess(client, channel.jid);
+      const access = await fetchMucRoomAccess(agent, channel.jid);
       if (generation !== clientGeneration || currentChannel.value?.id !== channel.id) return;
-      editChannelForm.value = { ...editChannelForm.value, waitingRoom: access.waitingRoom, newWaitingRoom: undefined };
+      const untouched = editChannelForm.value.description === (channel.description ?? "");
+      channel.description = access.description;
+      editChannelForm.value = {
+        ...editChannelForm.value,
+        ...(untouched ? { description: access.description ?? "" } : {}),
+        waitingRoom: access.waitingRoom,
+        newWaitingRoom: undefined,
+      };
       if (access.isPublic === null) return;
       editChannelForm.value = {
         ...editChannelForm.value,
@@ -909,14 +922,29 @@ export function useWaddleDirectory(
     }
   }
 
-  /** Read the open room's waiting-room level again: nobody tells us when an owner changes it. */
-  async function refreshWaitingRoom(): Promise<void> {
-    const channel = currentChannel.value;
-    const client = xmppClient.value;
-    if (!channel?.jid || !client) return;
-    const level = await discoverWaitingRoomLevel(client, channel.jid);
-    // Set in place: a new channel object would reset the settings form.
-    if (level !== null) channel.waitingRoom = level;
+  const settingsReads = new Map<string, number>();
+
+  /** Read what a listed room publishes about its settings again: the open room's, or `roomJid`'s. */
+  async function refreshRoomSettings(roomJid = currentChannel.value?.jid): Promise<void> {
+    const agent = xmppClient.value?.agent;
+    if (!roomJid || !agent) return;
+    const generation = clientGeneration;
+    const key = bareJidKey(roomJid);
+    const read = (settingsReads.get(key) ?? 0) + 1;
+    settingsReads.set(key, read);
+    const settings = await discoverRoomSettings(agent, roomJid);
+    // A later change of the same room has its own read under way.
+    if (!settings || generation !== clientGeneration || settingsReads.get(key) !== read) return;
+    const { features, ...rest } = settings;
+    for (const channel of channels.value) {
+      if (!channel.jid || bareJidKey(channel.jid) !== key) continue;
+      // Set in place: a new channel object would reset the settings form.
+      // What a room on another server supports is learned when it is joined.
+      Object.assign(channel, rest, features && !channel.remoteHost ? { features } : {});
+    }
+    for (const group of groupDms.value) {
+      if (bareJidKey(group.roomJid) === key) group.pinPermission = settings.pinPermission;
+    }
   }
 
   /** Destroy the selected room, then reload the structure so the selection moves off it. */
@@ -1141,7 +1169,7 @@ export function useWaddleDirectory(
     createChannelForm,
     editChannelForm,
     loadChannelAccessSettings,
-    refreshWaitingRoom,
+    refreshRoomSettings,
     channelAccessError,
     currentSpace,
     isEmptyDeployment,

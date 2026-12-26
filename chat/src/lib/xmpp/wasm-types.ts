@@ -170,6 +170,12 @@ export interface WasmMessage {
   moderation_target_id?: string;
   moderated_by?: string;
   moderation_reason?: string;
+  /**
+   * XEP-0045 MUC `<status code='…'/>` markers (e.g. `104` configuration
+   * changed). An occupant can write them too: only those a room sends from
+   * its bare JID are the room's. Absent when the message carries none.
+   */
+  muc_status_codes?: number[];
   chat_state?: string;
   displayed_marker_requested?: boolean;
   displayed_marker_id?: string;

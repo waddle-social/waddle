@@ -1,8 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
 import { nextTick, ref } from "vue";
 import { applyDiscoInfoToChannel } from "../src/lib/xmpp/discovery";
-import type { BrowserXmppClient } from "../src/lib/xmpp-client";
 import { useWaddleDirectory } from "../src/waddles/directory";
+import { browserClientOver } from "./helpers/browser-client";
 import { discoInfoXml, withFakeDomParser, withFakeXmlDocument } from "./helpers/disco-xml";
 import { renderVueComponentWithTeleports } from "./helpers/render-vue-sfc";
 
@@ -30,6 +30,16 @@ describe("the room's level in its public information (#3337)", () => {
   });
 });
 
+/** One room, listed with the level `outsiders`. */
+const listing = () => ({
+  listRoomMembers: mock(async () => []),
+  listRoomBots: mock(async () => []),
+  discoverTopology: mock(async () => ({
+    spaces: [],
+    rooms: [{ id: "general", name: "General", jid: ROOM, channelType: "text", position: 0, waitingRoom: "outsiders" }],
+  })),
+});
+
 describe("the level in Room settings (#3337)", () => {
   /** The open room's settings, over an owner form with `fields`. */
   async function settings(
@@ -39,21 +49,14 @@ describe("the level in Room settings (#3337)", () => {
   ) {
     await withFakeDomParser(() => withFakeXmlDocument(async () => {
       const sent: string[] = [];
-      const client = {
-        listRoomMembers: mock(async () => []),
-        listRoomBots: mock(async () => []),
-        discoverTopology: mock(async () => ({
-          spaces: [],
-          rooms: [{ id: "general", name: "General", jid: ROOM, channelType: "text", position: 0, waitingRoom: "outsiders" }],
-        })),
-        agent: null,
-        async send_raw_iq(xml: string) {
+      const client = browserClientOver({
+        async send_raw_iq(xml) {
           sent.push(xml);
           return xml.includes('type="get"')
             ? `<iq type="result"><query xmlns="http://jabber.org/protocol/muc#owner"><x xmlns="jabber:x:data" type="form">${fields}</x></query></iq>`
             : onSet();
         },
-      } as unknown as BrowserXmppClient;
+      }, listing());
       const w = useWaddleDirectory(ref(client), ref(null), String, ref(""), () => {});
       await w.loadStructure();
       await w.loadChannelAccessSettings();
@@ -103,16 +106,7 @@ describe("the level when the room's information is opened (#3337)", () => {
   /** A room listed with `outsiders`, whose public information now says `answer`. */
   async function opened(answer: () => string, run: (w: ReturnType<typeof useWaddleDirectory>) => Promise<void>) {
     await withFakeDomParser(async () => {
-      const client = {
-        listRoomMembers: mock(async () => []),
-        listRoomBots: mock(async () => []),
-        discoverTopology: mock(async () => ({
-          spaces: [],
-          rooms: [{ id: "general", name: "General", jid: ROOM, channelType: "text", position: 0, waitingRoom: "outsiders" }],
-        })),
-        agent: null,
-        send_raw_iq: async () => answer(),
-      } as unknown as BrowserXmppClient;
+      const client = browserClientOver({ send_raw_iq: async () => answer() }, listing());
       const w = useWaddleDirectory(ref(client), ref(null), String, ref(""), () => {});
       await w.loadStructure();
       await run(w);
@@ -122,19 +116,19 @@ describe("the level when the room's information is opened (#3337)", () => {
   test("a level another owner set since is shown, and a form being edited is left alone", () =>
     opened(() => discoInfoXml({ fields: { [FIELD]: "everyone" } }), async (w) => {
       w.editChannelForm.value.name = "Half typed";
-      await w.refreshWaitingRoom();
+      await w.refreshRoomSettings();
       await nextTick();
       expect(w.currentChannel.value?.waitingRoom).toBe("everyone");
       expect(w.editChannelForm.value.name).toBe("Half typed");
     }));
 
   test("a room that no longer says its level shows none", () => opened(() => discoInfoXml(), async (w) => {
-    await w.refreshWaitingRoom();
+    await w.refreshRoomSettings();
     expect(w.currentChannel.value?.waitingRoom).toBeUndefined();
   }));
 
   test("an unanswered question keeps what was known", () => opened(() => { throw new Error("timeout"); }, async (w) => {
-    await w.refreshWaitingRoom();
+    await w.refreshRoomSettings();
     expect(w.currentChannel.value?.waitingRoom).toBe("outsiders");
   }));
 });

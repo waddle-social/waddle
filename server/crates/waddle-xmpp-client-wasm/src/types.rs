@@ -169,6 +169,12 @@ pub struct WaddleMessage {
     pub moderated_by: Option<String>,
     /// Optional explanation supplied by the moderator.
     pub moderation_reason: Option<String>,
+    /// XEP-0045 MUC `<status code='…'/>` markers as raw numbers (e.g. `104`
+    /// configuration changed). An occupant can write them too: only those a
+    /// room sends from its bare JID are the room's. Omitted when the message
+    /// carries none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub muc_status_codes: Vec<u16>,
     /// Chat-state wire token, when a state notification is present.
     pub chat_state: Option<String>,
     /// Whether the sender requested a displayed marker for this message.
