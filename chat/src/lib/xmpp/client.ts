@@ -271,6 +271,9 @@ function hasMessageContent(message: WasmMessage): boolean {
     || !!message.call_thread_ended;
 }
 
+/** XEP-0045 §10.2.1: a change of the room's configuration that is not about privacy. */
+const MUC_STATUS_CONFIGURATION_CHANGED = 104;
+
 // Safety-net ceiling for a MUC join. XEP-0045 §7.2.2 has the service
 // send the self-presence (status 110) only AFTER every existing
 // occupant's presence, so a busy room or a slow link can legitimately
@@ -1897,6 +1900,11 @@ export class BrowserXmppClient {
 
   onRoomIdAmbiguous(hook: (channelId: string) => void) {
     return this.events.on("roomIdAmbiguous", hook);
+  }
+
+  /** A room we are in told that its configuration changed; what changed is in its disco#info. */
+  onRoomSettingsChanged(hook: (roomJid: string) => void) {
+    return this.events.on("roomSettingsChanged", hook);
   }
 
   assertRoomIdAvailable(channelId: string): void {
@@ -4499,6 +4507,7 @@ export class BrowserXmppClient {
         this.rememberCarbonId(dedupeKey, "direct");
       }
     }
+    this.observeRoomSettingsChange(message);
     if (message.call_event) {
       applyDmCallEvent({
         event: message.call_event,
@@ -4721,6 +4730,14 @@ export class BrowserXmppClient {
 
   private isMucServicePeer(peerJid: string): boolean {
     return jidDomain(peerJid).toLowerCase() === this.mucServiceJid.trim().toLowerCase();
+  }
+
+  private observeRoomSettingsChange(message: InboundWasmMessage): void {
+    if (message.message_type !== "groupchat" || !message.muc_status_codes?.includes(MUC_STATUS_CONFIGURATION_CHANGED)) return;
+    // An occupant's message has the same shape but its nick as the resource.
+    if (!message.from || message.from.includes("/")) return;
+    if (!this.joinedMucReady.has(this.roomJoinKey(message.from))) return;
+    this.events.emitSafe("roomSettingsChanged", message.from);
   }
 
   private isBareRoomJid(jid: string | undefined): boolean {

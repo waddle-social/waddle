@@ -69,7 +69,7 @@ impl WaitingRoomLevel {
     pub fn config_field(self) -> Field {
         Self::ALL.into_iter().fold(
             Field::new(FIELD_WAITING_ROOM, FieldType::ListSingle)
-                .with_label("Call waiting room (not active yet)")
+                .with_label("Who waits before joining a call")
                 .with_value(self.as_str()),
             |field, level| field.add_option(level.option()),
         )

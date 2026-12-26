@@ -562,10 +562,8 @@ function isPinnedMessage(msg: TimelineMessage): boolean {
 // room" signal.
 //
 // The action-sheet updates the instant the local user toggles the
-// policy via the edit dialog; owner-config changes from another
-// client only flow in on the next topology refresh until the
-// server emits status-code-104 on owner-config set (separate
-// follow-up).
+// policy via the edit dialog; a change another owner makes follows the
+// room's status-104 notice (`refreshRoomSettings` in the directory).
 const currentUserCanPin = computed(() => {
   // An archived room takes no changes, and a pin is one.
   if (roomArchived.value) return false;

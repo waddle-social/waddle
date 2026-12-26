@@ -202,6 +202,8 @@ export type ClientEvents = {
   homeServicesChanged: [services: { mucService: string | null; components: readonly string[] | null }];
   remoteRoomFeaturesChanged: [roomJid: string, features: string[] | undefined];
   roomIdAmbiguous: [channelId: string];
+  /** A room we are in told that its configuration changed (XEP-0045 §10.2.1). */
+  roomSettingsChanged: [roomJid: string];
   // Observe-only telemetry hooks (multi-listener, error-isolated via
   // `emitSafe`). Includes the background-tab RESULT_CODE_HUNG health
   // hooks (see docs/planning/hung-tab-investigation.md); the client
