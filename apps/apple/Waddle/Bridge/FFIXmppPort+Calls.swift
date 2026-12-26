@@ -43,12 +43,19 @@ extension FFIXmppPort {
         }
     }
 
-    func fetchExternalServices() async -> [ExternalService] {
+    func accountCallMixer() async throws -> BareJID? {
+        let services = try await mappingPortErrors { try await client.accountServices() }
+        return FFIInbound.bareJID(services.calls)
+    }
+
+    func fetchExternalServices(from mixer: BareJID) async throws -> [ExternalService] {
         do {
-            return try await client.fetchExternalServices().map(FFIInbound.externalService)
+            return try await client.fetchExternalServices(mixerJid: mixer.description).map(FFIInbound.externalService)
+        } catch WaddleError.Stanza(condition: "forbidden", text: let text) {
+            throw CallRelayRefusal(text: text)
         } catch {
             BridgeLog.debug("external services lookup failed: \(error)")
-            return []
+            throw error
         }
     }
 

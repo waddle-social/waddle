@@ -49,6 +49,7 @@ import social.waddle.client.ffi.WaddleDmBookmarkItem
 import social.waddle.client.ffi.WaddleEvent
 import social.waddle.client.ffi.WaddleEventListener
 import social.waddle.client.ffi.WaddleEventParticipation
+import social.waddle.client.ffi.WaddleException
 import social.waddle.client.ffi.WaddleExtensionCommand
 import social.waddle.client.ffi.WaddleExtensionCommandResult
 import social.waddle.client.ffi.WaddleExtensionFormField
@@ -1151,6 +1152,10 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
     /** Canned XEP-0215 services served by [fetchExternalServices]. */
     @Volatile
     var externalServices: List<WaddleExternalService> = emptyList()
+    val externalServicesRequests = ConcurrentLinkedDeque<String>()
+
+    @Volatile
+    var externalServicesFailure: WaddleException? = null
 
     override suspend fun sendCallFinish(peerFullJid: String, sid: String): Boolean {
         callVerbs += RecordedCallVerb.Finish(peerFullJid, sid)
@@ -1333,7 +1338,11 @@ class FakeWaddleClient : FakeRoomAndAdminClient() {
         updateMujiPresenceFailure?.let { throw it }
     }
 
-    override suspend fun fetchExternalServices(): List<WaddleExternalService> = externalServices
+    override suspend fun fetchExternalServices(mixerJid: String): List<WaddleExternalService> {
+        externalServicesRequests += mixerJid
+        externalServicesFailure?.let { throw it }
+        return externalServices
+    }
 
     /** Canned XEP-0363 discovery answer; `null` means no upload service. */
     @Volatile

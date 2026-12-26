@@ -28,6 +28,7 @@ import Testing
         await eventually { media.calls.last == .connect(callJoin, callVideo) }
         #expect(media.calls == [.disconnect, .connect(callJoin, callVideo)])
         #expect(port.externalServicesFetchCount == 2)
+        #expect(port.externalServicesTargets == ["account-mixer.test", "account-mixer.test"])
         #expect(store.state == .active(ActiveCall(peer: callPeer, sid: "c-reused", media: callVideo, join: callJoin, initiator: callOwn)))
         let teardown: [CallSend] = clear ? [] : [
             .terminate(callPeer, "c-reused", .success), .finish(callPeer, "c-reused", nil),
@@ -73,6 +74,44 @@ import Testing
             IceServer(url: "turns:[2001:db8::1]:443?transport=tcp", username: "u", credential: "p"),
         ])])
         #expect(port.externalServicesFetchCount == 1)
+        store.clear()
+    }
+
+    @Test(arguments: ["This call is members only.", nil] as [String?])
+    func forbiddenRelayLookupEndsTheDirectCall(text: String?) async {
+        let port = FakePort()
+        port.externalServicesError = CallRelayRefusal(text: text)
+        let media = RecordingCallMedia()
+        let store = CallStore(port: port, ownJID: { callOwn }, ownBareJID: callOwn.bare, media: media, newSid: { "c-denied" })
+        #expect(await store.startCall(to: callPeer.bare, media: callAudio))
+        store.handle(CallEvent(from: callPeer, sid: "c-denied", kind: .sessionAccept(join: callJoin, media: callAudio)))
+        await eventually { port.callSends.last == .finish(callPeer, "c-denied", nil) || !media.calls.isEmpty }
+        if media.calls == [.disconnect] {
+            await eventually { port.callSends.last == .finish(callPeer, "c-denied", nil) }
+        }
+        #expect(media.calls == [.disconnect])
+        if text == nil {
+            #expect(store.state == .ended(sid: "c-denied", reason: .refused("You can’t join this call.")))
+        } else {
+            #expect(store.state == .ended(sid: "c-denied", reason: .refused("This call is members only.")))
+        }
+        #expect(port.callSends == [
+            .propose(callPeer.bare, "c-denied", callAudio),
+            .terminate(callPeer, "c-denied", .gone), .finish(callPeer, "c-denied", nil)])
+        store.clear()
+    }
+
+    @Test func anotherRelayLookupFailureStillConnectsWithoutIceServers() async {
+        let port = FakePort()
+        port.externalServices = [ExternalService(kind: .stun, host: "stun.test", port: 3478)]
+        port.externalServicesError = PortError.rejected
+        let media = RecordingCallMedia()
+        let store = CallStore(port: port, ownJID: { callOwn }, ownBareJID: callOwn.bare, media: media, newSid: { "c-fallback" })
+        #expect(await store.startCall(to: callPeer.bare, media: callAudio))
+        store.handle(CallEvent(from: callPeer, sid: "c-fallback", kind: .sessionAccept(join: callJoin, media: callAudio)))
+        await eventually { !media.calls.isEmpty }
+        #expect(media.calls == [.connect(callJoin, callAudio)])
+        #expect(port.externalServicesTargets == ["account-mixer.test"])
         store.clear()
     }
 

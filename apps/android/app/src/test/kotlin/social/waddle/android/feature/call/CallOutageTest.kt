@@ -4,9 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -21,28 +19,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import social.waddle.android.client.ConnectionState
-import social.waddle.android.client.FAKE_CALL_SERVICE
-import social.waddle.android.client.FakeClientFactory
-import social.waddle.android.client.FakeNetworkSignal
-import social.waddle.android.client.FakeWaddleClient
-import social.waddle.android.client.InMemoryPreferencesDataStore
-import social.waddle.android.client.PinnedRandom
-import social.waddle.android.client.ReconnectPolicy
 import social.waddle.android.client.RecordedCallVerb
-import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.calls.CallEndReason
 import social.waddle.android.client.calls.CallState
 import social.waddle.android.client.calls.sidOrNull
-import social.waddle.android.client.prefs.SessionPrefs
-import social.waddle.android.client.prefs.UserPrefs
 import social.waddle.android.client.testPresence
-import social.waddle.android.client.testSessionInfo
 import social.waddle.client.ffi.WaddleCallEvent
 import social.waddle.client.ffi.WaddleCallEventKind
-import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleClientEvent
 import social.waddle.client.ffi.WaddleJingleReason
-import social.waddle.client.ffi.WaddleLiveKitJoin
 import social.waddle.client.ffi.WaddleMujiPresence
 import social.waddle.client.ffi.WaddleSaslCondition
 
@@ -55,62 +40,21 @@ import social.waddle.client.ffi.WaddleSaslCondition
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class)
 class CallOutageTest {
-    private class Harness(test: TestScope) {
-        val factory = FakeClientFactory()
-        val network = FakeNetworkSignal()
-        val media = ScriptedCallMedia()
-        val manager = XmppSessionManager(
-            sessionPrefs = SessionPrefs(InMemoryPreferencesDataStore()),
-            clientFactory = factory,
-            networkSignal = network,
-            userPrefs = UserPrefs(InMemoryPreferencesDataStore()),
-            reconnectPolicy = ReconnectPolicy(PinnedRandom(0.5)),
-            dispatcher = StandardTestDispatcher(test.testScheduler),
-        )
-        private val controller = CallSessionController(
-            context = ApplicationProvider.getApplicationContext(),
-            sessionManager = manager,
-            media = media,
-            scope = test.backgroundScope,
-        )
-
-        /** The newest stream's client. */
-        val client: FakeWaddleClient get() = factory.clients.last()
-
-        val state: CallState get() = manager.callStore.state.value
-
-        init {
-            controller.start()
-        }
-    }
-
-    private suspend fun TestScope.signedIn(): Harness = Harness(this).also {
-        it.manager.login(testSessionInfo())
-        runCurrent()
-        streamReady(it)
-    }
-
-    private fun TestScope.streamReady(harness: Harness) {
-        harness.factory.emit(WaddleClientEvent.Connected)
-        runCurrent()
-        assertEquals(ConnectionState.Ready, harness.manager.connectionState.value)
-    }
-
     /** The network goes away, so nothing reconnects until [backOnline]. */
-    private fun TestScope.goOffline(harness: Harness) {
+    private fun TestScope.goOffline(harness: CallTestHarness) {
         harness.network.state.value = false
         runCurrent()
         assertEquals(ConnectionState.Offline, harness.manager.connectionState.value)
     }
 
-    private fun TestScope.backOnline(harness: Harness) {
+    private fun TestScope.backOnline(harness: CallTestHarness) {
         harness.network.state.value = true
         runCurrent()
         streamReady(harness)
     }
 
     /** The server closes the stream with the network up, so the client retries at once and goes on retrying. */
-    private fun TestScope.serverClosesTheStream(harness: Harness) {
+    private fun TestScope.serverClosesTheStream(harness: CallTestHarness) {
         harness.factory.emit(WaddleClientEvent.Disconnected)
         runCurrent()
     }
@@ -120,58 +64,7 @@ class CallOutageTest {
         runCurrent()
     }
 
-    /** A 1:1 call [PEER] answered. */
-    private suspend fun TestScope.answeredCall(harness: Harness): CallState.Active {
-        assertTrue(harness.manager.callStore.startCall(PEER_BARE, AUDIO))
-        val sid = checkNotNull(harness.state.sidOrNull)
-        harness.factory.emit(
-            WaddleClientEvent.Call(
-                WaddleCallEvent(PEER, null, sid, WaddleCallEventKind.SessionAccept(JOIN, AUDIO)),
-            ),
-        )
-        runCurrent()
-        assertEquals(listOf(JOIN), harness.media.joins)
-        return harness.state as CallState.Active
-    }
-
-    /** A room call this device has joined, its room included. */
-    private suspend fun TestScope.roomCall(harness: Harness): CallState.Active {
-        harness.manager.ensureRoomJoined(ROOM, NICK)
-        roomAnswers(harness)
-        val joining = backgroundScope.async {
-            harness.manager.callStore.muc.begin(ROOM, AUDIO, NICK, harness.manager.ownFullJid(), FAKE_CALL_SERVICE)
-        }
-        runCurrent()
-        roomAnswers(harness, WaddleMujiPresence(preparing = true, active = false, audio = false, video = false))
-        val sid = checkNotNull(harness.state.sidOrNull)
-        harness.factory.emit(
-            WaddleClientEvent.Call(
-                WaddleCallEvent(
-                    FAKE_CALL_SERVICE, null, sid,
-                    WaddleCallEventKind.SessionAccept(JOIN.copy(room = ROOM), AUDIO),
-                ),
-            ),
-        )
-        runCurrent()
-        assertTrue(joining.await())
-        runCurrent()
-        return harness.state as CallState.Active
-    }
-
-    /** The room reflects our own presence: we are in it. */
-    private fun TestScope.roomAnswers(harness: Harness, muji: WaddleMujiPresence? = null) {
-        harness.factory.emit(
-            WaddleClientEvent.Presence(
-                testPresence(
-                    from = "$ROOM/$NICK", mucJid = harness.manager.ownFullJid(),
-                    mucStatusCodes = listOf(110u), muji = muji,
-                ),
-            ),
-        )
-        runCurrent()
-    }
-
-    private fun TestScope.roomRefuses(harness: Harness) {
+    private fun TestScope.roomRefuses(harness: CallTestHarness) {
         harness.factory.emit(
             WaddleClientEvent.Presence(
                 testPresence(from = "$ROOM/$NICK", presenceType = "error").copy(errorCondition = "forbidden"),
@@ -372,7 +265,7 @@ class CallOutageTest {
         harness.manager.logout()
     }
 
-    private fun TestScope.bobRings(harness: Harness): CallState.Incoming {
+    private fun TestScope.bobRings(harness: CallTestHarness): CallState.Incoming {
         harness.factory.emit(
             WaddleClientEvent.Call(WaddleCallEvent(PEER, null, RING, WaddleCallEventKind.Propose(AUDIO))),
         )
@@ -551,7 +444,7 @@ class CallOutageTest {
     }
 
     /** This stream said [told], and the next one adds nothing. */
-    private fun TestScope.assertSaidOnce(harness: Harness, told: List<RecordedCallVerb>) {
+    private fun TestScope.assertSaidOnce(harness: CallTestHarness, told: List<RecordedCallVerb>) {
         assertEquals(told, harness.client.callVerbs)
         goOffline(harness)
         backOnline(harness)
@@ -559,14 +452,14 @@ class CallOutageTest {
     }
 
     /** The stream is lost and the first attempt at the next one is under way. */
-    private fun TestScope.openAStream(harness: Harness) {
+    private fun TestScope.openAStream(harness: CallTestHarness) {
         serverClosesTheStream(harness)
         pass(2_000)
         assertEquals(2, harness.factory.clients.size)
     }
 
     /** The attempt [openAStream] began fails, without having been given anything to send, and a new one begins. */
-    private fun TestScope.nextAttempt(harness: Harness) {
+    private fun TestScope.nextAttempt(harness: CallTestHarness) {
         assertEquals(emptyList<RecordedCallVerb>(), harness.client.callVerbs)
         harness.factory.emit(WaddleClientEvent.Disconnected)
         pass(10_000)
@@ -695,12 +588,6 @@ class CallOutageTest {
 
     private companion object {
         const val MINUTE = 60_000L
-        const val ROOM = "general@muc.waddle.test"
-        const val NICK = "icepuma"
         const val RING = "c-ring"
-        const val PEER_BARE = "bob@waddle.test"
-        const val PEER = "bob@waddle.test/phone"
-        val AUDIO = WaddleCallMedia(audio = true, video = false)
-        val JOIN = WaddleLiveKitJoin("wss://livekit.waddle.test", "dm-room", "icepuma@waddle.test/phone", "jwt")
     }
 }

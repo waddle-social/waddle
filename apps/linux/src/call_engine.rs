@@ -567,7 +567,12 @@ impl CallEngine {
 
     /// The media plane lost the call or could not join it. Nobody chose
     /// this ending, so the slot keeps it on show as an ended call.
-    pub fn media_ended(&mut self, sid: &str, reason: JingleReason) -> Vec<Effect> {
+    pub fn media_ended(
+        &mut self,
+        sid: &str,
+        reason: JingleReason,
+        refusal: Option<String>,
+    ) -> Vec<Effect> {
         let CallState::Active(call) = self.state.clone() else {
             return Vec::new();
         };
@@ -577,7 +582,10 @@ impl CallEngine {
         self.cancel_timers();
         self.transition(CallState::Ended {
             sid: call.sid.clone(),
-            reason: CallEndReason::Finished(Some(reason)),
+            reason: refusal.map_or(
+                CallEndReason::Finished(Some(reason)),
+                CallEndReason::Refused,
+            ),
         });
         self.out.push(Effect::Terminate {
             peer: call.peer,
@@ -1412,9 +1420,41 @@ mod tests {
     }
 
     #[test]
+    fn relay_refusal_ends_the_call_and_requests_protocol_teardown() {
+        let mut engine = active_engine();
+        let effects = engine.media_ended(
+            "c1",
+            JingleReason::Gone,
+            Some("The host closed the call.".into()),
+        );
+        assert_eq!(
+            effects,
+            [
+                Effect::DisconnectMedia,
+                Effect::Terminate {
+                    peer: jid("bob@example.org/phone"),
+                    sid: "c1".into(),
+                    reason: JingleReason::Gone,
+                    finish_reason: None,
+                    finish_after_error: false,
+                },
+            ]
+        );
+        assert!(matches!(engine.state(), CallState::Ended { .. }));
+        engine.terminate_failed();
+        let shown = crate::call_screen::screen(
+            engine.state(),
+            crate::call_screen::MediaPhase::Connecting,
+            0,
+            engine.last_error(),
+        );
+        assert_eq!(shown.status, "The host closed the call.");
+    }
+
+    #[test]
     fn losing_the_media_connection_ends_the_active_call_and_names_the_condition() {
         let mut engine = active_engine();
-        let effects = engine.media_ended("c1", JingleReason::ConnectivityError);
+        let effects = engine.media_ended("c1", JingleReason::ConnectivityError, None);
         assert_eq!(
             effects,
             vec![
@@ -1437,14 +1477,16 @@ mod tests {
         );
         // Not for another session's media, nor twice.
         let mut engine = active_engine();
-        assert!(engine.media_ended("c9", JingleReason::Gone).is_empty());
+        assert!(engine
+            .media_ended("c9", JingleReason::Gone, None)
+            .is_empty());
     }
 
     #[test]
     fn a_service_notice_can_identify_the_call_while_its_ended_banner_is_visible() {
         let mut engine = active_engine();
         assert_eq!(engine.notice_room(), Some("room"));
-        engine.media_ended("c1", JingleReason::Gone);
+        engine.media_ended("c1", JingleReason::Gone, None);
         assert_eq!(engine.notice_room(), Some("room"));
         engine.dismiss();
         assert_eq!(engine.notice_room(), None);
@@ -1455,7 +1497,7 @@ mod tests {
         let mut engine = active_engine();
         engine.dismiss();
         assert!(matches!(engine.state(), CallState::Active(_)));
-        engine.media_ended("c1", JingleReason::Gone);
+        engine.media_ended("c1", JingleReason::Gone, None);
         engine.dismiss();
         assert_eq!(engine.state(), &CallState::Idle);
     }

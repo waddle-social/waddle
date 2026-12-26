@@ -1130,7 +1130,7 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_rsvp_community
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_report_call_lifecycle(`ptr`: Long,`report`: RustBuffer.ByValue,
 ): Long
-external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_external_services(`ptr`: Long,
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_external_services(`ptr`: Long,`mixerJid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_send_call_finish(`ptr`: Long,`peerFullJid`: RustBuffer.ByValue,`sid`: RustBuffer.ByValue,
 ): Long
@@ -1631,7 +1631,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_report_call_lifecycle() != 21140) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_external_services() != 57149) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_external_services() != 27549) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_call_finish() != 12330) {
@@ -2782,14 +2782,9 @@ public interface WaddleClientInterface {
     suspend fun `reportCallLifecycle`(`report`: WaddleCallLifecycleReport): WaddleCallLifecycleReportOutcome
 
     /**
-     * XEP-0215 §3.2: fetch the external services (TURN/STUN) the
-     * user's own server advertises, as typed entries the app maps to
-     * WebRTC ICE servers for LiveKit's RTC configuration at connect
-     * time. The query is addressed to the authenticated user's server
-     * domain; an empty `<services/>` requests every advertised
-     * service type.
+     * Fetch the admitted call's TURN/STUN services from its mixer (XEP-0215 §3.1).
      */
-    suspend fun `fetchExternalServices`(): List<WaddleExternalService>
+    suspend fun `fetchExternalServices`(`mixerJid`: kotlin.String): List<WaddleExternalService>
 
     /**
      * Send a `<finish/>` Waddle JMI extension signaling clean
@@ -4294,21 +4289,16 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
-     * XEP-0215 §3.2: fetch the external services (TURN/STUN) the
-     * user's own server advertises, as typed entries the app maps to
-     * WebRTC ICE servers for LiveKit's RTC configuration at connect
-     * time. The query is addressed to the authenticated user's server
-     * domain; an empty `<services/>` requests every advertised
-     * service type.
+     * Fetch the admitted call's TURN/STUN services from its mixer (XEP-0215 §3.1).
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `fetchExternalServices`() : List<WaddleExternalService> {
+    override suspend fun `fetchExternalServices`(`mixerJid`: kotlin.String) : List<WaddleExternalService> {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_external_services(
                 uniffiHandle,
-
+                FfiConverterString.lower(`mixerJid`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
@@ -12172,7 +12162,7 @@ public object FfiConverterTypeWaddleExtensionFormField: FfiConverterRustBuffer<W
 
 
 /**
- * One external service (TURN/STUN) advertised by the user's server
+ * One external service (TURN/STUN) advertised by the call mixer
  * over `urn:xmpp:extdisco:2`, surfaced by `fetch_external_services`.
  * The app maps a list of these to WebRTC ICE servers for LiveKit's
  * RTC configuration (RFC 7064/7065 URI mapping happens app-side, web
@@ -19242,8 +19232,7 @@ public object FfiConverterTypeWaddleExternalServiceTransport: FfiConverterRustBu
 
 /**
  * Service type of a XEP-0215 `<service type='…'/>` entry. `Turns` is
- * TLS-protected TURN (XEP-0215 §3.6.5) — the shape Waddle's own server
- * advertises.
+ * TLS-protected TURN (XEP-0215 §3.6.5), as advertised by the call mixer.
  */
 
 enum class WaddleExternalServiceType {

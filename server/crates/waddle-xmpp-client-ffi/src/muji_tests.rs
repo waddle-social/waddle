@@ -9,7 +9,7 @@ use jid::FullJid;
 use waddle_xmpp_client::messaging::SessionId;
 
 use crate::muji::{
-    muji_mixer_target, muji_presence_stanza, muji_session_initiate_iq, muji_session_terminate_iq,
+    mixer_target, muji_presence_stanza, muji_session_initiate_iq, muji_session_terminate_iq,
     WaddleInCallPresenceFlags,
 };
 use crate::{WaddleClient, WaddleClientEvent, WaddleConfig, WaddleError, WaddleEventListener};
@@ -69,7 +69,7 @@ fn test_client() -> Arc<WaddleClient> {
 /// The mixer is the domain-only JID the caller discovered for the room.
 #[test]
 fn mixer_target_takes_the_named_service() {
-    let target = muji_mixer_target("calls.waddle.social").expect("mixer target parses");
+    let target = mixer_target("calls.waddle.social").expect("mixer target parses");
     assert_eq!(target.to_string(), "calls.waddle.social");
 }
 
@@ -78,7 +78,7 @@ fn mixer_target_takes_the_named_service() {
 fn mixer_target_rejects_anything_but_a_service_jid() {
     for bad in ["alice@waddle.test", "room@muc.waddle.test", "[::1", ""] {
         assert!(
-            matches!(muji_mixer_target(bad), Err(WaddleError::InvalidJid)),
+            matches!(mixer_target(bad), Err(WaddleError::InvalidJid)),
             "{bad:?} must be rejected"
         );
     }

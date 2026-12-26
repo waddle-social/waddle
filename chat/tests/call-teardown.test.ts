@@ -2646,6 +2646,17 @@ describe("MUC group call", () => {
     // Hanging up goes to the mixer the session was initiated with, even
     // if discovery would now answer differently.
     room_call_service.mockImplementation(async () => "calls.elsewhere.test");
+    const { resolveCallIceServers } = await import("../src/lib/calls/call-ice-servers");
+    const fetchExternalServices = mock(async (_mixerJid: string) => []);
+    const active = $callState.get();
+    if (active.phase !== "active") throw new Error("expected an admitted call");
+    await resolveCallIceServers({
+      callWireSender: () => ({ room_call_service }),
+      accountServices: async () => null,
+      fetchExternalServices,
+    }, active);
+    expect(fetchExternalServices.mock.calls).toEqual([["calls.waddle.social"]]);
+
     await tearDownActiveCall({
       send_muji_session_terminate,
       update_muji_presence,

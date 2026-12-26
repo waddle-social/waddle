@@ -3173,30 +3173,16 @@ export class BrowserXmppClient {
   }
 
   /**
-   * Fetch the XEP-0215 (`urn:xmpp:extdisco:2`) external services — TURN/STUN —
-   * the user's own server advertises, so a call can inject them into LiveKit's
-   * connection `rtcConfig.iceServers` (an XMPP-native, client-controlled ICE
-   * path).
+   * Fetch XEP-0215 relay credentials from the call's mixer.
    *
-   * Returns `[]` on EVERY failure mode — never throws — because the caller's
-   * fallback is identical in all of them: connect without an `rtcConfig` and
-   * let LiveKit use its own signalling-provided ICE servers. Each path emits a
-   * precise `console.warn` for diagnostics:
-   *   - session not ready (mid-reconnect / mid-teardown race)
-   *   - the wasm `fetch_external_services` method is missing (older bundle)
-   *   - the IQ times out after 10s
-   *   - the IQ is rejected (transport / stanza error)
-   *   - the JS-boundary value is not an array (regression on the Rust side)
-   *
-   * Empty is also the correct success value when the server advertises no
-   * services — the caller must not connect with an empty ICE list (that would
-   * REPLACE LiveKit's servers with nothing), so `[]` deliberately collapses
-   * "none advertised" and "fetch failed" into the same fall-back action.
+   * Throws only when the mixer refuses us the call (`forbidden`). `[]` stands
+   * for "none advertised" and for every other failure alike, because the
+   * caller does the same in both: connect without an ICE list, since an empty
+   * one would replace LiveKit's own servers with nothing.
    */
-  async fetchExternalServices(): Promise<ExternalService[]> {
-    // Bounded timeout (10s): the wasm-side `send_iq_command` is an unbounded
-    // oneshot, and this fetch sits on the call-connect critical path — a
-    // stalled server handler must not hang the join.
+  async fetchExternalServices(mixerJid: string): Promise<ExternalService[]> {
+    // The wasm-side `send_iq_command` waits without limit; bound the lookup
+    // so a stalled mixer cannot hang the call join.
     const TIMEOUT_MS = 10_000;
     let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     let timedOut = false;
@@ -3216,7 +3202,7 @@ export class BrowserXmppClient {
         );
         return [];
       }
-      const fetchPromise = xmpp.fetch_external_services();
+      const fetchPromise = xmpp.fetch_external_services(mixerJid);
       // If the timeout wins the race, the IQ promise settles unobserved later.
       // Attach a no-op catch so a late rejection never surfaces as an
       // unhandledrejection (the race below still handles a rejection that wins).
@@ -3230,9 +3216,8 @@ export class BrowserXmppClient {
         return [];
       }
       if (!Array.isArray(result)) {
-        // Bundle drift: the wasm method's signature is `Promise<any>`, so a
-        // Rust-side shape regression would otherwise fall through silently.
-        // Surface it (mirrors `fetchVapidPublicKey`'s shape hard-check).
+        // The wasm method is typed `Promise<any>`: a changed shape on the Rust
+        // side would otherwise pass unnoticed.
         console.warn(
           "[xmpp] fetch_external_services returned a non-array value; " +
           "connecting with LiveKit's default ICE servers:",
@@ -3243,6 +3228,7 @@ export class BrowserXmppClient {
       return coerceExternalServices(result);
     } catch (error) {
       if (timedOut) return [];
+      if (stanzaErrorContext(error).condition === "forbidden") throw error;
       console.warn("[xmpp] fetch_external_services IQ rejected:", error);
       return [];
     } finally {

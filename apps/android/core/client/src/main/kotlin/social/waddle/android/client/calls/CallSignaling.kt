@@ -1,12 +1,13 @@
 package social.waddle.android.client.calls
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import social.waddle.android.client.session.ActiveSession
 import social.waddle.client.ffi.WaddleCallMedia
 import social.waddle.client.ffi.WaddleCallSessionTerminateOutcome
 import social.waddle.client.ffi.WaddleClientInterface
 import social.waddle.client.ffi.WaddleException
-import social.waddle.client.ffi.WaddleExternalService
 import social.waddle.client.ffi.WaddleInCallPresenceFlags
 import social.waddle.client.ffi.WaddleJingleReason
 
@@ -121,7 +122,7 @@ internal interface CallConnection {
         sid: String,
         reason: WaddleJingleReason?,
     ): WaddleCallSessionTerminateOutcome
-    suspend fun fetchExternalServices(): List<WaddleExternalService>?
+    suspend fun fetchExternalServices(call: CallState.Active): CallRelayServices
 }
 
 /** Two wrappers name the same transport only when they carry the same owner generation. */
@@ -230,9 +231,20 @@ private class ActiveCallConnection(
         it.sendCallSessionTerminateWithOutcome(peerFullJid, sid, reason)
     }
 
-    override suspend fun fetchExternalServices(): List<WaddleExternalService>? = invokeOr(null) {
-        it.fetchExternalServices()
-    }
+    override suspend fun fetchExternalServices(call: CallState.Active): CallRelayServices =
+        invokeOr<CallRelayServices>(CallRelayServices.Available(emptyList())) { client ->
+            val mixer = when (call.kind) {
+                CallKind.DM -> client.accountServices().calls
+                CallKind.MUC -> call.mixerJid ?: client.roomCallService(call.peer)
+            } ?: return@invokeOr CallRelayServices.Available(emptyList())
+            currentCoroutineContext().ensureActive()
+            try {
+                CallRelayServices.Available(client.fetchExternalServices(mixer))
+            } catch (error: WaddleException.Stanza) {
+                if (error.condition != "forbidden") throw error
+                CallRelayServices.Refused(error.text)
+            }
+        }
 
     private suspend fun verb(op: suspend (WaddleClientInterface) -> Boolean): Boolean = invokeOr(false, op)
 

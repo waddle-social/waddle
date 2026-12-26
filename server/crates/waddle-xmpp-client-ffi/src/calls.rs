@@ -7,15 +7,15 @@ use waddle_xmpp_client::messaging::{
     InCallReactionRecipient, InCallSessionId, JingleReason, SessionId, TieBreak,
 };
 use waddle_xmpp_client::xep::xep0215::{
-    build_extdisco_services_iq, parse_external_services, ExternalService, ExternalServiceTransport,
-    ExternalServiceType,
+    build_extdisco_services_iq, is_reply_from, parse_external_services, ExternalService,
+    ExternalServiceTransport, ExternalServiceType,
 };
 use waddle_xmpp_client::ClientError;
 
-use crate::boundary_convert::jid_domain;
 use crate::convert::jingle_reason_from_ffi;
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
+use crate::muji::mixer_target;
 use crate::stanza::{iq_set, message_with_jmi};
 use crate::{
     WaddleCallSessionTerminateOutcome, WaddleClient, WaddleError, WaddleExternalService,
@@ -76,18 +76,6 @@ pub(crate) fn classify_terminate_result(
             WaddleCallSessionTerminateOutcome::Orphaned
         }
         Err(_) => WaddleCallSessionTerminateOutcome::Error,
-    }
-}
-
-/// Defense-in-depth for the XEP-0215 fetch (RFC 6120 §8.1.2.1): if the
-/// reply stamps a `from`, it MUST be the queried server domain. An
-/// absent `from` is acceptable for a reply from one's own server — the
-/// IQ id correlation already pins the response. Mirrors the wasm
-/// client's guard byte for byte.
-pub(crate) fn extdisco_reply_from_own_server(reply: &Element, server_domain: &str) -> bool {
-    match reply.attr("from") {
-        Some(from) => from.eq_ignore_ascii_case(server_domain),
-        None => true,
     }
 }
 
@@ -447,29 +435,25 @@ impl WaddleClient {
         outcome
     }
 
-    /// XEP-0215 §3.2: fetch the external services (TURN/STUN) the
-    /// user's own server advertises, as typed entries the app maps to
-    /// WebRTC ICE servers for LiveKit's RTC configuration at connect
-    /// time. The query is addressed to the authenticated user's server
-    /// domain; an empty `<services/>` requests every advertised
-    /// service type.
-    pub async fn fetch_external_services(&self) -> Result<Vec<WaddleExternalService>, WaddleError> {
+    /// Fetch the admitted call's TURN/STUN services from its mixer (XEP-0215 §3.1).
+    pub async fn fetch_external_services(
+        &self,
+        mixer_jid: String,
+    ) -> Result<Vec<WaddleExternalService>, WaddleError> {
+        let mixer = mixer_target(&mixer_jid)?;
         let Some(handle) = self.clone_handle().await else {
             return Err(WaddleError::NotConnected);
         };
-        let server_domain = jid_domain(&self.config.jid).to_string();
-        let iq = build_extdisco_services_iq(&server_domain, &uuid::Uuid::new_v4().to_string());
-        match send_iq_with_timeout(&handle, iq).await {
-            Ok(reply) => {
-                if !extdisco_reply_from_own_server(&reply, &server_domain) {
-                    return Err(WaddleError::UntrustedReply);
-                }
-                Ok(parse_external_services(&reply)
-                    .into_iter()
-                    .filter_map(external_service_to_ffi)
-                    .collect())
-            }
-            Err(e) => Err(client_error_to_waddle(&e)),
+        let iq = build_extdisco_services_iq(&mixer, &uuid::Uuid::new_v4().to_string());
+        let reply = send_iq_with_timeout(&handle, iq)
+            .await
+            .map_err(|error| client_error_to_waddle(&error))?;
+        if !is_reply_from(&reply, &mixer) {
+            return Err(WaddleError::UntrustedReply);
         }
+        Ok(parse_external_services(&reply)
+            .into_iter()
+            .filter_map(external_service_to_ffi)
+            .collect())
     }
 }

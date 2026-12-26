@@ -11,6 +11,7 @@ internal class ScriptedCallMedia : CallMediaController {
 
     /** The join tokens connected with, in order. */
     val joins = mutableListOf<WaddleLiveKitJoin>()
+    val iceServersUsed = mutableListOf<List<IceServerConfig>>()
 
     override val connection = MutableStateFlow<CallMediaConnection>(CallMediaConnection.Idle)
     override val micEnabled = MutableStateFlow(false)
@@ -28,6 +29,7 @@ internal class ScriptedCallMedia : CallMediaController {
         iceServers: List<IceServerConfig>,
     ) {
         joins += join
+        iceServersUsed += iceServers
         micEnabled.value = media.audio
         connection.value = connectsTo
     }

@@ -1,4 +1,4 @@
-/// A XEP-0215 STUN or TURN service the server advertises.
+/// An XEP-0215 STUN or TURN service the call mixer advertises.
 public struct ExternalService: Hashable, Sendable {
     public enum Kind: Hashable, Sendable { case stun, turn, turns }
     public enum Transport: Hashable, Sendable { case udp, tcp }

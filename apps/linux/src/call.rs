@@ -230,7 +230,7 @@ pub struct ActiveCall {
 /// Why the slot ended. `Expired` is a lost XEP-0353 tie-break; `Missed` is
 /// a call to us that nobody answered before its ring ran out; `Finished`
 /// carries the Jingle condition of a `<finish/>` or session-terminate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CallEndReason {
     Rejected,
     Retracted,
@@ -238,12 +238,13 @@ pub enum CallEndReason {
     Timeout,
     Missed,
     Error,
+    Refused(String),
     Finished(Option<JingleReason>),
 }
 
 impl CallEndReason {
     /// Why the call ended, in a few plain words for the person on it.
-    pub fn summary(self) -> &'static str {
+    pub fn summary(&self) -> &str {
         match self {
             Self::Rejected => "Call declined",
             Self::Retracted => "Call cancelled",
@@ -251,6 +252,7 @@ impl CallEndReason {
             Self::Timeout => "No answer",
             Self::Missed => "Missed call",
             Self::Error => "Call could not connect",
+            Self::Refused(text) => text,
             Self::Finished(reason) => match reason {
                 None | Some(JingleReason::Success) => "Call ended",
                 Some(JingleReason::Decline) => "Call declined",

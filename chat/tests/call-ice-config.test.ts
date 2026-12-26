@@ -139,6 +139,69 @@ describe("XEP-0215 credential refresh scheduling", () => {
     ]]);
   });
 
+  test("keeps the call and its relay credentials when refresh is forbidden after a restart", async () => {
+    const { resolveCallIceServers } = await import("../src/lib/calls/call-ice-servers");
+    let now = 1_000;
+    let scheduled: { callback: () => void; delay: number } | undefined;
+    let fetchCount = 0;
+    const refreshIceServers = () => resolveCallIceServers({
+      callWireSender: () => null,
+      accountServices: async () => ({ muc: "muc.waddle.test", spaces: "spaces.waddle.test", calls: "calls.waddle.test" }),
+      fetchExternalServices: async () => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          throw Object.assign(new Error("No active call admission at this mixer."), { condition: "forbidden" });
+        }
+        return [{ serviceType: "turns", host: "relay.waddle.test", port: 443, username: "new-user", password: "new-password", restricted: true }];
+      },
+    }, { kind: "dm", peer: "bob@waddle.test/phone", sid: "c1" });
+    const room = stubRoom();
+    const engine = new CallEngine({
+      makeRoom: () => room as unknown as Room,
+      videoCodecSupport: videoCodecSupport({ encode: ["video/vp8"], decode: ["video/vp8"] }),
+      iceRefreshClock: {
+        now: () => now,
+        setTimeout: (callback, delay) => {
+          scheduled = { callback, delay };
+          return 1 as unknown as ReturnType<typeof setTimeout>;
+        },
+        clearTimeout: () => { scheduled = undefined; },
+      },
+    });
+    const elapseTimer = async () => {
+      if (!scheduled) throw new Error("expected a refresh timer");
+      const { delay, callback } = scheduled;
+      scheduled = undefined;
+      now += delay;
+      callback();
+      await Bun.sleep(0);
+    };
+    await engine.connect(join(), {
+      audio: false, video: false,
+      iceServers: [{ urls: "turns:relay.waddle.test:443", username: "old-user", credential: "old-password" }],
+      iceServersExpiryMs: 301_000,
+      refreshIceServers,
+    });
+    try {
+      const rtcConfig = room.connectCalls[0]?.opts?.rtcConfig;
+      await elapseTimer();
+      expect(engine.connected).toBe(true);
+      expect(rtcConfig?.iceServers).toEqual([
+        { urls: "turns:relay.waddle.test:443", username: "old-user", credential: "old-password" },
+      ]);
+      expect(fetchCount).toBe(1);
+      expect(scheduled?.delay).toBe(30_000);
+
+      // Once admission is restored, the retry can update the retained config.
+      await elapseTimer();
+      expect(rtcConfig?.iceServers).toEqual([
+        { urls: "turns:relay.waddle.test:443", username: "new-user", credential: "new-password" },
+      ]);
+    } finally {
+      await engine.disconnect();
+    }
+  });
+
   test("stop clears the call-scoped timer and prevents a stale callback from refreshing", async () => {
     const cleared: Array<ReturnType<typeof setTimeout>> = [];
     let scheduled: (() => void) | null = null;

@@ -4,7 +4,9 @@ import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -14,9 +16,11 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import social.waddle.android.R
 import social.waddle.android.client.ConnectionState
 import social.waddle.android.client.XmppSessionManager
 import social.waddle.android.client.calls.CallKind
+import social.waddle.android.client.calls.CallRelayServices
 import social.waddle.android.client.calls.CallState
 import social.waddle.android.service.CallForegroundService
 import social.waddle.client.ffi.WaddleJingleReason
@@ -240,32 +244,36 @@ class CallSessionController(
     }
 
     private suspend fun connectMedia(state: CallState.Active) {
+        val store = sessionManager.callStore
+        val relay = store.fetchExternalServices(state)
+        currentCoroutineContext().ensureActive()
+        if (store.state.value !== state) return
+        val services = when (relay) {
+            is CallRelayServices.Available -> relay.services
+            is CallRelayServices.Refused -> {
+                val explanation = relay.explanation?.takeIf { it.isNotBlank() }
+                    ?: context.getString(R.string.call_join_forbidden)
+                endFailedMediaCall(state, explanation)
+                return
+            }
+        }
+
         connectedSid = state.sid
-        // XEP-0215: the TURN/STUN advertisement travels over the same
-        // XMPP session as the call signaling; a failed fetch degrades
-        // to LiveKit's signalling-provided servers.
-        val services = sessionManager.callStore.fetchExternalServices().orEmpty()
         try {
             media.connect(state.join, state.media, iceServerConfigsFrom(services))
         } catch (_: CallMediaException) {
-            // The Jingle session exists but media can never flow —
-            // tear the call down so the peer isn't left on a dead
-            // session. XEP-0166 §7.4 <gone/>, matching the web's
-            // join-failure teardown reason exactly (CallOverlay.vue
-            // tearDownActiveCall(sender, "gone")); the defect itself is
-            // visible via media.connection == Failed. Disconnect
-            // defensively: a half-open Room must never survive its
-            // call slot.
+            // A half-open Room must never survive its call slot.
             disconnectMediaIfConnected()
-            // Launched on the controller scope, NOT run inline: the
-            // teardown flips the slot to Idle, and that emission
-            // cancels the collectLatest block this catch runs in — an
-            // inline hang-up would cancel its own terminate/finish
-            // sends mid-IQ and ghost the peer. Sid-scoped so a peer
-            // terminate or fresh call landing before the launched
-            // coroutine runs is left untouched.
-            scope.launch { sessionManager.callStore.hangUpActiveIf(state.sid, WaddleJingleReason.GONE) }
+            endFailedMediaCall(state)
         }
+    }
+
+    private fun endFailedMediaCall(call: CallState.Active, refusal: String? = null) {
+        // The session exists but its media never will: XEP-0166 §7.4 <gone/>,
+        // as on the web, so the peer is not left on it. On the controller
+        // scope, because changing the slot cancels the collectLatest block
+        // this is called from and would cancel its own terminate with it.
+        scope.launch { sessionManager.callStore.hangUpActiveIf(call, WaddleJingleReason.GONE, refusal) }
     }
 
     private fun startCallService() {

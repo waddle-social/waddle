@@ -119,7 +119,7 @@ class CallStoreMucTest {
         assertEquals(
             CallState.Active(
                 peer = ROOM_JID, sid = "c-fixed", media = audio, join = mucJoin,
-                kind = CallKind.MUC, selfNick = SELF_NICK,
+                kind = CallKind.MUC, selfNick = SELF_NICK, mixerJid = "calls.waddle.test",
             ),
             state,
         )

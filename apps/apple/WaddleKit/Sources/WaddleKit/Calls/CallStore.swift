@@ -168,7 +168,23 @@ import Observation
         self.report = report
         if let media {
             self.mediaSession = CallSessionController(
-                media: media, fetchExternalServices: { await port.fetchExternalServices() },
+                media: media, fetchExternalServices: { [weak self] room in
+                    let mixer: BareJID?
+                    if let room {
+                        mixer = try? await self?.groupCallMixer(for: room)
+                    } else {
+                        mixer = try? await port.accountCallMixer()
+                    }
+                    guard let mixer, !Task.isCancelled else { return .success([]) }
+                    do {
+                        return .success(try await port.fetchExternalServices(from: mixer))
+                    } catch let refusal as CallRelayRefusal {
+                        return .failure(refusal)
+                    } catch {
+                        // Media then keeps the servers LiveKit names itself.
+                        return .success([])
+                    }
+                },
                 mediaConnected: { [weak self] sid in
                     guard let self else { return }
                     self.lifecycle.mediaConnected(sid: sid, at: self.now())
@@ -180,8 +196,9 @@ import Observation
                     case .idle, .connecting: break
                     }
                 },
-                hangUp: { [weak self] sid, reason, endedByServer in
-                    await self?.hangUpActive(ifSid: sid, reason: reason, cause: endedByServer ? .endedByServer : .mediaFailure)
+                hangUp: { [weak self] sid, reason, endedByServer, refusal in
+                    await self?.hangUpActive(
+                        ifSid: sid, reason: reason, cause: endedByServer ? .endedByServer : .mediaFailure, refusal: refusal)
                 })
         }
     }

@@ -1,7 +1,9 @@
 //! What the call window says and offers for each phase of the call slot,
 //! without widgets.
 
-use crate::call::{format_elapsed, CallState};
+use crate::call::{format_elapsed, CallEndReason, CallState};
+
+pub const JOIN_REFUSED: &str = "You can’t join this call.";
 
 /// What the media connection is doing, as far as the person on the call
 /// can tell.
@@ -80,9 +82,9 @@ pub fn screen(
             controls: true,
         },
         CallState::Ended { reason, .. } => Screen {
-            status: match error {
-                Some(error) => format!("{}. {error}", reason.summary()),
-                None => reason.summary().to_string(),
+            status: match (reason, error) {
+                (CallEndReason::Refused(_), _) | (_, None) => reason.summary().to_string(),
+                (_, Some(error)) => format!("{}. {error}", reason.summary()),
             },
             buttons: vec![Button::Close],
             controls: false,

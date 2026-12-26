@@ -1,8 +1,8 @@
 //! XEP-0215: External Service Discovery (client side).
 //!
-//! The Waddle server advertises its LiveKit-fronted TURN/STUN service over the
-//! `urn:xmpp:extdisco:2` namespace. This module is the client counterpart: it
-//! builds the `<services/>` IQ-get the client sends to its own server and parses
+//! The call mixer advertises its TURN/STUN services over the
+//! `urn:xmpp:extdisco:2` namespace. The client sends a `<services/>` IQ-get to
+//! the mixer after admission to the call and parses
 //! the `<service/>` entries in the result into typed [`ExternalService`] values
 //! that the call engine maps to `RTCIceServer`s.
 //!
@@ -12,6 +12,7 @@
 //! `Turns` variant, so the typed parser would reject Waddle's own response.
 
 use chrono::{DateTime, FixedOffset};
+use jid::Jid;
 use minidom::Element;
 
 /// External Service Discovery namespace.
@@ -114,16 +115,26 @@ pub struct ExternalService {
 /// `jabber:client` namespace for the IQ envelope.
 const NS_CLIENT: &str = "jabber:client";
 /// Build the `<iq type='get'><services xmlns='urn:xmpp:extdisco:2'/></iq>` a
-/// client sends to its own server to learn the advertised external services
-/// (XEP-0215 §3.2). An empty `<services/>` requests every service type.
+/// client sends to the call mixer to learn the advertised external services
+/// (XEP-0215 §3.1). An empty `<services/>` requests every service type.
 #[must_use]
-pub fn build_extdisco_services_iq(to: &str, request_id: &str) -> Element {
+pub fn build_extdisco_services_iq(to: &Jid, request_id: &str) -> Element {
     Element::builder("iq", NS_CLIENT)
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "get")
-        .attr(minidom::rxml::xml_ncname!("to").to_owned(), to)
+        .attr(minidom::rxml::xml_ncname!("to").to_owned(), to.as_str())
         .attr(minidom::rxml::xml_ncname!("id").to_owned(), request_id)
         .append(Element::builder("services", NS_EXT_DISCO).build())
         .build()
+}
+
+/// Whether `reply` names `mixer` as its sender. Only the account's own server
+/// may leave `from` out (RFC 6120 §8.1.2.1), and the mixer is not that server.
+#[must_use]
+pub fn is_reply_from(reply: &Element, mixer: &Jid) -> bool {
+    reply
+        .attr("from")
+        .and_then(|from| from.parse::<Jid>().ok())
+        .is_some_and(|from| from == *mixer)
 }
 
 /// Parse the `<service/>` entries from a `services` IQ-result payload into typed
@@ -332,10 +343,11 @@ mod tests {
 
     #[test]
     fn builds_services_get_iq() {
-        let iq = build_extdisco_services_iq("waddle.test", "req-1");
+        let mixer: Jid = "calls.waddle.test".parse().expect("mixer JID");
+        let iq = build_extdisco_services_iq(&mixer, "req-1");
         assert_eq!(iq.name(), "iq");
         assert_eq!(iq.attr("type"), Some("get"));
-        assert_eq!(iq.attr("to"), Some("waddle.test"));
+        assert_eq!(iq.attr("to"), Some("calls.waddle.test"));
         assert_eq!(iq.attr("id"), Some("req-1"));
 
         let services = iq
@@ -346,17 +358,39 @@ mod tests {
         assert_eq!(services.children().count(), 0);
     }
 
+    #[test]
+    fn only_the_mixer_can_answer_relay_discovery() {
+        let mixer: Jid = "calls.waddle.test".parse().expect("mixer JID");
+        let reply = |from: Option<&str>| {
+            Element::builder("iq", "jabber:client")
+                .attr(minidom::rxml::xml_ncname!("type").to_owned(), "result")
+                .attr(minidom::rxml::xml_ncname!("id").to_owned(), "req-1")
+                .attr(minidom::rxml::xml_ncname!("from").to_owned(), from)
+                .build()
+        };
+        assert!(is_reply_from(&reply(Some("CALLS.WADDLE.TEST")), &mixer));
+        for untrusted in [
+            None,
+            Some("waddle.test"),
+            Some("calls.waddle.test/resource"),
+        ] {
+            assert!(!is_reply_from(&reply(untrusted), &mixer), "{untrusted:?}");
+        }
+    }
+
     /// Round-trip: the query we build, answered with the server's wire shape,
     /// parses back to the advertised services.
     #[test]
     fn query_round_trips_against_server_response() {
-        let query = build_extdisco_services_iq("waddle.test", "req-1");
+        let mixer: Jid = "calls.waddle.test".parse().expect("mixer JID");
+        let query = build_extdisco_services_iq(&mixer, "req-1");
         assert_eq!(
             query.get_child("services", NS_EXT_DISCO).map(Element::name),
             Some("services")
         );
 
-        let response = "<iq xmlns='jabber:client' type='result' from='waddle.test' id='req-1'>\
+        let response =
+            "<iq xmlns='jabber:client' type='result' from='calls.waddle.test' id='req-1'>\
                           <services xmlns='urn:xmpp:extdisco:2'>\
                             <service action='add' type='turns' transport='tcp' \
                                      host='turn.waddle.social' port='443' \

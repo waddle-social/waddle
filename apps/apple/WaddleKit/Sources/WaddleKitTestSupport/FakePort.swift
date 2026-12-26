@@ -8,7 +8,10 @@ final class FakePort: XmppPort {
     private let continuation: AsyncStream<XmppEvent>.Continuation
 
     var externalServices: [ExternalService] = []
-    var externalServicesFetchCount = 0
+    var accountCallMixerJID = "account-mixer.test"
+    var externalServicesTargets: [String] = []
+    var externalServicesError: (any Error)?
+    var externalServicesFetchCount: Int { externalServicesTargets.count }
     var holdExternalServicesFetch = false
     var heldExternalServicesFetches: [CheckedContinuation<Void, Never>] = []
 
