@@ -57,10 +57,10 @@ jobs:
           uname -a
           xcodebuild -version
           xcrun --show-sdk-version
-          system_profiler SPDisplaysDataType | head -20 || true
+          ls /Applications | grep -i xcode
       - name: Run the timeline test
         run: |
           for i in 1 2; do
-            xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests_macOS/TimelineLiveWindowHostedTests/testBurstDoesNotReenterLiveUntilTheWindowQualifies || true
+            xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests-macOS/TimelineLiveWindowHostedTests/testBurstDoesNotReenterLiveUntilTheWindowQualifies || true
           done
-          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests_macOS/TimelineLiveWindowHostedTests
+          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests-macOS/TimelineLiveWindowHostedTests
