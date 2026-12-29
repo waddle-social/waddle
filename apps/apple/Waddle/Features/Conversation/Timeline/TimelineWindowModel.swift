@@ -331,7 +331,10 @@ final class TimelineWindowModel {
 
     func advanceLiveFill(range: Range<Int>, revision: UInt64) {
         guard canFillLive, !resolving,
-              range == projection.range, revision == self.revision, let index = previousIndex else { return }
+              range == projection.range, revision == self.revision, let index = previousIndex else {
+            dbg("advanceFill REFUSED canFill \(canFillLive) resolving \(resolving) rangeEq \(range == projection.range) revEq \(revision == self.revision) index \(previousIndex != nil)")
+            return
+        }
         projection.fill(in: window.range, index: index)
         dbg("fill")
         schedule(.follow(animated: false))
