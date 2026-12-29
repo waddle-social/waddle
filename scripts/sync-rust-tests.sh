@@ -15,7 +15,7 @@ generated="$(mktemp)"
 generated_paths="$(mktemp)"
 trap 'rm -f "$generated" "$generated_paths"' EXIT
 
-# The workflow is evaluated through server/env.cue, which imports cuenv 0.81.1's
+# The workflow is evaluated through server/env.cue, which imports cuenv 0.94.0's
 # v0.18.0 schema (see the cue pin in flake.nix). Refuse any other language
 # version rather than failing with an unrelated-looking evaluation error.
 required_cue=v0.18.0

@@ -76,6 +76,64 @@ let _nixInputs = [
 	"scripts/observer_release.py",
 ]
 
+let _checkCiDriftArgs = ["-c", #"""
+					set -euo pipefail
+					cd ..
+					# Discovery must not omit projects when CUE evaluation fails.
+					# cuenv 0.55 info returns success with partial discovery.
+					project_files="$(mktemp)"
+					trap 'rm -f "$project_files"' EXIT
+					git ls-files -z -- ':(glob)**/env.cue' > "$project_files"
+					test -s "$project_files"
+					# Local lock checks preserve siblings, so reject deleted-project entries too.
+					PROJECT_FILES="$project_files" bun -e 'const files = (await Bun.file(process.env.PROJECT_FILES).text()).split("\0").filter(Boolean); const paths = new Set(files.map(file => file === "env.cue" ? "." : file.slice(0, -8))); const lock = Bun.TOML.parse(await Bun.file("cuenv.lock").text()); for (const path of Object.keys(lock.runtimes ?? {})) if (!paths.has(path)) throw new Error(`Runtime lock references untracked project: ${path}`);'
+					overall_status=0
+					while IFS= read -r -d '' file; do
+					  [[ "$file" != env.cue ]] || continue
+					  project="$(dirname "$file")"
+					  if ! cuenv sync ci --check -p "$project"; then
+					    overall_status=1
+					  fi
+					  if ! cuenv sync lock --check -p "$project"; then
+					    overall_status=1
+					  fi
+					done < "$project_files"
+					if ! bash scripts/sync-rust-tests.sh --check; then
+					  overall_status=1
+					fi
+					if ! bash scripts/sync-runner-benchmark.sh --check; then
+					  overall_status=1
+					fi
+					if ! bun scripts/integration-ci.ts --check; then
+					  overall_status=1
+					fi
+					# Exercise the planner and adapter before main publishes.
+					if ! bun test scripts/integration-ci.test.ts; then
+					  overall_status=1
+					fi
+					if ! python3 scripts/test_integration_ci_project.py; then
+					  overall_status=1
+					fi
+					if ! python3 scripts/test_cuenv_bootstrap.py; then
+					  overall_status=1
+					fi
+					# checkCiDrift is itself a direct publication gate. Verify the
+					# generated runner selector and both other direct gates here,
+					# independently of the helper job whose edge is under test.
+					if ! python3 server/scripts/test_default_publish_graph.py; then
+					  overall_status=1
+					fi
+					# Only the checkAllCiDrift task (rootSync pipeline) sets this: the
+					# guard's inputs are globs that would wake the billed server
+					# pipeline if checkCiDrift declared them.
+					if [[ "${WADDLE_CI_INPUT_GUARD:-}" == 1 ]]; then
+					  if ! python3 server/scripts/test_ci_trigger_inputs.py; then
+					    overall_status=1
+					  fi
+					fi
+					exit "${overall_status}"
+				"""#]
+
 // cargo-nextest task template: xRust.#Test pins args[0] to "test", but the
 // runner subcommand is "nextest run", so nextest tasks use schema.#Task.
 let _nextestTask = schema.#Task & {
@@ -401,63 +459,7 @@ schema.#Project & {
 			// HOME, so run this in the live checkout with the ambient environment.
 			hermetic: false
 			command:  "bash"
-			args: ["-c", #"""
-					set -euo pipefail
-					cd ..
-					# Discovery must not omit projects when CUE evaluation fails.
-					# cuenv 0.55 info returns success with partial discovery.
-					project_files="$(mktemp)"
-					trap 'rm -f "$project_files"' EXIT
-					git ls-files -z -- ':(glob)**/env.cue' > "$project_files"
-					test -s "$project_files"
-					# Local lock checks preserve siblings, so reject deleted-project entries too.
-					PROJECT_FILES="$project_files" bun -e 'const files = (await Bun.file(process.env.PROJECT_FILES).text()).split("\0").filter(Boolean); const paths = new Set(files.map(file => file === "env.cue" ? "." : file.slice(0, -8))); const lock = Bun.TOML.parse(await Bun.file("cuenv.lock").text()); for (const path of Object.keys(lock.runtimes ?? {})) if (!paths.has(path)) throw new Error(`Runtime lock references untracked project: ${path}`);'
-					overall_status=0
-					while IFS= read -r -d '' file; do
-					  [[ "$file" != env.cue ]] || continue
-					  project="$(dirname "$file")"
-					  if ! cuenv sync ci --check -p "$project"; then
-					    overall_status=1
-					  fi
-					  if ! cuenv sync lock --check -p "$project"; then
-					    overall_status=1
-					  fi
-					done < "$project_files"
-					if ! bash scripts/sync-rust-tests.sh --check; then
-					  overall_status=1
-					fi
-					if ! bash scripts/sync-runner-benchmark.sh --check; then
-					  overall_status=1
-					fi
-					if ! bun scripts/integration-ci.ts --check; then
-					  overall_status=1
-					fi
-					# Exercise the planner and adapter before main publishes.
-					if ! bun test scripts/integration-ci.test.ts; then
-					  overall_status=1
-					fi
-					if ! python3 scripts/test_integration_ci_project.py; then
-					  overall_status=1
-					fi
-					if ! python3 scripts/test_cuenv_bootstrap.py; then
-					  overall_status=1
-					fi
-					# checkCiDrift is itself a direct publication gate. Verify the
-					# generated runner selector and both other direct gates here,
-					# independently of the helper job whose edge is under test.
-					if ! python3 server/scripts/test_default_publish_graph.py; then
-					  overall_status=1
-					fi
-					# Only the checkAllCiDrift task (rootSync pipeline) sets this: the
-					# guard's inputs are globs that would wake the billed server
-					# pipeline if checkCiDrift declared them.
-					if [[ "${WADDLE_CI_INPUT_GUARD:-}" == 1 ]]; then
-					  if ! python3 server/scripts/test_ci_trigger_inputs.py; then
-					    overall_status=1
-					  fi
-					fi
-					exit "${overall_status}"
-				"""#]
+			args: _checkCiDriftArgs
 			inputs: [
 				"env.cue",
 				"deployment.cue",
@@ -502,8 +504,8 @@ schema.#Project & {
 		// starting the server's publish pipeline.
 		checkAllCiDrift: schema.#Task & {
 			hermetic: false
-			command:  tasks.checkCiDrift.command
-			args:     tasks.checkCiDrift.args
+			command:  "bash"
+			args:     _checkCiDriftArgs
 			env: WADDLE_CI_INPUT_GUARD: "1"
 			// Globs on purpose: this lane runs on a free runner, and these are the
 			// roots server/scripts/test_ci_trigger_inputs.py reads, so a new project,

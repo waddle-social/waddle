@@ -78,12 +78,12 @@ cryptographic evidence against arbitrary candidate code forging its own files.
 ## Verified release bootstrap
 
 The shared `#CuenvVersion` in `ci/contributors/cuenv.cue` and the CUE
-schema module in `cue.mod/module.cue` pin cuenv 0.81.1. The contributor
+schema module in `cue.mod/module.cue` pin cuenv 0.94.0. The contributor
 contains the SHA-256 digest for each supported release binary.
 
 The CUE-owned contributor checks OS/architecture, rejects any other version or
 missing digest, downloads to a temporary file, verifies SHA-256 before chmod or
-execution, then requires exact `cuenv 0.81.1` version output. Only then does it
+execution, then requires exact `cuenv 0.94.0` version output. Only then does it
 install into a private `RUNNER_TEMP` directory, append that directory to
 `GITHUB_PATH`, and run that installed binary for VCS materialization. There is no
 `latest` or unverified fallback and no `/usr/local` installation. The integration
@@ -145,7 +145,7 @@ queue waits for `PR smoke` and `integration`. Several expensive jobs can overlap
 finish. Integration runners have no cross-ref Nix store cache beyond Hestia, which can
 increase compile and download time. The original cuenv reporter only uses
 check/PR write permissions for optional notifications; notification failures are
-warnings in `crates/ci/src/executor/reporting.rs` of cuenv (CLI 0.81.1). Generated
+warnings in `crates/ci/src/executor/reporting.rs` of cuenv (CLI 0.94.0). Generated
 integration jobs rely on Actions job results rather than those notifications.
 
 ## Open trusted-gate boundary
