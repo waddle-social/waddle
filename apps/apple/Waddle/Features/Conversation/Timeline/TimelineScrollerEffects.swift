@@ -40,7 +40,7 @@ struct TimelineScrollerEffects: ViewModifier {
         // against the snapshot that contains the destination.
         let current = mode == model.mode && renderedRange == model.renderedRange && revision == timeline.revision
             && !model.awaitsLazyStack
-        print("TLDBG2 body current=\(current) modeEq=\(mode == model.mode) rangeEq=\(renderedRange == model.renderedRange) param=\(renderedRange) model=\(model.renderedRange) revEq=\(revision == timeline.revision) lazyWait=\(model.awaitsLazyStack) canFill=\(model.canFillLive) update=\(update) gen=\(model.completedScrollGeneration) t=\(Date().timeIntervalSince1970)")
+        let _ = print("TLDBG2 body current=\(current) modeEq=\(mode == model.mode) rangeEq=\(renderedRange == model.renderedRange) param=\(renderedRange) model=\(model.renderedRange) revEq=\(revision == timeline.revision) lazyWait=\(model.awaitsLazyStack) canFill=\(model.canFillLive) update=\(update) gen=\(model.completedScrollGeneration) t=\(Date().timeIntervalSince1970)")
         let fill = current && model.canFillLive
             ? FillRequest(range: renderedRange, revision: revision, generation: model.completedScrollGeneration, update: update) : nil
         let renderState = current ? didRender.map { _ in
