@@ -86,10 +86,17 @@ final class TimelineWindowModel {
     private let newestFirst: Bool
     private var invalidation = 0
 
+    static weak var debugLatest: TimelineWindowModel?
+    var debugState: String {
+        "mode \(mode) canFill \(canFillLive) markerSample \(String(describing: liveMarkerSample)) landing \(String(describing: landingAttempts)) shortFollows \(shortFollows) scrollPending \(isScrollPending) scroll \(String(describing: scroll?.destination)) inFlight \(inFlight.count) resolving \(resolving) awaitsLazyStack \(awaitsLazyStack) projection \(projection.range) window \(window.range) gen \(completedScrollGeneration) atEdge \(isAtLiveEdge)"
+    }
+    func dbg(_ what: String) { print("TLDBG \(Date().timeIntervalSince1970) \(what) | \(debugState)") }
+
     init(sizes: TimelineWindow.Sizes = .standard, newestFirst: Bool = false) {
         window = TimelineWindow(sizes: sizes)
         self.sizes = sizes
         self.newestFirst = newestFirst
+        Self.debugLatest = self
     }
 
     var renderedRange: Range<Int> { mode == .live ? projection.range : window.range }
@@ -266,6 +273,7 @@ final class TimelineWindowModel {
 
     func liveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String? = nil) {
         guard mode == .live else { return }
+        dbg("liveMarker onScreen \(onScreen) near \(near)")
         liveMarkerSample = (onScreen, near)
         if onScreen || !near { shortFollows = 0 }
         // Acted on now if nothing is moving the list, else when that scroll ends.
@@ -325,6 +333,7 @@ final class TimelineWindowModel {
         guard canFillLive, !resolving,
               range == projection.range, revision == self.revision, let index = previousIndex else { return }
         projection.fill(in: window.range, index: index)
+        dbg("fill")
         schedule(.follow(animated: false))
         invalidation += 1
     }
@@ -547,6 +556,7 @@ final class TimelineWindowModel {
         if mode == .live, finished.destination == .follow(animated: false), !isScrollPending, landingAttempts == nil,
            let sample = liveMarkerSample, sample.near, !sample.onScreen, shortFollows < Self.maxLandingAttempts {
             shortFollows += 1
+            dbg("shortFollow")
             schedule(.follow(animated: false))
         }
         if mode == .live, !isScrollPending, let sample = liveMarkerSample {
