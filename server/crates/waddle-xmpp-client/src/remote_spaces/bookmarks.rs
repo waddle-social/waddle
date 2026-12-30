@@ -130,9 +130,12 @@ impl BookmarkBook {
 
     /// XEP-0223: a bookmark holds the room nickname and password, so it is
     /// written only where the account's server advertises PEP and
-    /// publish-options. Asked of the account itself (no `to`), as XEP-0163
-    /// §6.1 directs.
-    async fn require_private_storage<D: CommandDriver>(&mut self, driver: &D) -> ClientResult<()> {
+    /// publish-options (XEP-0223 §5, §6). Asked of the account itself with no
+    /// `to`, the equivalent of XEP-0163 §6.1's own-bare-JID query.
+    pub(super) async fn require_private_storage<D: CommandDriver>(
+        &mut self,
+        driver: &D,
+    ) -> ClientResult<()> {
         if self.private_storage_ok {
             return Ok(());
         }

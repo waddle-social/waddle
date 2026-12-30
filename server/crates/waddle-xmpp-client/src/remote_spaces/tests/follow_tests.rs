@@ -336,3 +336,18 @@ async fn adding_everything_reports_a_space_the_host_refuses_and_carries_on() {
     // The loose room is still added.
     assert_eq!(outcome.joined, [bare("lounge@muc.remote.test")]);
 }
+
+#[tokio::test]
+async fn a_room_is_not_joined_where_its_bookmark_cannot_be_stored() {
+    let driver = general();
+    driver.with(|server| server.account_without_publish_options = true);
+    let spaces = client();
+
+    let result = spaces
+        .add_channel(&driver, &bare("lounge@muc.remote.test"), None)
+        .await;
+
+    assert!(result.is_err());
+    assert!(driver.joins().is_empty(), "no join was sent");
+    assert!(driver.bookmarked("lounge@muc.remote.test").is_none());
+}

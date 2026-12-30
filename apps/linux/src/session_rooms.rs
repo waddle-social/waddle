@@ -18,14 +18,12 @@ use crate::runtime;
 use crate::session::Session;
 
 /// A refused bookmark write is a failure: the account's other devices are
-/// not told, and the server may be refusing it on purpose (XEP-0223 §6).
-fn bookmark_saved(outcome: WaddleSetRoomMembershipOutcome) -> Result<(), WaddleError> {
+/// not told, and the server may be refusing it on purpose (XEP-0223 §6). It
+/// carries no condition: the server did not answer one.
+fn bookmark_saved(outcome: WaddleSetRoomMembershipOutcome) -> Outcome<()> {
     match outcome {
         WaddleSetRoomMembershipOutcome::Ok { .. } => Ok(()),
-        _ => Err(WaddleError::Stanza {
-            condition: "not-acceptable".to_owned(),
-            text: Some("the bookmark was not saved".to_owned()),
-        }),
+        _ => Err(RoomError::lost()),
     }
 }
 
@@ -210,17 +208,25 @@ impl Session {
         run(async move { client.destroy_room(room, None).await }).await
     }
 
-    /// Leave a room on every device: unavailable presence, then the
-    /// XEP-0402 bookmark with autojoin off.
+    /// Leave a room on every device: the XEP-0402 bookmark with autojoin
+    /// off, then unavailable presence. The bookmark comes first, so a
+    /// refused write leaves the user in the room and says so.
     pub async fn leave_room(&self, room: &str, name: &str) -> Outcome<()> {
         let client = Arc::clone(&self.client);
         let (room, name, nick) = (room.to_string(), name.to_string(), self.me.nick.clone());
+        let saved = {
+            let (client, room) = (Arc::clone(&client), room.clone());
+            run(async move {
+                client
+                    .set_room_membership(room, WaddleRoomMembership::Left, Some(name))
+                    .await
+            })
+            .await?
+        };
+        bookmark_saved(saved)?;
         run(async move {
-            client.leave_room(room.clone(), nick).await;
-            client
-                .set_room_membership(room, WaddleRoomMembership::Left, Some(name))
-                .await
-                .and_then(bookmark_saved)
+            client.leave_room(room, nick).await;
+            Ok(())
         })
         .await
     }
@@ -229,7 +235,7 @@ impl Session {
     pub async fn bookmark_room(&self, room: &str, name: &str) -> Outcome<()> {
         let client = Arc::clone(&self.client);
         let (room, name) = (room.to_string(), name.to_string());
-        run(async move {
+        let saved = run(async move {
             client
                 .set_room_membership(
                     room,
@@ -239,9 +245,9 @@ impl Session {
                     Some(name),
                 )
                 .await
-                .and_then(bookmark_saved)
         })
-        .await
+        .await?;
+        bookmark_saved(saved)
     }
 
     /// XEP-0045 §9.5: the room's affiliation lists, one request a tier.

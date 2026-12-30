@@ -1,8 +1,10 @@
 //! XEP-0223: private data (bookmarks hold room nicknames and passwords) may
 //! be written to PEP only where the account's server advertises PEP and
-//! `pubsub#publish-options`. Asked of the account itself (XEP-0163, account
-//! owner service discovery), with no `to`: the server answers for the
-//! sender's own account (RFC 6120 §8.1.1.1).
+//! `pubsub#publish-options`. Asked of the account itself (XEP-0163 §6.1,
+//! account owner service discovery) by leaving `to` off: the server handles
+//! a stanza with no `to` for the sender's own account (RFC 6120 §8.1.1.1,
+//! §10.3.3). XEP-0163's example addresses the bare JID; the core does not
+//! know it, so this is the equivalent form.
 
 use minidom::Element;
 

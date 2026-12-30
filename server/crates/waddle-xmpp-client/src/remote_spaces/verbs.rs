@@ -143,6 +143,9 @@ impl RemoteSpaces {
         room: &BareJid,
         name: Option<&str>,
     ) -> ClientResult<()> {
+        // Refuse before joining: where the bookmark cannot be stored a
+        // join would leave the account in a room it has not recorded.
+        book.require_private_storage(driver).await?;
         let nick = book
             .nick(driver, room)
             .await?

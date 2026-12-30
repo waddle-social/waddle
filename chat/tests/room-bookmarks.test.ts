@@ -266,9 +266,30 @@ describe("private bookmark writes need publish-options (XEP-0223)", () => {
           return '<iq type="result"/>';
         },
       };
-      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(PublishOptionsUnsupportedError);
-      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(PublishOptionsUnsupportedError);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const failure = await saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true }).catch((error: unknown) => error);
+        expect(failure).not.toBeInstanceOf(PublishOptionsUnsupportedError);
+        expect(failure).toMatchObject({ condition: "service-unavailable" });
+      }
       expect(asked).toBe(2);
+    });
+  });
+
+  test("a server that has publish-options but no PEP identity gets no bookmark", async () => {
+    await withXml(async () => {
+      const sent: string[] = [];
+      const xmpp = {
+        async send_raw_iq(xml: string) {
+          sent.push(xml);
+          if (xml.includes("disco#info")) {
+            return '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><feature var="http://jabber.org/protocol/pubsub#publish-options"/></query></iq>';
+          }
+          if (xml.includes('type="get"')) throw stanzaError("item-not-found");
+          return '<iq type="result"/>';
+        },
+      };
+      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(PublishOptionsUnsupportedError);
+      expect(sent.some((xml) => xml.includes("<publish "))).toBe(false);
     });
   });
 });

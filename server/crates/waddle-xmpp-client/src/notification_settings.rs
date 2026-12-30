@@ -328,6 +328,10 @@ async fn publish_merged_room_bookmark<D: CommandDriver>(
     // XEP-0223: the bookmark may hold the room password, so it is written only
     // where publish-options is honoured.
     if !crate::private_storage::account_stores_private_data(driver).await? {
+        tracing::warn!(
+            operation,
+            "bookmark not written: the server does not advertise PEP with publish-options"
+        );
         return Ok(PublishedRoomBookmark::Error);
     }
     let publish_iq = build_publish_bookmark_iq(&merged_item, &Uuid::new_v4().to_string());
@@ -387,6 +391,9 @@ pub async fn set_dm_notification_mode<D: CommandDriver>(
     }
 
     if !crate::private_storage::account_stores_private_data(driver).await? {
+        tracing::warn!(
+            "DM bookmark not written: the server does not advertise PEP with publish-options"
+        );
         return Ok(SetDmNotificationModeOutcome::Error);
     }
     let publish_iq =
@@ -1165,6 +1172,62 @@ mod tests {
                 .get_child("pubsub", NS_PUBSUB)
                 .is_none_or(|p| p.get_child("publish", NS_PUBSUB).is_none())),
             "no publish was sent"
+        );
+    }
+
+    fn publishes(driver: &MockDriver) -> usize {
+        driver
+            .sent
+            .borrow()
+            .iter()
+            .filter(|iq| {
+                iq.get_child("pubsub", NS_PUBSUB)
+                    .is_some_and(|p| p.get_child("publish", NS_PUBSUB).is_some())
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_dm_bookmark_is_not_written_where_publish_options_is_not_advertised() {
+        let dm_jid: BareJid = "bob@waddle.test".parse().unwrap();
+        let mut driver = MockDriver::new(vec![Ok(dm_bookmarks_response(Vec::new()))]);
+        driver.without_publish_options = true;
+
+        let outcome = block_on(set_dm_notification_mode(
+            &driver,
+            SetDmNotificationMode {
+                dm_jid,
+                mode: NotifyMode::Never,
+                rich_payload_opt_in: true,
+            },
+        ))
+        .unwrap();
+
+        assert_eq!(outcome, SetDmNotificationModeOutcome::Error);
+        assert_eq!(publishes(&driver), 0);
+    }
+
+    /// Resetting to the default only retracts, which stores nothing, so it
+    /// works on a server that does not advertise publish-options.
+    #[test]
+    fn a_dm_reset_is_not_gated_on_publish_options() {
+        let dm_jid: BareJid = "bob@waddle.test".parse().unwrap();
+        let mut driver = MockDriver::new(vec![Ok(dm_bookmarks_response(Vec::new())), Ok(ok_iq())]);
+        driver.without_publish_options = true;
+
+        let outcome = block_on(set_dm_notification_mode(
+            &driver,
+            SetDmNotificationMode {
+                dm_jid: dm_jid.clone(),
+                mode: NotifyMode::Always,
+                rich_payload_opt_in: false,
+            },
+        ))
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            SetDmNotificationModeOutcome::Removed { jid: dm_jid }
         );
     }
 }
