@@ -307,7 +307,12 @@ pub(super) async fn handle_group_dm_mediated_invite(
         _ => return Some(vec![]),
     }
 
-    let invite = recorded_invite_message(incoming, &grant, &inbound_invite);
+    let invite = recorded_invite_message(
+        incoming,
+        &grant,
+        &inbound_invite,
+        &state.deps.occupant_id_secret,
+    );
     let delivery_sink = ScopedInviteSink {
         inner: deps.effects,
         invite: ledger.clone(),
@@ -418,6 +423,7 @@ pub(crate) fn restore_recorded_group_dm_invite(
     recorded: &[IngressEffectIntent],
     pending: &[IngressEffectIntent],
     envelope: &MessageEnvelope,
+    occupant_id_secret: Option<&waddle_xmpp::xep::xep0421::OccupantIdSecret>,
 ) -> Result<bool, IngressUowError> {
     use crate::server::routes::interpret::effects::early::RoomMembershipMutation;
     use crate::server::routes::interpret::effects::invite::MucUserRoute;
@@ -535,7 +541,10 @@ pub(crate) fn restore_recorded_group_dm_invite(
                 _ => None,
             })
             .ok_or(IngressUowError::EffectIntentMessageMissing)?;
-        let message = recorded_invite_message(&incoming, grant, &inbound_invite);
+        let occupant_id_secret =
+            occupant_id_secret.ok_or(IngressUowError::OccupantIdSecretUnbound)?;
+        let message =
+            recorded_invite_message(&incoming, grant, &inbound_invite, occupant_id_secret);
         let route = MucUserRoute {
             route_identity: Some(route_identity.clone()),
             recipient: grant.invitee.clone(),
@@ -939,6 +948,38 @@ mod tests {
                 .build(),
         );
         message
+    }
+
+    fn test_occupant_id_secret() -> waddle_xmpp::xep::xep0421::OccupantIdSecret {
+        waddle_xmpp::xep::xep0421::OccupantIdSecret::try_new(
+            b"test-occupant-id-secret-32-bytes-long".to_vec(),
+        )
+        .expect("test secret")
+    }
+
+    /// XEP-0421 §Business Rules: the room-sent invitation carries the
+    /// room's own occupant-id.
+    #[test]
+    fn recorded_invite_carries_the_rooms_occupant_id() {
+        let room: jid::BareJid = "group-dm-oid@muc.example.com".parse().expect("room");
+        let sender: jid::FullJid = "alice@example.com/web".parse().expect("sender");
+        let invitee: jid::BareJid = "bob@example.com".parse().expect("invitee");
+        let incoming = group_dm_invite_message(&room, &sender, "bob@example.com");
+        let (_, inbound) = super::super::muc_invite::mediated_invitee(&incoming).expect("invite");
+        let grant = GroupDmMembershipGrant {
+            room: room.clone(),
+            invitee,
+            inviter: sender.to_bare(),
+            history_visibility: GroupDmHistoryVisibility::Full,
+        };
+        let secret = test_occupant_id_secret();
+        let message = recorded_invite_message(&incoming, &grant, &inbound, &secret);
+        assert_eq!(
+            waddle_xmpp::xep::xep0421::extract_occupant_id_from_message(&message),
+            Some(waddle_xmpp::xep::xep0421::generate_room_occupant_id(
+                &room, &secret
+            ))
+        );
     }
 
     pub(super) async fn create_group_dm_room(
@@ -1635,6 +1676,7 @@ pub(crate) fn recorded_invite_message(
     incoming: &xmpp_parsers::message::Message,
     grant: &GroupDmMembershipGrant,
     inbound_invite: &minidom::Element,
+    occupant_id_secret: &waddle_xmpp::xep::xep0421::OccupantIdSecret,
 ) -> xmpp_parsers::message::Message {
     let access = match grant.history_visibility {
         GroupDmHistoryVisibility::Full => {
@@ -1653,6 +1695,13 @@ pub(crate) fn recorded_invite_message(
         inbound_invite,
         access,
     )];
+    // XEP-0421 §Business Rules: every message a MUC sends carries an
+    // occupant-id. The invitation is sent by the room itself, so it carries
+    // the room's own id, as `room_invitation` does for ordinary rooms.
+    waddle_xmpp::xep::xep0421::set_occupant_id_on_message(
+        &mut message,
+        &waddle_xmpp::xep::xep0421::generate_room_occupant_id(&grant.room, occupant_id_secret),
+    );
     message
 }
 

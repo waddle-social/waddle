@@ -82,9 +82,12 @@ pub(super) fn recorded_message(
                     }
                     _ => None,
                 }) {
-                    Some(grant) => {
-                        group_dm_invite::recorded_invite_message(incoming, grant, &inbound)
-                    }
+                    Some(grant) => group_dm_invite::recorded_invite_message(
+                        incoming,
+                        grant,
+                        &inbound,
+                        occupant_id_secret,
+                    ),
                     None => muc_invite::mediated_invite_message(
                         incoming,
                         &mutation.room,
