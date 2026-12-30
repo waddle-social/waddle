@@ -697,18 +697,24 @@ async fn full_history_timestamp_replay(fixture: IngressFixture) {
         }
     }
     let mut restored = offered.clone();
+    let secret = waddle_xmpp::xep::xep0421::OccupantIdSecret::try_new(
+        b"test-occupant-id-secret-32-bytes-long".to_vec(),
+    )
+    .expect("test secret");
+    let granted_room = recorded
+        .iter()
+        .find_map(|intent| match intent {
+            IngressEffectIntent::GroupDmMembershipGrant { grant } => Some(grant.room.clone()),
+            _ => None,
+        })
+        .expect("membership grant");
     assert!(restore_recorded_group_dm_invite(
         &mut restored,
         &offered,
         &recorded,
         &recorded,
         &crate::ingress_substrate::MessageEnvelope::new(message),
-        Some(
-            &waddle_xmpp::xep::xep0421::OccupantIdSecret::try_new(
-                b"test-occupant-id-secret-32-bytes-long".to_vec(),
-            )
-            .expect("test secret"),
-        ),
+        Some(&secret),
     )
     .expect("restore full history invitation"));
     assert!(restored.plan.iter().any(|effect| matches!(&effect.effect,
@@ -719,10 +725,13 @@ async fn full_history_timestamp_replay(fixture: IngressFixture) {
         Effect::External(ExternalEffect::RouteToPeer(route) | ExternalEffect::QueueOfflineDelivery(route))
             if route.fallback.original_receipt_at == recorded_at)));
     // XEP-0421: the replayed invitation is rebuilt, so it must carry the
-    // room's occupant-id like the first delivery did.
+    // room's own occupant-id, not the sender's or another room's.
+    let room_occupant_id =
+        waddle_xmpp::xep::xep0421::generate_room_occupant_id(&granted_room, &secret);
     assert!(restored.plan.iter().any(|effect| matches!(&effect.effect,
         Effect::External(ExternalEffect::RouteToPeer(route) | ExternalEffect::QueueOfflineDelivery(route))
-            if waddle_xmpp::xep::xep0421::extract_occupant_id_from_message(&route.message).is_some())));
+            if waddle_xmpp::xep::xep0421::extract_occupant_id_from_message(&route.message)
+                == Some(room_occupant_id.clone()))));
     actor.kill();
     drop(state);
     fixture.close().await;
