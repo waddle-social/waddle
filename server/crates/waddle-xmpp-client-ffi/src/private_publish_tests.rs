@@ -60,3 +60,31 @@ async fn story_reads_are_not_published_without_publish_options() {
     assert!(matches!(result, Err(WaddleError::Stanza { .. })));
     assert_eq!(driver.sent().len(), 1, "only the probe was sent");
 }
+
+#[tokio::test]
+async fn a_bookmark_write_is_allowed_where_the_account_advertises_publish_options() {
+    let driver = RecordingDriver::new(Some(supporting_probe()));
+
+    crate::messaging_verbs::require_private_storage(&driver)
+        .await
+        .expect("allowed");
+
+    let sent = driver.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].attr("to"), None, "asks the account itself");
+}
+
+#[tokio::test]
+async fn a_bookmark_write_is_refused_without_publish_options_or_when_the_probe_fails() {
+    let unsupported = RecordingDriver::new(Some(unsupporting_probe()));
+    assert!(matches!(
+        crate::messaging_verbs::require_private_storage(&unsupported).await,
+        Err(WaddleError::Stanza { ref condition, .. }) if condition == "feature-not-implemented"
+    ));
+
+    let failing = RecordingDriver::new(None);
+    assert_eq!(
+        crate::messaging_verbs::require_private_storage(&failing).await,
+        Err(WaddleError::NotConnected)
+    );
+}

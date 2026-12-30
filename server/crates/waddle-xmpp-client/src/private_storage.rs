@@ -6,8 +6,7 @@
 
 use minidom::Element;
 
-use crate::discovery::ids::next_id;
-use crate::discovery::{CLIENT_NS, DISCO_INFO_NS};
+use crate::discovery::{parse_disco_info_result, DiscoInfoResult, CLIENT_NS, DISCO_INFO_NS};
 use crate::error::ClientResult;
 use crate::pubsub::NS_PUBSUB_PUBLISH_OPTIONS;
 use crate::push::CommandDriver;
@@ -18,9 +17,7 @@ use crate::push::CommandDriver;
 /// # Errors
 ///
 /// Propagates disconnection, timeout and stanza errors from the query.
-pub(crate) async fn account_stores_private_data<D: CommandDriver>(
-    driver: &D,
-) -> ClientResult<bool> {
+pub async fn account_stores_private_data<D: CommandDriver>(driver: &D) -> ClientResult<bool> {
     Ok(advertises_private_storage(
         &driver.send_iq(account_disco_iq()).await?,
     ))
@@ -33,7 +30,8 @@ pub fn account_disco_iq() -> Element {
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "get")
         .attr(
             minidom::rxml::xml_ncname!("id").to_owned(),
-            format!("disco-info-{}", next_id()),
+            // Replies are matched by id alone, so the id must not be guessable.
+            format!("disco-info-{}", uuid::Uuid::new_v4()),
         )
         .append(Element::builder("query", DISCO_INFO_NS).build())
         .build()
@@ -43,18 +41,17 @@ pub fn account_disco_iq() -> Element {
 /// publish-options feature (XEP-0223 §5).
 #[must_use]
 pub fn advertises_private_storage(reply: &Element) -> bool {
-    let Some(query) = reply.get_child("query", DISCO_INFO_NS) else {
-        return false;
-    };
-    let has_pep = query.children().any(|child| {
-        child.is("identity", DISCO_INFO_NS)
-            && child.attr("category") == Some("pubsub")
-            && child.attr("type") == Some("pep")
-    });
-    let has_options = query.children().any(|child| {
-        child.is("feature", DISCO_INFO_NS) && child.attr("var") == Some(NS_PUBSUB_PUBLISH_OPTIONS)
-    });
-    has_pep && has_options
+    parse_disco_info_result(reply, "").is_some_and(|info| info_advertises_private_storage(&info))
+}
+
+/// The same check on an already parsed disco#info result.
+#[must_use]
+pub fn info_advertises_private_storage(info: &DiscoInfoResult) -> bool {
+    let has_pep = info
+        .identities
+        .iter()
+        .any(|i| i.category == "pubsub" && i.identity_type == "pep");
+    has_pep && info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS)
 }
 
 #[cfg(test)]

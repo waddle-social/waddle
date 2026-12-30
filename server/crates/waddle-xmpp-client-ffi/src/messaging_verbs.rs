@@ -30,6 +30,9 @@ use waddle_xmpp_client::messaging::{
     parse_link_preview_lookup_response, MessagingExt, SendMessageOptions,
 };
 use waddle_xmpp_client::pin::{build_pin_list_iq, parse_pin_list_response};
+use waddle_xmpp_client::private_storage::{
+    account_stores_private_data, info_advertises_private_storage,
+};
 use waddle_xmpp_client::push::CommandDriver;
 use waddle_xmpp_client::request::StanzaId;
 use waddle_xmpp_client::xep::thread::ThreadRef;
@@ -627,17 +630,31 @@ pub(crate) async fn publish_private_pep<C: CommandDriver>(
 fn publish_options_gate(probe: Result<DiscoInfoResult, WaddleError>) -> Result<(), WaddleError> {
     let info = probe?;
     // XEP-0223 §5: both PEP (the pubsub/pep identity) and publish-options.
-    let has_pep = info
-        .identities
-        .iter()
-        .any(|i| i.category == "pubsub" && i.identity_type == "pep");
-    if has_pep && info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS_FEATURE) {
+    if info_advertises_private_storage(&info) {
         Ok(())
     } else {
-        Err(WaddleError::Stanza {
-            condition: "feature-not-implemented".to_owned(),
-            text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
-        })
+        Err(private_storage_refused())
+    }
+}
+
+/// The refusal for a server that does not advertise PEP with publish-options.
+pub(crate) fn private_storage_refused() -> WaddleError {
+    WaddleError::Stanza {
+        condition: "feature-not-implemented".to_owned(),
+        text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
+    }
+}
+
+/// Refuse unless the account's server advertises PEP with publish-options.
+/// Used before a verb that joins a room and then saves its bookmark, so a
+/// refusal never leaves a room joined but unsaved.
+pub(crate) async fn require_private_storage<C: CommandDriver>(
+    driver: &C,
+) -> Result<(), WaddleError> {
+    match account_stores_private_data(driver).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(private_storage_refused()),
+        Err(e) => Err(client_error_to_waddle(&e)),
     }
 }
 

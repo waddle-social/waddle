@@ -181,7 +181,7 @@ impl WaddleClient {
     /// but unsaved.
     async fn require_private_bookmarks(&self) -> Result<(), WaddleError> {
         let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
-        crate::messaging_verbs::require_publish_options(&self.config.jid, &handle).await
+        crate::messaging_verbs::require_private_storage(&handle).await
     }
 }
 
