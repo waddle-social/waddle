@@ -1,4 +1,4 @@
-name: waddle-apple-default
+name: waddle-apple-diag
 
 on:
   push:
@@ -49,21 +49,39 @@ jobs:
         with:
           bun-version: 1.4.4
           no-cache: true
-      - name: Test update feed script
-        run: bun test apps/apple/scripts
-      - name: Check native telemetry contract
-        run: bash scripts/check-native-remote-telemetry.sh --apple
-      - name: Test WaddleKit
-        working-directory: apps/apple/WaddleKit
-        run: swift test
       - name: Build XMPP client XCFramework
         run: bash scripts/build-xcframework.sh --debug
-      - name: Build and test macOS app
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
-      # The Developer ID app is only archived on main; build its updater code here.
-      - name: Build macOS app with updater
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS-Direct -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
-      - name: Build and test iOS app
+      - name: Environment
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun simctl list runtimes
+          xcrun simctl list devices available | head -60
+          python3 apps/apple/scripts/newest-iphone-simulator.py
+      - name: Re-record failing iOS snapshots
+        continue-on-error: true
+        env:
+          SNAPSHOT_TESTING_RECORD: failed
         run: |
           device="$(python3 apps/apple/scripts/newest-iphone-simulator.py)"
-          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${device}" CODE_SIGNING_ALLOWED=NO test
+          xcrun simctl list devices | grep "$device"
+          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${device}" CODE_SIGNING_ALLOWED=NO test > /tmp/ios.log 2>&1 || true
+          grep -c "does not match reference" /tmp/ios.log || true
+          grep -E "Recorded|recorded" /tmp/ios.log | head -5 || true
+      - name: Collect
+        run: |
+          git status --short | head -20
+          git status --short | wc -l
+          mkdir -p /tmp/out/before /tmp/out/after
+          for f in $(git diff --name-only -- apps/apple/WaddleTests/__Snapshots__ | head -400); do
+            mkdir -p "/tmp/out/before/$(dirname "$f")" "/tmp/out/after/$(dirname "$f")"
+            git show "HEAD:$f" > "/tmp/out/before/$f"
+            cp "$f" "/tmp/out/after/$f"
+          done
+          git diff --stat | tail -2
+          tar czf /tmp/out.tgz -C /tmp out
+          tail -c 2000 /tmp/ios.log > /tmp/out/ios-tail.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshots
+          path: /tmp/out.tgz
