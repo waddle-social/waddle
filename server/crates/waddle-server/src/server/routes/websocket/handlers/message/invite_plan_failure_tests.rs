@@ -703,6 +703,12 @@ async fn full_history_timestamp_replay(fixture: IngressFixture) {
         &recorded,
         &recorded,
         &crate::ingress_substrate::MessageEnvelope::new(message),
+        Some(
+            &waddle_xmpp::xep::xep0421::OccupantIdSecret::try_new(
+                b"test-occupant-id-secret-32-bytes-long".to_vec(),
+            )
+            .expect("test secret"),
+        ),
     )
     .expect("restore full history invitation"));
     assert!(restored.plan.iter().any(|effect| matches!(&effect.effect,
