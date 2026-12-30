@@ -38,7 +38,7 @@ A detached stream-management session of the revoked login SHALL be ended, and th
 A stream that authenticated with a grant before that grant's session row was deleted SHALL NOT keep a binding after it, however long it waited before binding. A bind refused at the first check SHALL NOT displace another login's stream or discard offline messages.
 
 #### Scenario: Late bind
-- **WHEN** such a stream binds after the delete, including on the owner's resource name (resource-bind IQ) 
+- **WHEN** such a stream binds after the delete, including on the owner's resource name (resource-bind IQ)
 - **THEN** it receives a `<not-authorized/>` stream error and is closed
 - **AND** the owner's stream and offline messages are untouched
 
