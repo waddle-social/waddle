@@ -37,7 +37,11 @@ export async function serverHonorsPublishOptions(xmpp: RawIqClient, ownBareJid: 
       to: ownBareJid,
     });
     const query = firstElementNS(parseXmlResponse(response), NS_DISCO_INFO, "query");
-    return query !== null
+    if (query === null) return false;
+    // XEP-0223 §5: both PEP (the pubsub/pep identity) and publish-options.
+    const hasPep = childElements(query, "identity", NS_DISCO_INFO)
+      .some((identity) => identity.getAttribute("category") === "pubsub" && identity.getAttribute("type") === "pep");
+    return hasPep
       && childElements(query, "feature", NS_DISCO_INFO).some((feature) => feature.getAttribute("var") === PUBLISH_OPTIONS_FEATURE);
   } catch {
     return false;

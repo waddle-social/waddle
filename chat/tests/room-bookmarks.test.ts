@@ -25,7 +25,7 @@ function bookmarkItemsXml(conference: string): string {
 }
 
 const DISCO_INFO_WITH_PUBLISH_OPTIONS =
-  '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><feature var="http://jabber.org/protocol/pubsub#publish-options"/></query></iq>';
+  '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><identity category="pubsub" type="pep"/><feature var="http://jabber.org/protocol/pubsub#publish-options"/></query></iq>';
 
 /** A server that advertises publish-options (XEP-0223), answering everything else as `xmpp` does. */
 function advertising<T extends { send_raw_iq(xml: string): Promise<string> }>(xmpp: T): T {

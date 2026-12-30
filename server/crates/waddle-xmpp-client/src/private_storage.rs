@@ -20,20 +20,28 @@ use crate::push::CommandDriver;
 pub(crate) async fn account_stores_private_data<D: CommandDriver>(
     driver: &D,
 ) -> ClientResult<bool> {
-    let iq = Element::builder("iq", CLIENT_NS)
+    Ok(advertises_private_storage(
+        &driver.send_iq(account_disco_iq()).await?,
+    ))
+}
+
+/// The disco#info query for the account itself (no `to`).
+#[must_use]
+pub fn account_disco_iq() -> Element {
+    Element::builder("iq", CLIENT_NS)
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "get")
         .attr(
             minidom::rxml::xml_ncname!("id").to_owned(),
             format!("disco-info-{}", next_id()),
         )
         .append(Element::builder("query", DISCO_INFO_NS).build())
-        .build();
-    Ok(advertises_private_storage(&driver.send_iq(iq).await?))
+        .build()
 }
 
 /// Whether a disco#info result names the `pubsub/pep` identity and the
 /// publish-options feature (XEP-0223 §5).
-pub(crate) fn advertises_private_storage(reply: &Element) -> bool {
+#[must_use]
+pub fn advertises_private_storage(reply: &Element) -> bool {
     let Some(query) = reply.get_child("query", DISCO_INFO_NS) else {
         return false;
     };

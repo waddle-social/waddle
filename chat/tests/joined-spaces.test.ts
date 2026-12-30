@@ -100,7 +100,7 @@ describe("joined-space requests", () => {
 const PUBLISH_OPTIONS = "http://jabber.org/protocol/pubsub#publish-options";
 
 function discoResult(features: string[]): string {
-  return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info">${
+  return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><identity category="pubsub" type="pep"/>${
     features.map((feature) => `<feature var="${feature}"/>`).join("")
   }</query></iq>`;
 }

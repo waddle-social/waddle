@@ -67,7 +67,7 @@ function fakeClient(options: { joinError?: Error } = {}) {
       sent.push(xml);
       if (xml.includes("disco#info") && !xml.includes(`to="${ROOM}"`)) {
         // The account's own server: it advertises publish-options (XEP-0223).
-        return '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><feature var="http://jabber.org/protocol/pubsub#publish-options"/></query></iq>';
+        return '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><identity category="pubsub" type="pep"/><feature var="http://jabber.org/protocol/pubsub#publish-options"/></query></iq>';
       }
       if (xml.includes("disco#info")) {
         return discoInfoXml({

@@ -314,7 +314,6 @@ export class PubsubManager {
     try {
       const xmpp = await this.deps.requireConnectedXmpp();
       if (!xmpp.set_room_membership) return { kind: "error" };
-      await this.requirePublishOptions();
       return await xmpp.set_room_membership(opts);
     } catch (error) {
       console.warn("[xmpp] XEP-0402 membership publish failed:", error);
@@ -338,7 +337,6 @@ export class PubsubManager {
     try {
       const xmpp = await this.deps.requireConnectedXmpp();
       if (!xmpp.set_room_notification_mode) return { kind: "error" };
-      await this.requirePublishOptions();
       // WASM resolves with a typed tagged outcome — no stringly-typed
       // condition transport across the JS↔Rust boundary (round-13 PR
       // compliance #19). The specific RFC 6120 §8.3 condition stays
@@ -410,7 +408,6 @@ export class PubsubManager {
     try {
       const xmpp = await this.deps.requireConnectedXmpp();
       if (!xmpp.set_dm_notification_mode) return { kind: "error" };
-      await this.requirePublishOptions();
       const outcome = await xmpp.set_dm_notification_mode({
         dmJid: opts.dmJid,
         mode: opts.mode,
