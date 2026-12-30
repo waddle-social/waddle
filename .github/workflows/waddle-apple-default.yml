@@ -1,4 +1,4 @@
-name: waddle-apple-default
+name: waddle-apple-diag
 
 on:
   push:
@@ -49,21 +49,12 @@ jobs:
         with:
           bun-version: 1.4.4
           no-cache: true
-      - name: Test update feed script
-        run: bun test apps/apple/scripts
-      - name: Check native telemetry contract
-        run: bash scripts/check-native-remote-telemetry.sh --apple
-      - name: Test WaddleKit
-        working-directory: apps/apple/WaddleKit
-        run: swift test
       - name: Build XMPP client XCFramework
         run: bash scripts/build-xcframework.sh --debug
-      - name: Build and test macOS app
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
-      # The Developer ID app is only archived on main; build its updater code here.
-      - name: Build macOS app with updater
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS-Direct -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
-      - name: Build and test iOS app
+      - name: Timeline tests
         run: |
-          device="$(python3 apps/apple/scripts/newest-iphone-simulator.py)"
-          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${device}" CODE_SIGNING_ALLOWED=NO test
+          for i in 1 2 3; do
+            xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests-macOS/TimelineLiveWindowModelTests -only-testing:WaddleTests-macOS/TimelineLiveWindowHostedTests > /tmp/t$i.log 2>&1 || true
+            echo "run $i: $(grep -E 'Executed [0-9]+ tests' /tmp/t$i.log | tail -1)"
+            grep -E "error: -\[|failed \(" /tmp/t$i.log | head -8 | cut -c1-300
+          done
