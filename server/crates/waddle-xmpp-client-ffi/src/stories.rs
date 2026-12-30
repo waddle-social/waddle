@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration};
 use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
+use waddle_xmpp_client::push::CommandDriver;
 
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::pubsub::{
@@ -201,6 +202,17 @@ pub(crate) fn map_stories_reply(
 // ── Read state ───────────────────────────────────────────────────────────────
 
 /// Parse FFI read entries into the typed read state.
+/// The body of [`WaddleClient::publish_story_reads`], over any driver so that
+/// a test sees the IQs it sends.
+pub(crate) async fn publish_story_reads_with<C: CommandDriver>(
+    driver: &C,
+    account: &BareJid,
+    reads: &StoryReads,
+) -> Result<(), WaddleError> {
+    let iq = build_story_reads_publish_iq(&fresh_iq_id(), reads);
+    publish_private_pep(driver, account, iq).await
+}
+
 pub(crate) fn story_reads_from_ffi(reads: Vec<WaddleStoryRead>) -> Result<StoryReads, WaddleError> {
     let mut typed = StoryReads::default();
     for read in reads {
@@ -355,8 +367,7 @@ impl WaddleClient {
             return Err(WaddleError::NotConnected);
         };
         let account = self.account_bare_jid()?;
-        let iq = build_story_reads_publish_iq(&fresh_iq_id(), &reads);
-        publish_private_pep(&handle, &account, iq).await
+        publish_story_reads_with(&handle, &account, &reads).await
     }
 
     /// XEP-0470: fetch the reaction counts on one story and which

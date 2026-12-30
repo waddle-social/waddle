@@ -11,14 +11,13 @@
 //! return `Result<_, WaddleError>`. A direct chat and a MUC are
 //! [`WaddleMessageAudience`], not a bare flag.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
 
-use waddle_xmpp_client::discovery::{DiscoInfoResult, DiscoveryExt};
+use waddle_xmpp_client::discovery::{
+    build_disco_info_iq, parse_disco_info_result, DiscoInfoResult, DiscoveryExt,
+};
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::mds::{
     build_mds_catchup_iq, build_mds_publish_iq, build_mds_subscribe_iq, parse_mds_catchup_result,
@@ -31,6 +30,7 @@ use waddle_xmpp_client::messaging::{
     parse_link_preview_lookup_response, MessagingExt, SendMessageOptions,
 };
 use waddle_xmpp_client::pin::{build_pin_list_iq, parse_pin_list_response};
+use waddle_xmpp_client::push::CommandDriver;
 use waddle_xmpp_client::request::StanzaId;
 use waddle_xmpp_client::xep::thread::ThreadRef;
 use waddle_xmpp_client::{ClientError, ClientHandle, ClientResult};
@@ -580,67 +580,51 @@ impl WaddleClient {
     }
 }
 
-/// What publishing private PEP data needs from a session: ask the account
-/// what it supports, and send the publish. [`ClientHandle`] is the real one;
-/// tests use a fake, so the gate can be checked on the wire.
-pub(crate) trait PrivatePepSession: Sync {
-    fn probe<'a>(
-        &'a self,
-        account: &'a BareJid,
-    ) -> Pin<Box<dyn Future<Output = ClientResult<DiscoInfoResult>> + Send + 'a>>;
-
-    fn send<'a>(
-        &'a self,
-        iq: Element,
-    ) -> Pin<Box<dyn Future<Output = ClientResult<Element>> + Send + 'a>>;
-}
-
-impl PrivatePepSession for ClientHandle {
-    fn probe<'a>(
-        &'a self,
-        account: &'a BareJid,
-    ) -> Pin<Box<dyn Future<Output = ClientResult<DiscoInfoResult>> + Send + 'a>> {
-        Box::pin(async move { self.discover_info(account.as_str(), None).await })
-    }
-
-    fn send<'a>(
-        &'a self,
-        iq: Element,
-    ) -> Pin<Box<dyn Future<Output = ClientResult<Element>> + Send + 'a>> {
-        Box::pin(send_iq_with_timeout(self, iq))
-    }
-}
-
 /// Publish private PEP data (status preference, story reads), but only where
 /// the account's server honours `pubsub#publish-options`: otherwise the node
 /// can be created with the PEP default `presence` access and leak to
-/// contacts (XEP-0223 §6). This is the only way these verbs publish, so the
-/// check cannot be dropped without dropping the publish.
+/// contacts (XEP-0163 §5 makes `presence` the PEP default; XEP-0223 §6
+/// forbids storing private data without publish-options). Each private
+/// publish verb sends through this function, and its test drives the verb's
+/// own body against a recording driver.
 ///
 /// The probe goes to the account's own bare JID, as XEP-0163 §6.1 (account
 /// owner service discovery) requires, and the account is the service that
-/// receives the publish. XEP-0223 §5 names the server domain instead; both
-/// are advertised by Waddle's own server, and a server that advertises PEP
-/// only on the account would be refused by a domain probe. Fails with
-/// `feature-not-implemented` when the account does not advertise both, and
-/// with the transport error when the probe fails. Nothing is cached, so a
-/// reconnect to another server is re-checked.
-pub(crate) async fn publish_private_pep<C: PrivatePepSession>(
-    session: &C,
+/// receives the publish. XEP-0223 §5 says the request MUST go to the server
+/// (its example is the domain); we deliberately follow XEP-0163 §6.1, so a
+/// server that advertises PEP only on the account is accepted and one that
+/// does so only on the domain is refused. Fails with `feature-not-implemented`
+/// when the account does not advertise both, and with the transport error
+/// when the probe fails. Nothing is cached, so a reconnect to another server
+/// is re-checked.
+pub(crate) async fn publish_private_pep<C: CommandDriver>(
+    driver: &C,
     account: &BareJid,
     iq: Element,
 ) -> Result<(), WaddleError> {
-    publish_options_gate(session.probe(account).await)?;
-    session
-        .send(iq)
+    let probe = match driver
+        .send_iq(build_disco_info_iq(account.as_str(), None))
+        .await
+    {
+        Ok(reply) => {
+            parse_disco_info_result(&reply, account.as_str()).ok_or_else(|| WaddleError::Stanza {
+                condition: "bad-request".to_owned(),
+                text: Some("response could not be parsed".to_owned()),
+            })
+        }
+        Err(e) => Err(client_error_to_waddle(&e)),
+    };
+    publish_options_gate(probe)?;
+    driver
+        .send_iq(iq)
         .await
         .map(|_| ())
         .map_err(|e| client_error_to_waddle(&e))
 }
 
 /// Whether the probe's answer allows a private publish.
-fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), WaddleError> {
-    let info = probe.map_err(|e| client_error_to_waddle(&e))?;
+fn publish_options_gate(probe: Result<DiscoInfoResult, WaddleError>) -> Result<(), WaddleError> {
+    let info = probe?;
     // XEP-0223 §5: both PEP (the pubsub/pep identity) and publish-options.
     let has_pep = info
         .identities
@@ -657,12 +641,12 @@ fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), Wadd
 }
 
 #[cfg(test)]
-mod publish_options_gate_tests {
+pub(crate) mod publish_options_gate_tests {
     use super::*;
 
     fn info(features: &[&str]) -> DiscoInfoResult {
         DiscoInfoResult {
-            jid: "example.com".to_owned(),
+            jid: "alice@example.com".to_owned(),
             node: None,
             identities: vec![waddle_xmpp_client::DiscoIdentity {
                 category: "pubsub".to_owned(),
@@ -711,88 +695,123 @@ mod publish_options_gate_tests {
     #[test]
     fn a_failed_probe_refuses_the_publish() {
         assert_eq!(
-            publish_options_gate(Err(ClientError::Disconnected)),
+            publish_options_gate(Err(WaddleError::NotConnected)),
             Err(WaddleError::NotConnected)
         );
     }
 
-    struct FakeSession {
+    /// Records every IQ the code sends, answering the disco#info probe from
+    /// `probe` and acknowledging everything else.
+    pub(crate) struct RecordingDriver {
         /// `None` is a probe that fails.
         probe: Option<DiscoInfoResult>,
-        probed: std::sync::Mutex<Vec<BareJid>>,
         sent: std::sync::Mutex<Vec<Element>>,
     }
 
-    impl FakeSession {
-        fn new(probe: Option<DiscoInfoResult>) -> Self {
+    impl RecordingDriver {
+        pub(crate) fn new(probe: Option<DiscoInfoResult>) -> Self {
             Self {
                 probe,
-                probed: std::sync::Mutex::default(),
                 sent: std::sync::Mutex::default(),
             }
         }
+
+        pub(crate) fn sent(&self) -> Vec<Element> {
+            self.sent.lock().unwrap().clone()
+        }
     }
 
-    impl PrivatePepSession for FakeSession {
-        fn probe<'a>(
-            &'a self,
-            account: &'a BareJid,
-        ) -> Pin<Box<dyn Future<Output = ClientResult<DiscoInfoResult>> + Send + 'a>> {
-            self.probed.lock().unwrap().push(account.clone());
-            Box::pin(async move { self.probe.clone().ok_or(ClientError::Disconnected) })
-        }
+    const DISCO_INFO_NS: &str = "http://jabber.org/protocol/disco#info";
 
-        fn send<'a>(
-            &'a self,
-            iq: Element,
-        ) -> Pin<Box<dyn Future<Output = ClientResult<Element>> + Send + 'a>> {
+    impl CommandDriver for RecordingDriver {
+        async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
             self.sent.lock().unwrap().push(iq.clone());
-            Box::pin(async move { Ok(iq) })
+            if iq.get_child("query", DISCO_INFO_NS).is_some() {
+                let info = self.probe.as_ref().ok_or(ClientError::Disconnected)?;
+                let mut query = Element::builder("query", DISCO_INFO_NS);
+                for identity in &info.identities {
+                    query = query.append(
+                        Element::builder("identity", DISCO_INFO_NS)
+                            .attr(
+                                minidom::rxml::xml_ncname!("category").to_owned(),
+                                identity.category.as_str(),
+                            )
+                            .attr(
+                                minidom::rxml::xml_ncname!("type").to_owned(),
+                                identity.identity_type.as_str(),
+                            ),
+                    );
+                }
+                for feature in &info.features {
+                    query = query.append(Element::builder("feature", DISCO_INFO_NS).attr(
+                        minidom::rxml::xml_ncname!("var").to_owned(),
+                        feature.as_str(),
+                    ));
+                }
+                return Ok(Element::builder("iq", "jabber:client")
+                    .append(query)
+                    .build());
+            }
+            Ok(Element::builder("iq", "jabber:client").build())
         }
     }
 
-    fn account() -> BareJid {
+    pub(crate) fn supporting_probe() -> DiscoInfoResult {
+        info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE])
+    }
+
+    pub(crate) fn unsupporting_probe() -> DiscoInfoResult {
+        info(&["urn:xmpp:mam:2"])
+    }
+
+    pub(crate) fn account() -> BareJid {
         "alice@example.com".parse().unwrap()
     }
 
-    fn publish_iq() -> Element {
-        Element::builder("iq", "jabber:client")
-            .attr(minidom::rxml::xml_ncname!("id").to_owned(), "p1")
-            .build()
+    /// The probe goes to the account, as a disco#info `get`, before the
+    /// publish; returns the IQs in the order sent.
+    pub(crate) fn assert_probed_account_then_published(sent: &[Element]) {
+        assert_eq!(sent.len(), 2, "one probe, one publish");
+        assert_eq!(sent[0].attr("type"), Some("get"));
+        assert_eq!(sent[0].attr("to"), Some("alice@example.com"));
+        assert!(sent[0].get_child("query", DISCO_INFO_NS).is_some());
+        assert!(sent[1].get_child("query", DISCO_INFO_NS).is_none());
     }
 
     #[tokio::test]
     async fn a_publish_asks_the_account_first_and_is_sent_where_supported() {
-        let session = FakeSession::new(Some(info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE])));
+        let driver = RecordingDriver::new(Some(supporting_probe()));
+        let publish = Element::builder("iq", "jabber:client").build();
 
-        publish_private_pep(&session, &account(), publish_iq())
+        publish_private_pep(&driver, &account(), publish)
             .await
             .expect("published");
 
-        assert_eq!(*session.probed.lock().unwrap(), [account()]);
-        assert_eq!(session.sent.lock().unwrap().len(), 1);
+        assert_probed_account_then_published(&driver.sent());
     }
 
     #[tokio::test]
     async fn nothing_is_published_where_publish_options_is_not_advertised() {
-        let session = FakeSession::new(Some(info(&["urn:xmpp:mam:2"])));
+        let driver = RecordingDriver::new(Some(unsupporting_probe()));
+        let publish = Element::builder("iq", "jabber:client").build();
 
-        let result = publish_private_pep(&session, &account(), publish_iq()).await;
+        let result = publish_private_pep(&driver, &account(), publish).await;
 
         assert!(matches!(
             result,
             Err(WaddleError::Stanza { ref condition, .. }) if condition == "feature-not-implemented"
         ));
-        assert!(session.sent.lock().unwrap().is_empty());
+        assert_eq!(driver.sent().len(), 1, "only the probe was sent");
     }
 
     #[tokio::test]
     async fn nothing_is_published_when_the_probe_fails() {
-        let session = FakeSession::new(None);
+        let driver = RecordingDriver::new(None);
+        let publish = Element::builder("iq", "jabber:client").build();
 
-        let result = publish_private_pep(&session, &account(), publish_iq()).await;
+        let result = publish_private_pep(&driver, &account(), publish).await;
 
         assert_eq!(result, Err(WaddleError::NotConnected));
-        assert!(session.sent.lock().unwrap().is_empty());
+        assert_eq!(driver.sent().len(), 1, "only the probe was sent");
     }
 }

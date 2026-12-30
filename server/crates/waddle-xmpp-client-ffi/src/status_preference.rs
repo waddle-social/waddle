@@ -9,6 +9,7 @@
 use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
+use waddle_xmpp_client::push::CommandDriver;
 
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::status_preference::{
@@ -122,10 +123,20 @@ impl WaddleClient {
             return Err(WaddleError::NotConnected);
         };
         let account = self.account_bare_jid()?;
-        let iq = build_status_preference_publish_iq(
-            &Uuid::new_v4().to_string(),
-            &status_preference_from_ffi(preference),
-        );
-        publish_private_pep(&handle, &account, iq).await
+        publish_status_preference_with(&handle, &account, preference).await
     }
+}
+
+/// The body of [`WaddleClient::publish_status_preference`], over any driver
+/// so that a test sees the IQs it sends.
+pub(crate) async fn publish_status_preference_with<C: CommandDriver>(
+    driver: &C,
+    account: &BareJid,
+    preference: WaddleStatusPreference,
+) -> Result<(), WaddleError> {
+    let iq = build_status_preference_publish_iq(
+        &Uuid::new_v4().to_string(),
+        &status_preference_from_ffi(preference),
+    );
+    publish_private_pep(driver, account, iq).await
 }
