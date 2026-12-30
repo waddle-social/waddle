@@ -34,6 +34,7 @@ use waddle_xmpp_client::xep::xep0492::{
 use waddle_xmpp_client::{ClientError, ClientHandle, ClientResult};
 
 use crate::error::client_error_to_waddle;
+use crate::messaging_verbs::require_publish_options;
 use crate::messaging_verbs::send_iq_with_timeout;
 use crate::{WaddleClient, WaddleError};
 
@@ -407,6 +408,7 @@ impl WaddleClient {
             mode: mode.into(),
             rich_payload_opt_in,
         };
+        require_publish_options(&self.config.jid, &handle).await?;
         let driver = TimeoutCommandDriver { handle };
         match set_room_notification_mode(&driver, options).await {
             Ok(outcome) => Ok(room_outcome_to_ffi(outcome)),
@@ -435,6 +437,7 @@ impl WaddleClient {
             name: normalize_bookmark_name(name),
             membership: membership.into(),
         };
+        require_publish_options(&self.config.jid, &handle).await?;
         let driver = TimeoutCommandDriver { handle };
         match set_room_membership(&driver, options).await {
             Ok(outcome) => Ok(membership_outcome_to_ffi(outcome)),
@@ -462,6 +465,7 @@ impl WaddleClient {
             mode: mode.into(),
             rich_payload_opt_in,
         };
+        require_publish_options(&self.config.jid, &handle).await?;
         let driver = TimeoutCommandDriver { handle };
         match set_dm_notification_mode(&driver, options).await {
             Ok(outcome) => Ok(dm_outcome_to_ffi(outcome)),

@@ -174,6 +174,15 @@ impl WaddleClient {
         let spaces = RemoteSpaceState::spaces(&mut inner, &account);
         Ok((TimedHandle(handle), spaces, inner))
     }
+
+    /// Bookmarks hold room nicknames and passwords, so XEP-0223 §6 allows
+    /// writing them only where the server honours publish-options. Checked
+    /// before a verb joins a room, so a refusal never leaves a room joined
+    /// but unsaved.
+    async fn require_private_bookmarks(&self) -> Result<(), WaddleError> {
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        crate::messaging_verbs::require_publish_options(&self.config.jid, &handle).await
+    }
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -222,6 +231,7 @@ impl WaddleClient {
         name: Option<String>,
     ) -> Result<(), WaddleError> {
         let room = self.require_bare_jid(&room_jid)?;
+        self.require_private_bookmarks().await?;
         let (driver, spaces, _guard) = self.remote_spaces_session().await?;
         spaces
             .add_channel(&driver, &room, name.as_deref())
@@ -245,6 +255,9 @@ impl WaddleClient {
         } else {
             SpaceJoin::FollowOnly
         };
+        if join_rooms {
+            self.require_private_bookmarks().await?;
+        }
         let (driver, spaces, _guard) = self.remote_spaces_session().await?;
         spaces
             .follow_space(&driver, &address, name.as_deref(), join)
@@ -277,6 +290,7 @@ impl WaddleClient {
     /// rooms the server hosts, and join its public rooms that are in no
     /// Space.
     pub async fn add_everything(&self, domain: String) -> Result<WaddleAddOutcome, WaddleError> {
+        self.require_private_bookmarks().await?;
         let (driver, spaces, _guard) = self.remote_spaces_session().await?;
         spaces
             .add_everything(&driver, &domain)
