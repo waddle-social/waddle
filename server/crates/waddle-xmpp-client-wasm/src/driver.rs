@@ -1147,7 +1147,11 @@ impl WasmDriverTask {
                     };
                     let _ = responder.send(result);
                 } else if let Some(pending) = self.pending_mam_queries.remove(&id) {
-                    resolve_pending_mam_query(pending, &element);
+                    resolve_pending_mam_query(
+                        pending,
+                        &element,
+                        &self.inner.borrow().display_names,
+                    );
                 } else if let Some(pending) = self.pending_inbox_queries.remove(&id) {
                     let result = if element.attr("type") == Some("result") {
                         let fin = waddle_xmpp_client::inbox::parse_inbox_fin(&element)
@@ -1418,16 +1422,28 @@ fn collect_pending_mam_result(
 /// Complete a pending MAM query with the IQ that resolved it: a `<fin/>` IQ
 /// result yields the deduped [`waddle_xmpp_client::MamPage`], anything else a
 /// stanza error.
-fn resolve_pending_mam_query(pending: PendingMamQuery, element: &Element) {
+fn resolve_pending_mam_query(
+    pending: PendingMamQuery,
+    element: &Element,
+    display_names: &waddle_xmpp_client::DisplayNameDirectory,
+) {
     let PendingMamQuery {
         collector,
         responder,
     } = pending;
     let result = if element.attr("type") == Some("result") {
         let (rsm, is_complete) = mam::parse_fin_from_iq_result(element);
+        let query_id = collector.query_id().to_string();
+        let messages = collector.into_messages();
+        // XEP-0313 §Security Considerations: unsolicited results are
+        // disregarded. Only results the collector accepted (this query's id,
+        // from the queried archive) teach display names.
+        for archived in &messages {
+            display_names.observe_archived(archived);
+        }
         Ok(waddle_xmpp_client::MamPage {
-            query_id: collector.query_id().to_string(),
-            messages: collector.into_messages(),
+            query_id,
+            messages,
             rsm,
             is_complete,
         })
@@ -1763,7 +1779,11 @@ mod tests {
         let pending = pending_mam_queries
             .remove("iq-1")
             .expect("pending query still registered");
-        resolve_pending_mam_query(pending, &build_fin_iq("iq-1", "mam-0", "mam-1", 2));
+        resolve_pending_mam_query(
+            pending,
+            &build_fin_iq("iq-1", "mam-0", "mam-1", 2),
+            &waddle_xmpp_client::DisplayNameDirectory::new(),
+        );
 
         let page = rx
             .try_recv()
@@ -1782,6 +1802,67 @@ mod tests {
         assert_eq!(page.rsm.first.as_deref(), Some("mam-0"));
         assert_eq!(page.rsm.last.as_deref(), Some("mam-1"));
         assert_eq!(page.rsm.count, Some(2));
+    }
+
+    fn archived_from_author(query_id: &str, mam_id: &str, nick: &str) -> ArchivedMessage {
+        let element: Element = format!(
+            "<message xmlns='jabber:client' from='room@muc.example.com' to='bob@example.com/web'>\
+             <result xmlns='urn:xmpp:mam:2' queryid='{query_id}' id='{mam_id}'>\
+               <forwarded xmlns='urn:xmpp:forward:0'>\
+                 <delay xmlns='urn:xmpp:delay' stamp='2026-01-01T00:00:00Z'/>\
+                 <message xmlns='jabber:client' type='groupchat' from='room@muc.example.com/alice'>\
+                   <body>from history</body>\
+                   <x xmlns='http://jabber.org/protocol/muc#user'><item jid='alice@example.com/phone'/></x>\
+                   <nick xmlns='http://jabber.org/protocol/nick'>{nick}</nick>\
+                 </message>\
+               </forwarded>\
+             </result></message>"
+        )
+        .parse()
+        .expect("mam result");
+        mam::parse_mam_result(&element).expect("archived message")
+    }
+
+    #[test]
+    fn only_accepted_mam_results_teach_display_names() {
+        let (responder, _rx) = futures::channel::oneshot::channel();
+        let mut pending_mam_queries = HashMap::new();
+        pending_mam_queries.insert(
+            "iq-1".to_string(),
+            PendingMamQuery::new("query-1", Some("room@muc.example.com"), None, responder),
+        );
+        collect_pending_mam_result(
+            &mut pending_mam_queries,
+            archived_from_author("query-1", "mam-0", "Alice Liddell"),
+        );
+        // A result for no pending query is dropped and teaches nothing.
+        collect_pending_mam_result(
+            &mut pending_mam_queries,
+            archived_from_author("other-query", "mam-1", "Mallory"),
+        );
+        let directory = waddle_xmpp_client::DisplayNameDirectory::new();
+        resolve_pending_mam_query(
+            pending_mam_queries.remove("iq-1").expect("pending"),
+            &build_fin_iq("iq-1", "mam-0", "mam-0", 1),
+            &directory,
+        );
+        let alice: BareJid = "alice@example.com".parse().expect("jid");
+        assert_eq!(
+            directory.display_name(&alice).as_deref(),
+            Some("Alice Liddell")
+        );
+    }
+
+    #[test]
+    fn a_stray_mam_result_event_does_not_teach_display_names() {
+        let directory = waddle_xmpp_client::DisplayNameDirectory::new();
+        directory.observe_event(&ClientEvent::MamResult(Box::new(archived_from_author(
+            "nobody-asked",
+            "mam-9",
+            "Mallory",
+        ))));
+        let alice: BareJid = "alice@example.com".parse().expect("jid");
+        assert_eq!(directory.display_name(&alice), None);
     }
 
     #[test]

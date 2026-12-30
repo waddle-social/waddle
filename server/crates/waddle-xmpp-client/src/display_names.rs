@@ -86,8 +86,11 @@ impl DisplayNameDirectory {
         self.read().rooms.contains(jid)
     }
 
-    /// Learn from every event a runtime emits: live messages, carbons, room
-    /// and contact presence, and MAM results.
+    /// Learn from every event a runtime emits: live messages, carbons, and room
+    /// and contact presence. MAM results are not learned from here: an
+    /// unsolicited result must be disregarded (XEP-0313 §"Security
+    /// Considerations"), so only results the query collector accepted reach
+    /// [`Self::observe_archived`].
     pub fn observe_event(&self, event: &ClientEvent) {
         match event {
             ClientEvent::Messaging(MessagingEvent::Message(message)) => {
@@ -96,7 +99,6 @@ impl DisplayNameDirectory {
             ClientEvent::Messaging(MessagingEvent::Presence(presence)) => {
                 self.observe_presence(presence);
             }
-            ClientEvent::MamResult(archived) => self.observe_archived(archived),
             _ => {}
         }
     }
@@ -166,7 +168,7 @@ impl DisplayNameDirectory {
         }
     }
 
-    /// Learn from a MAM result. An archived room message (or an occupant's
+    /// Learn from a MAM result that answers a query this client sent. An archived room message (or an occupant's
     /// private message) names its author in the archived `muc#user` item; a
     /// one-to-one message is keyed by its sender's bare JID.
     pub fn observe_archived(&self, archived: &ArchivedMessage) {
