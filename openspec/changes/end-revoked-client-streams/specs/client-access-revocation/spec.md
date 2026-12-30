@@ -60,7 +60,7 @@ A stream authenticated with a revoked grant SHALL NOT receive `<resumed/>` for a
 #### Scenario: Revoked stream resumes another login's session
 - **WHEN** the stream tries to resume a previd stored under a live login
 - **THEN** the server answers `<failed/>`
-- **AND** that login's live stream is not detached and its stored session is unchanged
+- **AND** that login's live stream is not detached and its stored session is unchanged, except when the revoke itself lands inside the resume (the stored session is still unchanged and resumable)
 
 ### Requirement: Deleting a grant session is atomic with its request
 The delete and the request SHALL be written in one atomic write, so a delete that succeeds always has a request recorded.
