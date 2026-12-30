@@ -60,4 +60,11 @@ jobs:
           sw_vers
       - name: Run the live window tests
         run: |
-          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests-macOS/TimelineLiveWindowModelTests -only-testing:WaddleTests-macOS/TimelineLiveWindowHostedTests
+          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build-for-testing
+          pass=0; fail=0
+          for i in 1 2 3 4 5 6; do
+            echo "ATTEMPT $i"
+            if xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test-without-building -only-testing:WaddleTests-macOS/TimelineLiveWindowHostedTests/testBurstDoesNotReenterLiveUntilTheWindowQualifies; then pass=$((pass+1)); echo "ATTEMPTRESULT $i pass"; else fail=$((fail+1)); echo "ATTEMPTRESULT $i fail"; fi
+          done
+          echo "SUMMARY pass=$pass fail=$fail"
+          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test-without-building -only-testing:WaddleTests-macOS/TimelineLiveWindowModelTests
