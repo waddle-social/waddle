@@ -122,15 +122,16 @@ with no network. Whole screens draw system chrome that changes between OS
 releases, so they are compared only on the release the goldens were recorded
 on and skipped elsewhere (`screenGoldenOSVersion`).
 
-The iOS goldens were recorded on the CI runner, on the iOS 27.3 simulator
-that `scripts/golden-iphone-simulator.py` pins (every iOS 27 point release
-draws some screens differently, so CI compares on exactly that runtime and
-fails when the runner image drops it; to move the pin, change it there and
-re-record the iOS goldens on the new runtime in the same change). The macOS
-goldens were recorded on macOS 27. Screens that show dates depend on the
-date format of the machine that recorded them. The bundled fonts render
-alike on older releases; SF Symbols do not, so a snapshot with detailed
-symbols passes a lower `precision`.
+The iOS goldens were recorded on the CI runner: the iPhone Duo simulator on
+iOS 27.3, in British English and Europe/Oslo time. Every iOS 27 point
+release and iPhone model draws some screens differently, and screens that
+show dates depend on the language and time zone, so
+`waddle-apple-default.yml` names all four. When the runner image drops that
+simulator, change it there and re-record the iOS goldens in the same change.
+The macOS goldens were recorded on macOS 27, on a machine with a
+day-month-year date format. The bundled fonts render alike on older
+releases; SF Symbols do not, so a snapshot with detailed symbols passes a
+lower `precision`.
 
 ## Call media
 

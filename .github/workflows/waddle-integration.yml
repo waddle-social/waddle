@@ -337,7 +337,7 @@ jobs:
       - name: Build macOS app with updater
         run: "xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS-Direct -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build"
       - name: Build and test iOS app
-        run: "xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.3' -testLanguage en -testRegion GB -test-timezone Europe/Oslo CODE_SIGNING_ALLOWED=NO test"
+        run: "TEST_RUNNER_TZ=Europe/Oslo xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.3' -testLanguage en -testRegion GB CODE_SIGNING_ALLOWED=NO test"
     needs:
       - plan
     if: "${{ (success()) && needs.plan.result == 'success' && needs.plan.outputs.waddle_apple_default == 'true' }}"

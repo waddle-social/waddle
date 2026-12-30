@@ -66,4 +66,4 @@ jobs:
       # The screen goldens are recorded on this device and runtime, in British English and
       # Oslo time; every iOS 27 release and every iPhone model draws some of them differently.
       - name: Build and test iOS app
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.3' -testLanguage en -testRegion GB -test-timezone Europe/Oslo CODE_SIGNING_ALLOWED=NO test
+        run: TEST_RUNNER_TZ=Europe/Oslo xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination 'platform=iOS Simulator,name=iPhone Duo,OS=27.3' -testLanguage en -testRegion GB CODE_SIGNING_ALLOWED=NO test
