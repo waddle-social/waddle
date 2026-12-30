@@ -15,7 +15,9 @@ use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
 
-use waddle_xmpp_client::discovery::{DiscoInfoResult, DiscoveryExt};
+use waddle_xmpp_client::discovery::{
+    build_disco_info_iq, parse_disco_info_result, DiscoInfoResult, DiscoveryExt,
+};
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::mds::{
     build_mds_catchup_iq, build_mds_publish_iq, build_mds_subscribe_iq, parse_mds_catchup_result,
@@ -28,6 +30,7 @@ use waddle_xmpp_client::messaging::{
     parse_link_preview_lookup_response, MessagingExt, SendMessageOptions,
 };
 use waddle_xmpp_client::pin::{build_pin_list_iq, parse_pin_list_response};
+use waddle_xmpp_client::push::CommandDriver;
 use waddle_xmpp_client::request::StanzaId;
 use waddle_xmpp_client::xep::thread::ThreadRef;
 use waddle_xmpp_client::{ClientError, ClientHandle, ClientResult};
@@ -577,29 +580,52 @@ impl WaddleClient {
     }
 }
 
-/// XEP-0223 §5 and §6: private PEP data (status preference, story reads) must
-/// only be published where the account server honours
-/// `pubsub#publish-options`, otherwise the node can be created with the
-/// PEP default `presence` access and leak to contacts. Fails with
-/// `feature-not-implemented` when the feature is not advertised, and
-/// with the transport error when the probe itself fails; nothing is
-/// cached (each publish probes afresh), so a reconnect to another server is
-/// re-checked.
-pub(crate) async fn require_publish_options(
-    account_jid: &str,
-    handle: &ClientHandle,
+/// Publish private PEP data (status preference, story reads), but only where
+/// the account's server honours `pubsub#publish-options`: otherwise the node
+/// can be created with the PEP default `presence` access and leak to
+/// contacts (XEP-0163 §5 makes `presence` the PEP default; XEP-0223 §6
+/// forbids storing private data without publish-options). The status
+/// preference and story-read verbs publish through this function; their
+/// tests drive the `_with` bodies they delegate to against a recording
+/// driver.
+///
+/// The probe goes to the account's own bare JID, as XEP-0163 §6.1 (account
+/// owner service discovery) requires, and the account is the service that
+/// receives the publish. XEP-0223 §5 says the request MUST go to the server
+/// (its example is the domain); we deliberately follow XEP-0163 §6.1, so a
+/// server that advertises PEP only on the account is accepted and one that
+/// does so only on the domain is refused. Fails with `feature-not-implemented`
+/// when the account does not advertise both, and with the transport error
+/// when the probe fails. Nothing is cached, so a reconnect to another server
+/// is re-checked.
+pub(crate) async fn publish_private_pep<C: CommandDriver>(
+    driver: &C,
+    account: &BareJid,
+    iq: Element,
 ) -> Result<(), WaddleError> {
-    // XEP-0163 §4 (account owner service discovery): PEP support is
-    // advertised by the account, not by the server domain; a server that
-    // adds the identity and feature only to the account's own disco#info
-    // would otherwise be refused.
-    let account = account_jid.split('/').next().unwrap_or(account_jid);
-    publish_options_gate(handle.discover_info(account, None).await)
+    let probe = match driver
+        .send_iq(build_disco_info_iq(account.as_str(), None))
+        .await
+    {
+        Ok(reply) => {
+            parse_disco_info_result(&reply, account.as_str()).ok_or_else(|| WaddleError::Stanza {
+                condition: "bad-request".to_owned(),
+                text: Some("response could not be parsed".to_owned()),
+            })
+        }
+        Err(e) => Err(client_error_to_waddle(&e)),
+    };
+    publish_options_gate(probe)?;
+    driver
+        .send_iq(iq)
+        .await
+        .map(|_| ())
+        .map_err(|e| client_error_to_waddle(&e))
 }
 
-/// The refusal for a server that does not advertise publish-options.
-fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), WaddleError> {
-    let info = probe.map_err(|e| client_error_to_waddle(&e))?;
+/// Whether the probe's answer allows a private publish.
+fn publish_options_gate(probe: Result<DiscoInfoResult, WaddleError>) -> Result<(), WaddleError> {
+    let info = probe?;
     // XEP-0223 §5: both PEP (the pubsub/pep identity) and publish-options.
     let has_pep = info
         .identities
@@ -616,12 +642,12 @@ fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), Wadd
 }
 
 #[cfg(test)]
-mod publish_options_gate_tests {
+pub(crate) mod publish_options_gate_tests {
     use super::*;
 
     fn info(features: &[&str]) -> DiscoInfoResult {
         DiscoInfoResult {
-            jid: "example.com".to_owned(),
+            jid: "alice@example.com".to_owned(),
             node: None,
             identities: vec![waddle_xmpp_client::DiscoIdentity {
                 category: "pubsub".to_owned(),
@@ -656,7 +682,13 @@ mod publish_options_gate_tests {
     fn a_server_without_the_pep_identity_is_refused() {
         let mut no_pep = info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE]);
         no_pep.identities.clear();
-        assert!(publish_options_gate(Ok(no_pep)).is_err());
+        assert_eq!(
+            publish_options_gate(Ok(no_pep)),
+            Err(WaddleError::Stanza {
+                condition: "feature-not-implemented".to_owned(),
+                text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
+            })
+        );
     }
 
     /// A probe that fails must not read as support: the publish is refused
@@ -664,8 +696,140 @@ mod publish_options_gate_tests {
     #[test]
     fn a_failed_probe_refuses_the_publish() {
         assert_eq!(
-            publish_options_gate(Err(ClientError::Disconnected)),
+            publish_options_gate(Err(WaddleError::NotConnected)),
             Err(WaddleError::NotConnected)
         );
+    }
+
+    /// Records every IQ the code sends, answering the disco#info probe from
+    /// `probe` and acknowledging everything else.
+    pub(crate) struct RecordingDriver {
+        /// `None` is a probe that fails.
+        probe: Option<DiscoInfoResult>,
+        sent: std::sync::Mutex<Vec<Element>>,
+    }
+
+    impl RecordingDriver {
+        pub(crate) fn new(probe: Option<DiscoInfoResult>) -> Self {
+            Self {
+                probe,
+                sent: std::sync::Mutex::default(),
+            }
+        }
+
+        pub(crate) fn sent(&self) -> Vec<Element> {
+            self.sent.lock().unwrap().clone()
+        }
+    }
+
+    const DISCO_INFO_NS: &str = "http://jabber.org/protocol/disco#info";
+
+    impl CommandDriver for RecordingDriver {
+        async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
+            self.sent.lock().unwrap().push(iq.clone());
+            if iq.get_child("query", DISCO_INFO_NS).is_some() {
+                let info = self.probe.as_ref().ok_or(ClientError::Disconnected)?;
+                let mut query = Element::builder("query", DISCO_INFO_NS);
+                for identity in &info.identities {
+                    query = query.append(
+                        Element::builder("identity", DISCO_INFO_NS)
+                            .attr(
+                                minidom::rxml::xml_ncname!("category").to_owned(),
+                                identity.category.as_str(),
+                            )
+                            .attr(
+                                minidom::rxml::xml_ncname!("type").to_owned(),
+                                identity.identity_type.as_str(),
+                            ),
+                    );
+                }
+                for feature in &info.features {
+                    query = query.append(Element::builder("feature", DISCO_INFO_NS).attr(
+                        minidom::rxml::xml_ncname!("var").to_owned(),
+                        feature.as_str(),
+                    ));
+                }
+                return Ok(Element::builder("iq", "jabber:client")
+                    .append(query)
+                    .build());
+            }
+            Ok(Element::builder("iq", "jabber:client").build())
+        }
+    }
+
+    pub(crate) fn supporting_probe() -> DiscoInfoResult {
+        info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE])
+    }
+
+    pub(crate) fn unsupporting_probe() -> DiscoInfoResult {
+        info(&["urn:xmpp:mam:2"])
+    }
+
+    pub(crate) fn account() -> BareJid {
+        "alice@example.com".parse().unwrap()
+    }
+
+    /// The probe goes to the account, as a disco#info `get`, before the
+    /// publish; returns the IQs in the order sent.
+    pub(crate) fn assert_probed_account_then_published(sent: &[Element], node: &str) {
+        assert_eq!(sent.len(), 2, "one probe, one publish");
+        assert_eq!(sent[0].attr("type"), Some("get"));
+        assert_eq!(sent[0].attr("to"), Some("alice@example.com"));
+        assert!(sent[0].get_child("query", DISCO_INFO_NS).is_some());
+        assert_eq!(sent[1].attr("type"), Some("set"));
+        let pubsub = sent[1]
+            .get_child("pubsub", "http://jabber.org/protocol/pubsub")
+            .expect("a pubsub publish");
+        let publish = pubsub.get_child("publish", "http://jabber.org/protocol/pubsub");
+        assert_eq!(publish.and_then(|p| p.attr("node")), Some(node));
+        assert!(
+            pubsub
+                .get_child("publish-options", "http://jabber.org/protocol/pubsub")
+                .is_some(),
+            "the publish carries its publish-options"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_publish_asks_the_account_first_and_is_sent_where_supported() {
+        let driver = RecordingDriver::new(Some(supporting_probe()));
+        let publish = waddle_xmpp_client::story_reads::build_story_reads_publish_iq(
+            "p1",
+            &waddle_xmpp_core::waddle_story_reads::StoryReads::default(),
+        );
+
+        publish_private_pep(&driver, &account(), publish)
+            .await
+            .expect("published");
+
+        assert_probed_account_then_published(
+            &driver.sent(),
+            waddle_xmpp_core::waddle_story_reads::PEP_NODE_WADDLE_STORY_READS,
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_is_published_where_publish_options_is_not_advertised() {
+        let driver = RecordingDriver::new(Some(unsupporting_probe()));
+        let publish = Element::builder("iq", "jabber:client").build();
+
+        let result = publish_private_pep(&driver, &account(), publish).await;
+
+        assert!(matches!(
+            result,
+            Err(WaddleError::Stanza { ref condition, .. }) if condition == "feature-not-implemented"
+        ));
+        assert_eq!(driver.sent().len(), 1, "only the probe was sent");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_published_when_the_probe_fails() {
+        let driver = RecordingDriver::new(None);
+        let publish = Element::builder("iq", "jabber:client").build();
+
+        let result = publish_private_pep(&driver, &account(), publish).await;
+
+        assert_eq!(result, Err(WaddleError::NotConnected));
+        assert_eq!(driver.sent().len(), 1, "only the probe was sent");
     }
 }
