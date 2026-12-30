@@ -84,6 +84,9 @@ final class TimelineWindowModel {
     /// Drift follows since the last fill step that added rows. Unlike `shortFollows` an on-screen
     /// report does not reset it, so a layout that drifts after every follow cannot spin.
     @ObservationIgnored private var driftFollows = 0
+    /// The reader's finger is down or the list is coasting from a flick. The drift follow would
+    /// pull them back down, so it waits; a scroll the app started does not count.
+    @ObservationIgnored private var isUserScrolling = false
     /// The keyboard-selected row as of the last update. Live mode starts over with the newest
     /// rows only, which would drop an older selection and make the keyboard pick another row.
     @ObservationIgnored private var keyboardSelection: String?
@@ -363,8 +366,12 @@ final class TimelineWindowModel {
     /// A reader who has scrolled away reports a far sample first and is left alone; one who drifts
     /// slowly through the near band can still be followed, at most `maxLandingAttempts` times
     /// per fill step.
+    func userScroll(_ active: Bool) {
+        isUserScrolling = active
+    }
+
     private func followAgainAfterDrift() {
-        guard mode == .live, liveEndsReady, projection.range.lowerBound > window.range.lowerBound,
+        guard mode == .live, !isUserScrolling, liveEndsReady, projection.range.lowerBound > window.range.lowerBound,
               let sample = liveMarkerSample, sample.near, !sample.onScreen,
               liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts,
               driftFollows < Self.maxLandingAttempts else { return }

@@ -282,6 +282,22 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
     }
 
+    func testFillDoesNotFollowWhileTheReaderIsDraggingOrCoasting() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        model.userScroll(true)
+        advance(model, in: timeline)
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, rendered)
+
+        model.userScroll(false)
+        advance(model, in: timeline)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+    }
+
     func testFillDoesNotFollowAReaderWhoNudgesAwayAfterTheStepRan() throws {
         let (timeline, model) = makeTimeline()
         try finishScroll(model)
