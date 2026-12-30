@@ -35,7 +35,7 @@ A detached stream-management session of the revoked login SHALL be ended, and th
 - **THEN** the server answers `<failed/>`
 
 ### Requirement: A stream cannot outlive the revoke by binding late
-A stream that authenticated from a bearer session before that session row was deleted SHALL NOT keep a binding after it, however long it waited before binding. A bind refused at the first check SHALL NOT displace another login's stream or discard offline messages.
+A stream that authenticated with a grant before that grant's session row was deleted SHALL NOT keep a binding after it, however long it waited before binding. A bind refused at the first check SHALL NOT displace another login's stream or discard offline messages.
 
 #### Scenario: Late bind
 - **WHEN** such a stream binds after the delete, including on the owner's resource name (resource-bind IQ) 
@@ -51,7 +51,11 @@ A stream that authenticated from a bearer session before that session row was de
 - **THEN** the bind succeeds
 
 ### Requirement: A revoked login cannot resume
-A stream authenticated with a revoked bearer session SHALL NOT receive `<resumed/>` for any session, including another login's.
+A stream authenticated with a revoked grant SHALL NOT receive `<resumed/>` for any session, including another login's, and a resume that completed before the revoke SHALL be ended after it.
+
+#### Scenario: Resume completes before the revoke
+- **WHEN** a resume completes and the revoke lands before the pass reads detached sessions
+- **THEN** the resumed stream is ended
 
 #### Scenario: Revoked stream resumes another login's session
 - **WHEN** the stream tries to resume a previd stored under a live login
@@ -73,7 +77,7 @@ A replica that starts after a crash between the commit and the poll SHALL end th
 - **THEN** the restarted replica ends the leftovers on its first pass
 
 ### Requirement: One tenant cannot delay another
-A request that cannot be completed, a stream that does not close, or a bulk expiry in one tenant's database SHALL NOT prevent the pass from handling other tenants' requests or delay a retirement request.
+A request that cannot be completed, a stream that does not close, or a bulk expiry in one tenant's database SHALL NOT prevent the pass from handling other tenants' requests, and SHALL NOT delay a retirement request.
 
 #### Scenario: Failing acknowledgement
 - **WHEN** one tenant's acknowledgement write fails
