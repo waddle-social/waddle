@@ -718,6 +718,11 @@ async fn full_history_timestamp_replay(fixture: IngressFixture) {
     assert!(restored.plan.iter().any(|effect| matches!(&effect.effect,
         Effect::External(ExternalEffect::RouteToPeer(route) | ExternalEffect::QueueOfflineDelivery(route))
             if route.fallback.original_receipt_at == recorded_at)));
+    // XEP-0421: the replayed invitation is rebuilt, so it must carry the
+    // room's occupant-id like the first delivery did.
+    assert!(restored.plan.iter().any(|effect| matches!(&effect.effect,
+        Effect::External(ExternalEffect::RouteToPeer(route) | ExternalEffect::QueueOfflineDelivery(route))
+            if waddle_xmpp::xep::xep0421::extract_occupant_id_from_message(&route.message).is_some())));
     actor.kill();
     drop(state);
     fixture.close().await;
