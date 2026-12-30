@@ -133,16 +133,13 @@ schema.#Project & {
 			args: ["run", "dev"]
 		}
 		migrateLocal: schema.#Task & {
-			command: "bun"
+			// Migrates the developer's live local D1 state, so it runs in the
+			// checkout: a hermetic run would replace .wrangler and lose writes
+			// from a running dev server. Needs `bun install` in the checkout.
+			hermetic: false
+			command:  "bun"
 			args: ["run", "db:migrate:local"]
 			dependsOn: [tasks.dbGenerate]
-			inputs: [
-				"wrangler.jsonc",
-				"drizzle/**",
-			]
-			outputs: [
-				".wrangler/**",
-			]
 		}
 		migrateProduction: schema.#Task & {
 			command: "bun"
