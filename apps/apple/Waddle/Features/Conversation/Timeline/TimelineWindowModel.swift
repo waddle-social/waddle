@@ -90,10 +90,17 @@ final class TimelineWindowModel {
     private let newestFirst: Bool
     private var invalidation = 0
 
+    static weak var debugLatest: TimelineWindowModel?
+    var debugState: String {
+        "mode \(mode) canFill \(canFillLive) markerSample \(String(describing: liveMarkerSample)) before \(String(describing: liveMarkerBefore)) landing \(String(describing: landingAttempts)) shortFollows \(shortFollows) scrollPending \(isScrollPending) scroll \(String(describing: scroll)) inFlight \(inFlight) resolving \(resolving) awaitsLazyStack \(awaitsLazyStack) projection \(projection.range) window \(window.range) gen \(completedScrollGeneration) atEdge \(isAtLiveEdge)"
+    }
+    func dbg(_ what: String) { print("TLDBG \(Date().timeIntervalSince1970) \(what) | \(debugState)") }
+
     init(sizes: TimelineWindow.Sizes = .standard, newestFirst: Bool = false) {
         window = TimelineWindow(sizes: sizes)
         self.sizes = sizes
         self.newestFirst = newestFirst
+        Self.debugLatest = self
     }
 
     var renderedRange: Range<Int> { mode == .live ? projection.range : window.range }
@@ -272,6 +279,7 @@ final class TimelineWindowModel {
         guard mode == .live else { return }
         liveMarkerBefore = liveMarkerSample
         liveMarkerSample = (onScreen, near)
+        dbg("liveMarker onScreen \(onScreen) near \(near)")
         if onScreen || !near { shortFollows = 0 }
         // Acted on now if nothing is moving the list, else when that scroll ends.
         guard !isScrollPending else { return }
@@ -349,6 +357,7 @@ final class TimelineWindowModel {
         shortFollows += 1
         schedule(.follow(animated: false))
         invalidation += 1
+        dbg("drift follow scheduled")
     }
 
     func setAtLiveEdge(_ atLiveEdge: Bool) {
@@ -526,6 +535,7 @@ final class TimelineWindowModel {
     }
 
     func beginScrolling(_ rendered: Scroll, focused: String? = nil) -> Bool {
+        dbg("begin \(rendered) matches \(scroll == rendered)")
         guard scroll == rendered else { return false }
         scroll = nil
         inFlight.append(rendered)
@@ -542,6 +552,7 @@ final class TimelineWindowModel {
     }
 
     func endScrolling(_ finished: Scroll, focused: String? = nil) {
+        dbg("end \(finished) tracked \(inFlight.contains(finished))")
         guard let position = inFlight.firstIndex(of: finished) else { return }
         inFlight.remove(at: position)
         // Geometry reported during a scroll may describe a stop along the way.
