@@ -724,9 +724,7 @@ impl WaddleWindow {
                                 window.toast(&format!("You left {}.", target.name));
                             }
                             Err(error) => match weak_shell.upgrade() {
-                                Some(shell) => {
-                                    shell.toast(&error_text("Leaving the room", &error))
-                                }
+                                Some(shell) => shell.toast(&error_text("Leaving the room", &error)),
                                 None => window.toast(&error_text("Leaving the room", &error)),
                             },
                         }
