@@ -58,30 +58,13 @@ jobs:
           xcrun simctl list runtimes
           xcrun simctl list devices available | head -60
           python3 apps/apple/scripts/newest-iphone-simulator.py
-      - name: Re-record failing iOS snapshots
+      - name: Count mismatches per runtime
         continue-on-error: true
-        env:
-          TEST_RUNNER_SNAPSHOT_TESTING_RECORD: failed
         run: |
-          device="$(python3 apps/apple/scripts/newest-iphone-simulator.py)"
-          xcrun simctl list devices | grep "$device"
-          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${device}" CODE_SIGNING_ALLOWED=NO test > /tmp/ios.log 2>&1 || true
-          grep -c "does not match reference" /tmp/ios.log || true
-          grep -E "Recorded|recorded" /tmp/ios.log | head -5 || true
-      - name: Collect
-        run: |
-          git status --short | head -20
-          git status --short | wc -l
-          mkdir -p /tmp/out/before /tmp/out/after
-          for f in $(git diff --name-only -- apps/apple/WaddleTests/__Snapshots__ | head -400); do
-            mkdir -p "/tmp/out/before/$(dirname "$f")" "/tmp/out/after/$(dirname "$f")"
-            git show "HEAD:$f" > "/tmp/out/before/$f"
-            cp "$f" "/tmp/out/after/$f"
+          for rt in iOS-27-0 iOS-27-1 iOS-27-2; do
+            device="$(xcrun simctl list devices available --json | python3 -c "import json,sys;d=json.load(sys.stdin)['devices'];print(next(x['udid'] for x in d['com.apple.CoreSimulator.SimRuntime.$rt'] if 'iPhone' in x['deviceTypeIdentifier']))")"
+            echo "== $rt $device"
+            xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${device}" CODE_SIGNING_ALLOWED=NO test > /tmp/ios-$rt.log 2>&1 || true
+            echo "RESULT $rt mismatches: $(grep -c 'does not match reference' /tmp/ios-$rt.log)"
+            grep -E "Executed [0-9]+ tests" /tmp/ios-$rt.log | tail -1
           done
-          git diff --stat | tail -2
-          tar czf /tmp/out.tgz -C /tmp out
-          tail -c 2000 /tmp/ios.log > /tmp/out/ios-tail.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: snapshots
-          path: /tmp/out.tgz
