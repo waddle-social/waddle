@@ -577,7 +577,7 @@ impl WaddleClient {
     }
 }
 
-/// XEP-0223 §4: private PEP data (status preference, story reads) must
+/// XEP-0223 §5 and §6: private PEP data (status preference, story reads) must
 /// only be published where the account server honours
 /// `pubsub#publish-options`, otherwise the node can be created with the
 /// PEP default `presence` access and leak to contacts. Fails with
@@ -596,12 +596,17 @@ pub(crate) async fn require_publish_options(
 /// The refusal for a server that does not advertise publish-options.
 fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), WaddleError> {
     let info = probe.map_err(|e| client_error_to_waddle(&e))?;
-    if info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS_FEATURE) {
+    // XEP-0223 §5: both PEP (the pubsub/pep identity) and publish-options.
+    let has_pep = info
+        .identities
+        .iter()
+        .any(|i| i.category == "pubsub" && i.identity_type == "pep");
+    if has_pep && info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS_FEATURE) {
         Ok(())
     } else {
         Err(WaddleError::Stanza {
             condition: "feature-not-implemented".to_owned(),
-            text: Some("server does not advertise pubsub#publish-options".to_owned()),
+            text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
         })
     }
 }
@@ -614,7 +619,11 @@ mod publish_options_gate_tests {
         DiscoInfoResult {
             jid: "example.com".to_owned(),
             node: None,
-            identities: vec![],
+            identities: vec![waddle_xmpp_client::DiscoIdentity {
+                category: "pubsub".to_owned(),
+                identity_type: "pep".to_owned(),
+                name: None,
+            }],
             features: features.iter().map(|f| (*f).to_owned()).collect(),
             forms: vec![],
         }
@@ -634,9 +643,16 @@ mod publish_options_gate_tests {
             publish_options_gate(Ok(info(&["urn:xmpp:mam:2"]))),
             Err(WaddleError::Stanza {
                 condition: "feature-not-implemented".to_owned(),
-                text: Some("server does not advertise pubsub#publish-options".to_owned()),
+                text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
             })
         );
+    }
+
+    #[test]
+    fn a_server_without_the_pep_identity_is_refused() {
+        let mut no_pep = info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE]);
+        no_pep.identities.clear();
+        assert!(publish_options_gate(Ok(no_pep)).is_err());
     }
 
     /// A probe that fails must not read as support: the publish is refused
