@@ -54,27 +54,26 @@ pub(crate) fn spawn_pubsub_item_expiry_janitor(websocket_state: &Arc<WebSocketSt
 async fn run_item_expiry_sweep(state: &WebSocketState) {
     use tracing::Instrument as _;
     let outcome = async {
-        match state
-            .deps
-            .protocol
-            .pubsub_storage
-            .purge_expired_items(chrono::Utc::now())
-            .await
-        {
-            Ok(expired) => {
-                if !expired.is_empty() {
-                    debug!(count = expired.len(), "pubsub item expiry: purged items");
+        // Every tenant with services of its own keeps its items in its own
+        // store, so the sweep walks each one (ADR-0022).
+        let mut outcome = SweepOutcome::Completed;
+        for storage in crate::server::tenant_sweeps::served_pubsub_storages(state) {
+            match storage.purge_expired_items(chrono::Utc::now()).await {
+                Ok(expired) => {
+                    if !expired.is_empty() {
+                        debug!(count = expired.len(), "pubsub item expiry: purged items");
+                    }
+                    for item in &expired {
+                        announce_expired_item(state, item).await;
+                    }
                 }
-                for item in &expired {
-                    announce_expired_item(state, item).await;
+                Err(error) => {
+                    warn!(error = %error, "pubsub item expiry sweep failed; will retry next tick");
+                    outcome = SweepOutcome::Failed;
                 }
-                SweepOutcome::Completed
-            }
-            Err(error) => {
-                warn!(error = %error, "pubsub item expiry sweep failed; will retry next tick");
-                SweepOutcome::Failed
             }
         }
+        outcome
     }
     .instrument(tracing::info_span!(
         parent: None,
@@ -106,5 +105,58 @@ async fn announce_expired_item(state: &WebSocketState, item: &ExpiredItem) {
                 "pubsub item expiry: failed to clean story attachment state"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::tenant_services::TenantServicesFactory;
+    use jid::BareJid;
+    use waddle_xmpp::pubsub::PubSubItem;
+
+    #[tokio::test]
+    async fn the_sweep_purges_expired_items_from_a_tenants_own_store() {
+        let state = crate::server::routes::websocket::tests::create_test_websocket_state().await;
+        let tenant = state.default_tenant();
+        let owner: BareJid = format!("alice@{}", tenant.domain())
+            .parse()
+            .expect("account jid");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let factory = TenantServicesFactory::new(dir.path());
+        state
+            .deps
+            .app_state
+            .open_tenant_services(&factory, tenant.tenant_id())
+            .await
+            .expect("open tenant services");
+        let own = crate::server::tenant_sweeps::pubsub_storage_of(&state, &owner);
+        assert!(!Arc::ptr_eq(&own, &state.deps.protocol.pubsub_storage));
+
+        let node = "urn:example:expiring";
+        let (mut created, _) = own
+            .get_or_create_node(&owner, node)
+            .await
+            .expect("create node");
+        created.config.item_expire = Some(1);
+        own.update_node_config(&owner, node, &created.config)
+            .await
+            .expect("configure expiry");
+        own.publish_item(
+            &owner,
+            node,
+            &PubSubItem::new(Some("old".to_string()), None),
+            None,
+            false,
+        )
+        .await
+        .expect("publish");
+        tokio::time::sleep(Duration::from_millis(1_200)).await;
+
+        run_item_expiry_sweep(&state).await;
+
+        let left = own.get_items(&owner, node, None, &[]).await.expect("items");
+        assert!(left.is_empty(), "the tenant's expired item must be purged");
     }
 }
