@@ -325,6 +325,11 @@ async fn publish_merged_room_bookmark<D: CommandDriver>(
         extensions,
     };
 
+    // XEP-0223: the bookmark may hold the room password, so it is written only
+    // where publish-options is honoured.
+    if !crate::private_storage::account_stores_private_data(driver).await? {
+        return Ok(PublishedRoomBookmark::Error);
+    }
     let publish_iq = build_publish_bookmark_iq(&merged_item, &Uuid::new_v4().to_string());
     match driver.send_iq(publish_iq).await {
         Ok(_) => Ok(PublishedRoomBookmark::Ok(merged_item)),
@@ -381,6 +386,9 @@ pub async fn set_dm_notification_mode<D: CommandDriver>(
         };
     }
 
+    if !crate::private_storage::account_stores_private_data(driver).await? {
+        return Ok(SetDmNotificationModeOutcome::Error);
+    }
     let publish_iq =
         build_publish_dm_bookmark_iq(&options.dm_jid, &merged, &Uuid::new_v4().to_string());
     match driver.send_iq(publish_iq).await {
@@ -462,6 +470,8 @@ mod tests {
     struct MockDriver {
         responses: RefCell<VecDeque<ClientResult<Element>>>,
         sent: RefCell<Vec<Element>>,
+        /// The account's server does not advertise publish-options.
+        without_publish_options: bool,
     }
 
     impl MockDriver {
@@ -469,12 +479,34 @@ mod tests {
             Self {
                 responses: RefCell::new(responses.into()),
                 sent: RefCell::new(Vec::new()),
+                without_publish_options: false,
             }
         }
     }
 
+    /// The account's own disco#info answer (XEP-0223 capability probe).
+    fn account_disco(with_publish_options: bool) -> Element {
+        let feature = if with_publish_options {
+            "<feature var='http://jabber.org/protocol/pubsub#publish-options'/>"
+        } else {
+            ""
+        };
+        format!(
+            "<iq xmlns='jabber:client' type='result'><query xmlns='http://jabber.org/protocol/disco#info'><identity category='pubsub' type='pep'/>{feature}</query></iq>"
+        )
+        .parse()
+        .expect("disco xml")
+    }
+
     impl CommandDriver for MockDriver {
         async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
+            if iq
+                .get_child("query", "http://jabber.org/protocol/disco#info")
+                .is_some()
+            {
+                // The capability probe is answered without using a queued response.
+                return Ok(account_disco(!self.without_publish_options));
+            }
             self.sent.borrow_mut().push(iq);
             self.responses
                 .borrow_mut()
@@ -1110,6 +1142,29 @@ mod tests {
                 mode: NotifyMode::Never,
                 rich_payload_opt_in: true,
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bookmark_is_not_written_where_publish_options_is_not_advertised() {
+        let mut driver = MockDriver::new(vec![Ok(bookmarks_response(vec![]))]);
+        driver.without_publish_options = true;
+        let outcome = set_room_membership(
+            &driver,
+            SetRoomMembership {
+                room_jid: "room@muc.example.com".parse().unwrap(),
+                name: None,
+                membership: RoomMembership::Left,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(outcome, SetRoomMembershipOutcome::Error);
+        assert!(
+            driver.sent.borrow().iter().all(|iq| iq
+                .get_child("pubsub", NS_PUBSUB)
+                .is_none_or(|p| p.get_child("publish", NS_PUBSUB).is_none())),
+            "no publish was sent"
         );
     }
 }

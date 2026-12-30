@@ -33,6 +33,7 @@ pub mod name_resolver;
 pub mod notification_settings;
 pub mod pep;
 pub mod pin;
+pub(crate) mod private_storage;
 pub mod pubsub;
 pub mod pubsub_event;
 pub mod push;

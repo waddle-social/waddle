@@ -251,6 +251,24 @@ async fn a_renamed_room_takes_the_new_name_in_its_bookmark() {
     );
 }
 
+/// XEP-0223: the bookmark holds the nickname and password, so a sync on a
+/// server without publish-options rewrites nothing.
+#[tokio::test]
+async fn a_rename_is_not_written_where_the_server_ignores_publish_options() {
+    let (driver, spaces) = following().await;
+    driver.with(|server| server.account_without_publish_options = true);
+    let before = driver.bookmarked("chat@muc.remote.test");
+    let event = notification(
+        SPACES,
+        "general",
+        vec![published("chat@muc.remote.test", Some("Lobby"))],
+    );
+
+    let _ = spaces.handle_pubsub_event(&driver, &event).await;
+
+    assert_eq!(driver.bookmarked("chat@muc.remote.test"), before);
+}
+
 #[tokio::test]
 async fn renaming_a_room_the_user_removed_does_not_bookmark_it_again() {
     let (driver, spaces) = following().await;
