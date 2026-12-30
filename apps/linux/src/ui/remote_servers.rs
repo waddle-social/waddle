@@ -1012,9 +1012,15 @@ impl Browse {
             let (jid, title) = (jid.clone(), title.clone());
             async move { session.add_channel(&jid, Some(title)).await }
         };
-        self.run(work, "room", move |window, ()| {
+        self.run(work, "room", move |window, report: AddReport| {
             window.add_remote_rooms(&[(jid, title.clone())]);
-            format!("{title} added. Its own server decides who may post.")
+            if report.not_saved > 0 {
+                format!(
+                    "{title} added here, but your server can't keep it private for your other devices, so they won't list it."
+                )
+            } else {
+                format!("{title} added. Its own server decides who may post.")
+            }
         });
     }
 

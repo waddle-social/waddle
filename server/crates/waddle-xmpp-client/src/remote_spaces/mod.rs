@@ -45,7 +45,7 @@ pub use driver::{FollowedSpaceStore, MemoryFollowedSpaceStore, RemoteSpaceDriver
 pub use error::RemoteSpaceError;
 pub use sync::{diff_space_rooms, space_room_change, SpaceRoomChange, SpaceRoomDiff};
 pub use types::{
-    AddOutcome, FollowedRoom, FollowedSpace, RemoteRoom, RemoteSpace, RemoteSpaceEvent,
+    AddOutcome, FollowedRoom, FollowedSpace, Joined, RemoteRoom, RemoteSpace, RemoteSpaceEvent,
     RemovalOutcome, RoomHosting, ServerListing, ServerServices, SpaceJoin,
 };
 pub use verbs::RemoteSpaces;

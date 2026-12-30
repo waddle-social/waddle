@@ -172,12 +172,28 @@ class XmppSessionManagerRemoteSpacesTest {
     }
 
     @Test
+    fun `a channel whose bookmark cannot be saved is still joined and listed here`() = runTest {
+        val harness = Harness(this)
+        harness.loginReady(this)
+        harness.client.bookmarksNotSaved = true
+
+        val result = harness.manager.addRemoteChannel(chat, "chat")
+
+        assertEquals(
+            AddSummary(followed = 0, joined = 1, failed = 0, otherServer = 0, joinedNotSaved = 1),
+            (result as RemoteSpaceResult.Done).value,
+        )
+        assertTrue(chat in harness.manager.roomStore.joinedRooms.value)
+    }
+
+    @Test
     fun `adding a Space follows it and marks the rooms it joined`() = runTest {
         val harness = Harness(this)
         harness.loginReady(this)
         harness.client.addOutcome = WaddleAddOutcome(
             followed = listOf(general),
             joined = listOf(chat),
+            joinedUnsaved = emptyList(),
             failed = listOf(lounge),
             otherServer = listOf("other@muc.elsewhere.example"),
         )
@@ -213,6 +229,7 @@ class XmppSessionManagerRemoteSpacesTest {
         harness.client.addOutcome = WaddleAddOutcome(
             followed = listOf(general),
             joined = listOf(chat, lounge),
+            joinedUnsaved = emptyList(),
             failed = emptyList(),
             otherServer = emptyList(),
         )

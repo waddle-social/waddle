@@ -246,6 +246,37 @@ struct RemoteServersTests {
                 == .done("Added. 2 rooms joined, 1 could not be joined. Each room's own server decides who may join."))
     }
 
+    @Test func aChannelJoinedButNotSavedSaysItIsKeptHereOnly() async {
+        let (session, port) = online()
+        port.remoteServers.bookmarksNotSaved = true
+        let browser = RemoteServerBrowser(session: session)
+
+        await browser.addChannel(RemoteRoomListing(jid: chat, name: "chat", joinable: true))
+
+        #expect(port.remoteServers.writes == [.addChannel(chat, name: "chat")])
+        #expect(
+            browser.progress
+                == .done("Added chat here, but your server can't keep it private for your other devices, so they won't list it."))
+    }
+
+    @Test func aSavedChannelIsAddedWithoutANote() async {
+        let (session, _) = online()
+        let browser = RemoteServerBrowser(session: session)
+
+        await browser.addChannel(RemoteRoomListing(jid: chat, name: "chat", joinable: true))
+
+        #expect(browser.progress == .done("Added chat."))
+    }
+
+    @Test func roomsJoinedButNotSavedAreCountedAsJoinedAndNamedInTheSummary() {
+        let outcome = RemoteAddOutcome(
+            followed: [general], joined: [chat], joinedUnsaved: [dev], failed: [], otherServer: [])
+
+        #expect(
+            outcome.summary
+                == "Added. 2 rooms joined, 1 not saved for your other devices, because your server can't keep them private. Each room's own server decides who may join.")
+    }
+
     @Test func aRefusedAddShowsItsFailureAndAddsNothing() async {
         let (session, port) = online()
         port.remoteServers.writeFailure = RemoteServerRefusal(condition: "forbidden")

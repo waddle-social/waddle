@@ -339,7 +339,14 @@ private fun FailureNotice(failure: RemoteServerFailure, onRetry: () -> Unit) {
 @Composable
 private fun addedMessage(change: ChangeStatus.Added): String {
     val summary = change.summary
-    return if (summary.failed > 0) {
+    return if (summary.joinedNotSaved > 0) {
+        pluralStringResource(
+            R.plurals.browse_change_added_unsaved,
+            summary.joined,
+            summary.joined,
+            summary.joinedNotSaved,
+        )
+    } else if (summary.failed > 0) {
         pluralStringResource(R.plurals.browse_change_added_failed, summary.joined, summary.joined, summary.failed)
     } else {
         pluralStringResource(R.plurals.browse_change_added, summary.joined, summary.joined)

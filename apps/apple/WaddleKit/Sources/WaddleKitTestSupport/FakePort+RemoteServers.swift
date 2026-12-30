@@ -21,6 +21,8 @@ final class FakeRemoteServers {
     /// When set, every change is refused with it.
     var writeFailure: (any Error)?
     var addOutcome = RemoteAddOutcome(followed: [], joined: [], failed: [], otherServer: [])
+    /// When set, adding one channel joins it without saving its bookmark.
+    var bookmarksNotSaved = false
     var removalOutcome = RemoteRemovalOutcome(unfollowed: [], unsubscribeFailed: [], removed: [], failed: [])
     var followed: [FollowedRemoteSpace] = []
     var followedLookups = 0
@@ -51,8 +53,11 @@ extension FakePort {
         remoteServers.spaceImages[space.key]
     }
 
-    func addChannel(_ room: BareJID, name: String?) async throws {
+    func addChannel(_ room: BareJID, name: String?) async throws -> RemoteAddOutcome {
         try remoteServers.write(.addChannel(room, name: name))
+        return RemoteAddOutcome(
+            followed: [], joined: remoteServers.bookmarksNotSaved ? [] : [room],
+            joinedUnsaved: remoteServers.bookmarksNotSaved ? [room] : [], failed: [], otherServer: [])
     }
 
     func addSpace(_ space: RemoteSpaceAddress, name: String?) async throws -> RemoteAddOutcome {

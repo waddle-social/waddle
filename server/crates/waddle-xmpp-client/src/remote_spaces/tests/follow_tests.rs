@@ -336,3 +336,57 @@ async fn adding_everything_reports_a_space_the_host_refuses_and_carries_on() {
     // The loose room is still added.
     assert_eq!(outcome.joined, [bare("lounge@muc.remote.test")]);
 }
+
+/// XEP-0223 §6: a bookmark is private data, so it is not written where the
+/// server ignores publish-options. The join is the room host's business and
+/// is still sent, and the room is reported as joined but not saved.
+#[tokio::test]
+async fn a_channel_is_joined_but_not_bookmarked_where_the_server_ignores_publish_options() {
+    let driver = general();
+    driver.with(|server| server.account_without_publish_options = true);
+    let spaces = client();
+
+    let joined = spaces
+        .add_channel(&driver, &bare("chat@muc.remote.test"), Some("Chat"))
+        .await
+        .expect("joined");
+
+    assert_eq!(joined, crate::remote_spaces::Joined::NotSaved);
+    assert_eq!(driver.joins(), ["chat@muc.remote.test/alice"]);
+    assert_eq!(driver.bookmarked("chat@muc.remote.test"), None);
+}
+
+#[tokio::test]
+async fn a_followed_space_joins_its_rooms_unsaved_where_the_server_ignores_publish_options() {
+    let driver = general();
+    driver.with(|server| server.account_without_publish_options = true);
+    let spaces = client();
+
+    let outcome = spaces
+        .add_space(&driver, &space("general"), Some("General"))
+        .await
+        .expect("followed");
+
+    assert_eq!(outcome.followed, [space("general")]);
+    assert!(outcome.joined.is_empty());
+    assert_eq!(
+        outcome.joined_unsaved,
+        [bare("chat@muc.remote.test"), bare("dev@muc.remote.test")]
+    );
+    assert!(outcome.failed.is_empty());
+    assert!(driver.bookmarks().is_empty());
+}
+
+#[tokio::test]
+async fn a_channel_is_saved_where_the_server_honours_publish_options() {
+    let driver = general();
+    let spaces = client();
+
+    let joined = spaces
+        .add_channel(&driver, &bare("chat@muc.remote.test"), None)
+        .await
+        .expect("joined");
+
+    assert_eq!(joined, crate::remote_spaces::Joined::Saved);
+    assert!(driver.bookmarked("chat@muc.remote.test").is_some());
+}

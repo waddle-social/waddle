@@ -69,12 +69,14 @@ internal fun WaddleServerListing.toListing() = ServerListing(
 data class AddSummary(
     /** Spaces now followed. */
     val followed: Int,
-    /** Rooms joined and bookmarked. */
+    /** Rooms joined, saved or not. */
     val joined: Int,
-    /** Rooms whose join or bookmark failed. */
+    /** Rooms whose join failed. */
     val failed: Int,
     /** Rooms listed on another server, shown but never joined in bulk. */
     val otherServer: Int,
+    /** Of [joined], rooms whose bookmark was not saved: other devices will not list them. */
+    val joinedNotSaved: Int = 0,
 )
 
 /** What removing a channel, Space or server did. */
@@ -90,9 +92,10 @@ data class RemoveSummary(
 
 internal fun WaddleAddOutcome.toSummary() = AddSummary(
     followed = followed.size,
-    joined = joined.size,
+    joined = joined.size + joinedUnsaved.size,
     failed = failed.size,
     otherServer = otherServer.size,
+    joinedNotSaved = joinedUnsaved.size,
 )
 
 internal fun WaddleRemovalOutcome.toSummary() = RemoveSummary(

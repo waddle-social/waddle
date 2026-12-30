@@ -231,6 +231,7 @@ class BrowseServerViewModelTest {
         harness.client.addOutcome = WaddleAddOutcome(
             followed = listOf(general),
             joined = listOf(chat),
+            joinedUnsaved = emptyList(),
             failed = listOf(lounge),
             otherServer = emptyList(),
         )
@@ -285,7 +286,7 @@ class BrowseServerViewModelTest {
             spaces = emptyList(),
             channels = listOf(testChannel(chat, name = "chat"), testChannel(lounge, name = "lounge")),
         )
-        harness.client.addOutcome = WaddleAddOutcome(listOf(general), listOf(chat), emptyList(), emptyList())
+        harness.client.addOutcome = WaddleAddOutcome(listOf(general), listOf(chat), emptyList(), emptyList(), emptyList())
         harness.viewModel.browse("waddle.social")
         runCurrent()
         val space = (harness.state.browse as BrowseStatus.Ready).listing.spaces.single()

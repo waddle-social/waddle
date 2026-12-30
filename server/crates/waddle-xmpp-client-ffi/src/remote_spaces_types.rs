@@ -111,7 +111,9 @@ pub struct WaddleAddOutcome {
     pub followed: Vec<WaddleSpaceAddress>,
     /// Rooms joined and bookmarked with autojoin.
     pub joined: Vec<BareJid>,
-    /// Rooms whose join or bookmark failed.
+    /// Rooms joined but not bookmarked: other devices will not list them.
+    pub joined_unsaved: Vec<BareJid>,
+    /// Rooms whose join could not be sent.
     pub failed: Vec<BareJid>,
     /// Rooms listed on another server, left alone.
     pub other_server: Vec<BareJid>,
@@ -250,6 +252,7 @@ impl From<AddOutcome> for WaddleAddOutcome {
         Self {
             followed: outcome.followed.into_iter().map(Into::into).collect(),
             joined: outcome.joined,
+            joined_unsaved: outcome.joined_unsaved,
             failed: outcome.failed,
             other_server: outcome.other_server,
         }

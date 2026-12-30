@@ -430,8 +430,11 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AddReport {
     pub followed: usize,
-    /// Addresses of the rooms joined.
+    /// Addresses of the rooms joined, saved or not.
     pub joined: Vec<String>,
+    /// Of `joined`, how many had no bookmark saved: the server will not keep
+    /// private data private (XEP-0223 §6), so other devices will not list them.
+    pub not_saved: usize,
     pub failed: usize,
     pub other_server: usize,
 }
@@ -449,6 +452,12 @@ impl AddReport {
             "{} joined",
             plural(self.joined.len(), "room", "rooms")
         ));
+        if self.not_saved > 0 {
+            parts.push(format!(
+                "{} not saved for your other devices, because your server can't keep them private",
+                self.not_saved
+            ));
+        }
         if self.failed > 0 {
             parts.push(format!("{} could not be joined", self.failed));
         }
@@ -1151,12 +1160,22 @@ mod tests {
         let report = AddReport {
             followed: 2,
             joined: (0..5).map(|n| format!("r{n}@muc.x.example")).collect(),
+            not_saved: 0,
             failed: 1,
             other_server: 3,
         };
         assert_eq!(
             report.summary(),
             "Added. Following 2 Spaces, 5 rooms joined, 1 could not be joined, 3 left alone (hosted on another server). Each room's own server decides who may join."
+        );
+        let unsaved = AddReport {
+            joined: vec!["a@muc.x.example".into(), "b@muc.x.example".into()],
+            not_saved: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsaved.summary(),
+            "Added. 2 rooms joined, 1 not saved for your other devices, because your server can't keep them private. Each room's own server decides who may join."
         );
         let one = AddReport {
             followed: 0,

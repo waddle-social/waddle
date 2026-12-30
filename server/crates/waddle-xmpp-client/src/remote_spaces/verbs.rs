@@ -20,7 +20,7 @@ use super::error::RemoteSpaceError;
 use super::space_read::fetch_space_rooms;
 use super::sync::{apply_change, diff_space_rooms, space_room_change};
 use super::types::{
-    AddOutcome, FollowedRoom, FollowedSpace, RemoteSpaceEvent, RemovalOutcome, SpaceJoin,
+    AddOutcome, FollowedRoom, FollowedSpace, Joined, RemoteSpaceEvent, RemovalOutcome, SpaceJoin,
 };
 
 /// What [`RemoteSpaces::follow_inner`] follows and how.
@@ -105,16 +105,19 @@ impl RemoteSpaces {
     /// so the account's other clients list and rejoin it. The join is the
     /// room host's decision and answers later as the room's presence.
     ///
+    /// Where the bookmark cannot be saved (a server that does not honour
+    /// publish-options, XEP-0223 §6, or a failed write), the room stays
+    /// joined and [`Joined::NotSaved`] says other devices will not list it.
+    ///
     /// # Errors
     ///
-    /// The client error when the join cannot be sent or the bookmark cannot
-    /// be saved.
+    /// The client error when the join cannot be sent.
     pub async fn add_channel<D: RemoteSpaceDriver>(
         &self,
         driver: &D,
         room: &BareJid,
         name: Option<&str>,
-    ) -> ClientResult<()> {
+    ) -> ClientResult<Joined> {
         let mut book = BookmarkBook::default();
         self.join_and_bookmark(driver, &mut book, room, name).await
     }
@@ -142,13 +145,18 @@ impl RemoteSpaces {
         book: &mut BookmarkBook,
         room: &BareJid,
         name: Option<&str>,
-    ) -> ClientResult<()> {
+    ) -> ClientResult<Joined> {
         let nick = book
             .nick(driver, room)
             .await?
             .unwrap_or_else(|| self.nick.clone());
         send_join(driver, room, &nick).await?;
-        book.save_autojoin(driver, room, name).await
+        // The join is sent: saving the bookmark is a separate step that may
+        // fail without undoing it.
+        Ok(match book.save_autojoin(driver, room, name).await {
+            Ok(()) => Joined::Saved,
+            Err(_) => Joined::NotSaved,
+        })
     }
 
     async fn leave_and_unbookmark<D: RemoteSpaceDriver>(
@@ -176,7 +184,10 @@ impl RemoteSpaces {
         outcome: &mut AddOutcome,
     ) {
         for room in rooms {
-            if outcome.joined.contains(&room.jid) || outcome.failed.contains(&room.jid) {
+            if outcome.joined.contains(&room.jid)
+                || outcome.joined_unsaved.contains(&room.jid)
+                || outcome.failed.contains(&room.jid)
+            {
                 continue;
             }
             if !room_is_hosted_by(&room.jid, server) {
@@ -189,7 +200,8 @@ impl RemoteSpaces {
                 .join_and_bookmark(driver, book, &room.jid, room.name.as_deref())
                 .await
             {
-                Ok(()) => outcome.joined.push(room.jid.clone()),
+                Ok(Joined::Saved) => outcome.joined.push(room.jid.clone()),
+                Ok(Joined::NotSaved) => outcome.joined_unsaved.push(room.jid.clone()),
                 Err(_) => outcome.failed.push(room.jid.clone()),
             }
         }
@@ -596,6 +608,7 @@ impl RemoteSpaces {
         }
         let server = address.service.domain().to_owned();
         for room in &diff.added {
+            // Joined, saved or not: the room is open on this device.
             let joined = space.join_new
                 && room_is_hosted_by(&room.jid, &server)
                 && self

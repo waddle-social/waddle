@@ -1961,7 +1961,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_register_push_device() != 54628) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel() != 3688) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel() != 18929) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_everything() != 64759) {
@@ -3553,9 +3553,13 @@ public interface WaddleClientInterface {
     suspend fun `registerPushDevice`(`pushServiceJid`: kotlin.String, `appId`: kotlin.String, `environment`: WaddlePushEnvironment, `credentials`: WaddlePushDeviceCredentials): WaddleRegisterDeviceResult?
 
     /**
-     * Add one channel: join it and bookmark it with autojoin.
+     * Add one channel: join it and bookmark it with autojoin. The room
+     * lands in `joined` when the bookmark was saved and in `joined_unsaved`
+     * when it was not (the server does not honour publish-options for
+     * private data, XEP-0223 §6, or the write failed): the room is open on
+     * this device only.
      */
-    suspend fun `addChannel`(`roomJid`: kotlin.String, `name`: kotlin.String?)
+    suspend fun `addChannel`(`roomJid`: kotlin.String, `name`: kotlin.String?): WaddleAddOutcome
 
     /**
      * Add everything a server lists: follow every public Space, join the
@@ -7126,11 +7130,15 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
-     * Add one channel: join it and bookmark it with autojoin.
+     * Add one channel: join it and bookmark it with autojoin. The room
+     * lands in `joined` when the bookmark was saved and in `joined_unsaved`
+     * when it was not (the server does not honour publish-options for
+     * private data, XEP-0223 §6, or the write failed): the room is open on
+     * this device only.
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `addChannel`(`roomJid`: kotlin.String, `name`: kotlin.String?) {
+    override suspend fun `addChannel`(`roomJid`: kotlin.String, `name`: kotlin.String?) : WaddleAddOutcome {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_add_channel(
@@ -7138,12 +7146,11 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
                 FfiConverterString.lower(`roomJid`),FfiConverterOptionalString.lower(`name`),
             )
         },
-        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
-        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_void(future, continuation) },
-        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_void(future) },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
         // lift function
-        { Unit },
-
+        { FfiConverterTypeWaddleAddOutcome.lift(it) },
         // Error FFI converter
         WaddleException.ErrorHandler,
     )
@@ -8824,7 +8831,12 @@ data class WaddleAddOutcome (
     var `joined`: List<BareJid>
     ,
     /**
-     * Rooms whose join or bookmark failed.
+     * Rooms joined but not bookmarked: other devices will not list them.
+     */
+    var `joinedUnsaved`: List<BareJid>
+    ,
+    /**
+     * Rooms whose join could not be sent.
      */
     var `failed`: List<BareJid>
     ,
@@ -8852,12 +8864,14 @@ public object FfiConverterTypeWaddleAddOutcome: FfiConverterRustBuffer<WaddleAdd
             FfiConverterSequenceTypeBareJid.read(buf),
             FfiConverterSequenceTypeBareJid.read(buf),
             FfiConverterSequenceTypeBareJid.read(buf),
+            FfiConverterSequenceTypeBareJid.read(buf),
         )
     }
 
     override fun allocationSize(value: WaddleAddOutcome) = (
             FfiConverterSequenceTypeWaddleSpaceAddress.allocationSize(value.`followed`) +
             FfiConverterSequenceTypeBareJid.allocationSize(value.`joined`) +
+            FfiConverterSequenceTypeBareJid.allocationSize(value.`joinedUnsaved`) +
             FfiConverterSequenceTypeBareJid.allocationSize(value.`failed`) +
             FfiConverterSequenceTypeBareJid.allocationSize(value.`otherServer`)
     )
@@ -8865,6 +8879,7 @@ public object FfiConverterTypeWaddleAddOutcome: FfiConverterRustBuffer<WaddleAdd
     override fun write(value: WaddleAddOutcome, buf: ByteBuffer) {
             FfiConverterSequenceTypeWaddleSpaceAddress.write(value.`followed`, buf)
             FfiConverterSequenceTypeBareJid.write(value.`joined`, buf)
+            FfiConverterSequenceTypeBareJid.write(value.`joinedUnsaved`, buf)
             FfiConverterSequenceTypeBareJid.write(value.`failed`, buf)
             FfiConverterSequenceTypeBareJid.write(value.`otherServer`, buf)
     }

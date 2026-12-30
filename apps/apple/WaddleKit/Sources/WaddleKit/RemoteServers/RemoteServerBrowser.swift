@@ -119,8 +119,9 @@ public final class RemoteServerBrowser {
 
     public func addChannel(_ room: RemoteRoomListing) async {
         await perform {
-            try await session.addRemoteChannel(room.jid, name: room.name)
-            return "Added \(room.title)."
+            let outcome = try await session.addRemoteChannel(room.jid, name: room.name)
+            if outcome.joinedUnsaved.isEmpty { return "Added \(room.title)." }
+            return "Added \(room.title) here, but your server can't keep it private for your other devices, so they won't list it."
         }
     }
 

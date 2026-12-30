@@ -32,8 +32,13 @@ abstract class FakeRemoteSpaceClient : WaddleClientInterface {
     /** What `addSpace`, `addEverything` and `followSpace` answer. */
     @Volatile
     var addOutcome = WaddleAddOutcome(
-        followed = emptyList(), joined = emptyList(), failed = emptyList(), otherServer = emptyList(),
+        followed = emptyList(), joined = emptyList(), joinedUnsaved = emptyList(), failed = emptyList(),
+        otherServer = emptyList(),
     )
+
+    /** When set, `addChannel` joins the room without saving its bookmark. */
+    @Volatile
+    var bookmarksNotSaved = false
 
     /** What `removeSpace` and `removeServer` answer. */
     @Volatile
@@ -62,7 +67,17 @@ abstract class FakeRemoteSpaceClient : WaddleClientInterface {
         return serverListing ?: throw WaddleException.NotConnected()
     }
 
-    override suspend fun addChannel(roomJid: String, name: String?) = remoteSpaceVerb("add-channel:$roomJid")
+    override suspend fun addChannel(roomJid: String, name: String?): WaddleAddOutcome {
+        remoteSpaceVerb("add-channel:$roomJid")
+        val room = listOf(roomJid)
+        return WaddleAddOutcome(
+            followed = emptyList(),
+            joined = if (bookmarksNotSaved) emptyList() else room,
+            joinedUnsaved = if (bookmarksNotSaved) room else emptyList(),
+            failed = emptyList(),
+            otherServer = emptyList(),
+        )
+    }
 
     override suspend fun addSpace(
         space: WaddleSpaceAddress,

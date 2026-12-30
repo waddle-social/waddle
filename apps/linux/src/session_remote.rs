@@ -89,7 +89,13 @@ fn followed_from(space: WaddleFollowedSpace) -> Followed {
 fn add_report(outcome: &WaddleAddOutcome) -> AddReport {
     AddReport {
         followed: outcome.followed.len(),
-        joined: outcome.joined.iter().map(ToString::to_string).collect(),
+        joined: outcome
+            .joined
+            .iter()
+            .chain(&outcome.joined_unsaved)
+            .map(ToString::to_string)
+            .collect(),
+        not_saved: outcome.joined_unsaved.len(),
         failed: outcome.failed.len(),
         other_server: outcome.other_server.len(),
     }
@@ -338,10 +344,12 @@ impl Session {
     }
 
     /// Add one channel: join it and bookmark it with autojoin.
-    pub async fn add_channel(&self, room: &str, name: Option<String>) -> Outcome<()> {
+    pub async fn add_channel(&self, room: &str, name: Option<String>) -> Outcome<AddReport> {
         let client = Arc::clone(&self.client);
         let room = room.to_string();
-        run(async move { client.add_channel(room, name).await }).await
+        run(async move { client.add_channel(room, name).await })
+            .await
+            .map(|outcome| add_report(&outcome))
     }
 
     /// Follow a Space and join the rooms its server hosts.

@@ -62,8 +62,10 @@ extension SessionCoordinator {
         try await port.browseServer(domain: domain)
     }
 
-    /// Joins one room on another server and bookmarks it.
-    public func addRemoteChannel(_ room: BareJID, name: String?) async throws {
+    /// Joins one room on another server and bookmarks it. The room is
+    /// joined even when the bookmark cannot be saved; the outcome says so.
+    @discardableResult
+    public func addRemoteChannel(_ room: BareJID, name: String?) async throws -> RemoteAddOutcome {
         try await changingRemoteServers { try await port.addChannel(room, name: name) }
     }
 

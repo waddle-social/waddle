@@ -144,10 +144,23 @@ pub struct AddOutcome {
     pub followed: Vec<SpaceAddress>,
     /// Rooms joined and bookmarked with autojoin.
     pub joined: Vec<BareJid>,
-    /// Rooms whose join or bookmark failed.
+    /// Rooms joined but not bookmarked: the server does not honour
+    /// publish-options for private data, or the write failed. Other
+    /// devices will not list them.
+    pub joined_unsaved: Vec<BareJid>,
+    /// Rooms whose join could not be sent.
     pub failed: Vec<BareJid>,
     /// Rooms listed on another server, left alone.
     pub other_server: Vec<BareJid>,
+}
+
+/// Whether a joined room's bookmark was saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joined {
+    /// Joined and bookmarked with autojoin.
+    Saved,
+    /// Joined, but the bookmark was not saved.
+    NotSaved,
 }
 
 /// What removing a channel, Space or whole server did.

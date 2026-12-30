@@ -6,7 +6,7 @@ import Foundation
 public protocol RemoteServerPort: AnyObject, Sendable {
     func browseServer(domain: String) async throws -> RemoteServerListing
     /// Joins one room and bookmarks it with autojoin.
-    func addChannel(_ room: BareJID, name: String?) async throws
+    func addChannel(_ room: BareJID, name: String?) async throws -> RemoteAddOutcome
     /// Follows the Space and joins the rooms its server hosts.
     func addSpace(_ space: RemoteSpaceAddress, name: String?) async throws -> RemoteAddOutcome
     /// Follows every public Space of the server and joins its rooms.

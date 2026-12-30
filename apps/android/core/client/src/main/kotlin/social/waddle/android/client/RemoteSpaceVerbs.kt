@@ -50,20 +50,20 @@ internal class RemoteSpaceVerbs(
 
     /** Join one channel and keep it as an autojoin bookmark. */
     suspend fun addChannel(roomJid: String, name: String?): RemoteSpaceResult<AddSummary> = mutating {
-        it.addChannel(roomJid, name?.takeIf(String::isNotBlank))
-        Change(AddSummary(followed = 0, joined = 1, failed = 0, otherServer = 0), joined = listOf(roomJid))
+        val outcome = it.addChannel(roomJid, name?.takeIf(String::isNotBlank))
+        Change(outcome.toSummary(), joined = listOf(roomJid))
     }
 
     /** Follow a Space and join the rooms its server hosts. */
     suspend fun addSpace(space: SpaceKey, name: String?): RemoteSpaceResult<AddSummary> = mutating {
         val outcome = it.addSpace(space.toFfi(), name?.takeIf(String::isNotBlank))
-        Change(outcome.toSummary(), joined = outcome.joined)
+        Change(outcome.toSummary(), joined = outcome.joined + outcome.joinedUnsaved)
     }
 
     /** Follow every public Space of [domain] and join its rooms, and its rooms in no Space. */
     suspend fun addEverything(domain: String): RemoteSpaceResult<AddSummary> = mutating {
         val outcome = it.addEverything(domain)
-        Change(outcome.toSummary(), joined = outcome.joined)
+        Change(outcome.toSummary(), joined = outcome.joined + outcome.joinedUnsaved)
     }
 
     /** Leave one channel and delete its bookmark. */

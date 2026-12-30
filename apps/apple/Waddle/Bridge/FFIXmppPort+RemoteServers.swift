@@ -21,8 +21,8 @@ extension FFIXmppPort {
         return RemoteSpaceImages(avatarURL: avatar, bannerURL: banner)
     }
 
-    func addChannel(_ room: BareJID, name: String?) async throws {
-        try await remote { try await $0.addChannel(roomJid: room.description, name: name) }
+    func addChannel(_ room: BareJID, name: String?) async throws -> RemoteAddOutcome {
+        FFIInbound.addOutcome(try await remote { try await $0.addChannel(roomJid: room.description, name: name) })
     }
 
     func addSpace(_ space: RemoteSpaceAddress, name: String?) async throws -> RemoteAddOutcome {
@@ -147,6 +147,7 @@ extension FFIInbound {
     static func addOutcome(_ outcome: WaddleAddOutcome) -> RemoteAddOutcome {
         RemoteAddOutcome(
             followed: outcome.followed.compactMap { spaceAddress($0) }, joined: outcome.joined.compactMap { bareJID($0) },
+            joinedUnsaved: outcome.joinedUnsaved.compactMap { bareJID($0) },
             failed: outcome.failed.compactMap { bareJID($0) }, otherServer: outcome.otherServer.compactMap { bareJID($0) })
     }
 

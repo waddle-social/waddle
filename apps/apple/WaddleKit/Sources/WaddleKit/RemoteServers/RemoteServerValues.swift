@@ -75,20 +75,31 @@ public struct RemoteServerListing: Hashable, Sendable {
 public struct RemoteAddOutcome: Hashable, Sendable {
     public let followed: [RemoteSpaceAddress]
     public let joined: [BareJID]
+    /// Rooms joined here whose bookmark was not saved, so the account's
+    /// other devices will not list them.
+    public let joinedUnsaved: [BareJID]
     public let failed: [BareJID]
     /// Rooms listed on another server, left alone.
     public let otherServer: [BareJID]
 
-    public init(followed: [RemoteSpaceAddress], joined: [BareJID], failed: [BareJID], otherServer: [BareJID]) {
+    public init(
+        followed: [RemoteSpaceAddress], joined: [BareJID], joinedUnsaved: [BareJID] = [], failed: [BareJID],
+        otherServer: [BareJID]
+    ) {
         self.followed = followed
         self.joined = joined
+        self.joinedUnsaved = joinedUnsaved
         self.failed = failed
         self.otherServer = otherServer
     }
 
     /// One line for the status under the button.
     public var summary: String {
-        var parts = ["Added. \(joined.count) room\(joined.count == 1 ? "" : "s") joined"]
+        let joinedCount = joined.count + joinedUnsaved.count
+        var parts = ["Added. \(joinedCount) room\(joinedCount == 1 ? "" : "s") joined"]
+        if !joinedUnsaved.isEmpty {
+            parts.append("\(joinedUnsaved.count) not saved for your other devices, because your server can't keep them private")
+        }
         if !failed.isEmpty { parts.append("\(failed.count) could not be joined") }
         if !otherServer.isEmpty { parts.append("\(otherServer.count) on another server left alone") }
         return parts.joined(separator: ", ") + ". Each room's own server decides who may join."

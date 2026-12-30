@@ -1463,9 +1463,13 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func registerPushDevice(pushServiceJid: String, appId: String, environment: WaddlePushEnvironment, credentials: WaddlePushDeviceCredentials) async  -> WaddleRegisterDeviceResult?
 
     /**
-     * Add one channel: join it and bookmark it with autojoin.
+     * Add one channel: join it and bookmark it with autojoin. The room
+     * lands in `joined` when the bookmark was saved and in `joined_unsaved`
+     * when it was not (the server does not honour publish-options for
+     * private data, XEP-0223 §6, or the write failed): the room is open on
+     * this device only.
      */
-    func addChannel(roomJid: String, name: String?) async throws
+    func addChannel(roomJid: String, name: String?) async throws  -> WaddleAddOutcome
 
     /**
      * Add everything a server lists: follow every public Space, join the
@@ -4570,9 +4574,13 @@ open func registerPushDevice(pushServiceJid: String, appId: String, environment:
 }
 
     /**
-     * Add one channel: join it and bookmark it with autojoin.
+     * Add one channel: join it and bookmark it with autojoin. The room
+     * lands in `joined` when the bookmark was saved and in `joined_unsaved`
+     * when it was not (the server does not honour publish-options for
+     * private data, XEP-0223 §6, or the write failed): the room is open on
+     * this device only.
      */
-open func addChannel(roomJid: String, name: String?)async throws   {
+open func addChannel(roomJid: String, name: String?)async throws  -> WaddleAddOutcome  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
@@ -4581,10 +4589,10 @@ open func addChannel(roomJid: String, name: String?)async throws   {
                     FfiConverterString.lower(roomJid),FfiConverterOptionString.lower(name)
                 )
             },
-            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
-            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
-            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
-            liftFunc: { $0 },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleAddOutcome_lift,
             errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
@@ -5992,7 +6000,11 @@ public struct WaddleAddOutcome: Equatable, Hashable {
      */
     public var joined: [BareJid]
     /**
-     * Rooms whose join or bookmark failed.
+     * Rooms joined but not bookmarked: other devices will not list them.
+     */
+    public var joinedUnsaved: [BareJid]
+    /**
+     * Rooms whose join could not be sent.
      */
     public var failed: [BareJid]
     /**
@@ -6010,13 +6022,17 @@ public struct WaddleAddOutcome: Equatable, Hashable {
          * Rooms joined and bookmarked with autojoin.
          */joined: [BareJid],
         /**
-         * Rooms whose join or bookmark failed.
+         * Rooms joined but not bookmarked: other devices will not list them.
+         */joinedUnsaved: [BareJid],
+        /**
+         * Rooms whose join could not be sent.
          */failed: [BareJid],
         /**
          * Rooms listed on another server, left alone.
          */otherServer: [BareJid]) {
         self.followed = followed
         self.joined = joined
+        self.joinedUnsaved = joinedUnsaved
         self.failed = failed
         self.otherServer = otherServer
     }
@@ -6039,6 +6055,7 @@ public struct FfiConverterTypeWaddleAddOutcome: FfiConverterRustBuffer {
             try WaddleAddOutcome(
                 followed: FfiConverterSequenceTypeWaddleSpaceAddress.read(from: &buf),
                 joined: FfiConverterSequenceTypeBareJid.read(from: &buf),
+                joinedUnsaved: FfiConverterSequenceTypeBareJid.read(from: &buf),
                 failed: FfiConverterSequenceTypeBareJid.read(from: &buf),
                 otherServer: FfiConverterSequenceTypeBareJid.read(from: &buf)
         )
@@ -6047,6 +6064,7 @@ public struct FfiConverterTypeWaddleAddOutcome: FfiConverterRustBuffer {
     public static func write(_ value: WaddleAddOutcome, into buf: inout [UInt8]) {
         FfiConverterSequenceTypeWaddleSpaceAddress.write(value.followed, into: &buf)
         FfiConverterSequenceTypeBareJid.write(value.joined, into: &buf)
+        FfiConverterSequenceTypeBareJid.write(value.joinedUnsaved, into: &buf)
         FfiConverterSequenceTypeBareJid.write(value.failed, into: &buf)
         FfiConverterSequenceTypeBareJid.write(value.otherServer, into: &buf)
     }
@@ -27519,7 +27537,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_register_push_device() != 54628) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel() != 3688) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_channel() != 18929) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_add_everything() != 64759) {

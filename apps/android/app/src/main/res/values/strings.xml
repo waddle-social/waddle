@@ -693,6 +693,10 @@
         <item quantity="one">Added. %1$d room joined. Each room\'s own server decides who may join.</item>
         <item quantity="other">Added. %1$d rooms joined. Each room\'s own server decides who may join.</item>
     </plurals>
+    <plurals name="browse_change_added_unsaved">
+        <item quantity="one">Added. %1$d room joined, but your server can\'t keep it private for your other devices, so they won\'t list it.</item>
+        <item quantity="other">Added. %1$d rooms joined, %2$d of them not saved: your server can\'t keep them private for your other devices, so they won\'t list them.</item>
+    </plurals>
     <plurals name="browse_change_added_failed">
         <item quantity="one">Added. %1$d room joined, %2$d could not be joined. Each room\'s own server decides who may join.</item>
         <item quantity="other">Added. %1$d rooms joined, %2$d could not be joined. Each room\'s own server decides who may join.</item>
