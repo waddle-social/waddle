@@ -139,3 +139,32 @@ describe("private PEP data and publish-options (XEP-0223)", () => {
     expect(published).toEqual(["status-preference", "story-reads"]);
   });
 });
+
+describe("private bookmarks and publish-options (XEP-0223)", () => {
+  const outcomeBinding = async () => ({ kind: "ok" });
+
+  test("room, membership and DM bookmark writes are refused as an error outcome, never sent", async () => {
+    const sent: string[] = [];
+    const manager = createManager({
+      set_room_notification_mode: async () => { sent.push("room"); return { kind: "ok" }; },
+      set_room_membership: async () => { sent.push("membership"); return { kind: "ok" }; },
+      set_dm_notification_mode: async () => { sent.push("dm"); return { kind: "ok" }; },
+    } as unknown as PubsubWasmClient, false);
+
+    expect(await manager.setRoomNotificationMode({ roomJid: "r@c.test", mode: "always" })).toEqual({ kind: "error" });
+    expect(await manager.setRoomMembership({ roomJid: "r@c.test", membership: "left" as never })).toEqual({ kind: "error" });
+    expect(await manager.setDmNotificationMode({ dmJid: "b@example.com", mode: "never", richPayloadOptIn: false })).toEqual({ kind: "error" });
+    expect(sent).toEqual([]);
+  });
+
+  test("they are sent when the server advertises publish-options", async () => {
+    const manager = createManager({
+      set_room_notification_mode: outcomeBinding,
+      set_room_membership: outcomeBinding,
+      set_dm_notification_mode: outcomeBinding,
+    } as unknown as PubsubWasmClient, true);
+
+    expect(await manager.setRoomNotificationMode({ roomJid: "r@c.test", mode: "always" })).toEqual({ kind: "ok" });
+    expect(await manager.setDmNotificationMode({ dmJid: "b@example.com", mode: "never", richPayloadOptIn: false })).toEqual({ kind: "ok" });
+  });
+});

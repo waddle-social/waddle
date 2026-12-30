@@ -10,6 +10,7 @@ import {
   saveRoomBookmark,
   turnOffRoomBookmarkAutojoin,
 } from "../src/lib/xmpp/room-bookmarks";
+import { PublishOptionsUnsupportedError } from "../src/lib/xmpp/publish-options-support";
 import { withFakeDomParser, withFakeXmlDocument } from "./helpers/disco-xml";
 
 const OWN = "alice@home.test";
@@ -21,6 +22,20 @@ function withXml(run: () => Promise<void>): Promise<void> {
 
 function bookmarkItemsXml(conference: string): string {
   return `<iq type="result"><pubsub xmlns="http://jabber.org/protocol/pubsub"><items node="urn:xmpp:bookmarks:1"><item id="${ROOM}">${conference}</item></items></pubsub></iq>`;
+}
+
+const DISCO_INFO_WITH_PUBLISH_OPTIONS =
+  '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"><feature var="http://jabber.org/protocol/pubsub#publish-options"/></query></iq>';
+
+/** A server that advertises publish-options (XEP-0223), answering everything else as `xmpp` does. */
+function advertising<T extends { send_raw_iq(xml: string): Promise<string> }>(xmpp: T): T {
+  return {
+    ...xmpp,
+    async send_raw_iq(xml: string) {
+      if (xml.includes("http://jabber.org/protocol/disco#info")) return DISCO_INFO_WITH_PUBLISH_OPTIONS;
+      return xmpp.send_raw_iq(xml);
+    },
+  };
 }
 
 function stanzaError(condition: string, errorType = "cancel"): Error {
@@ -82,7 +97,7 @@ describe("XEP-0402 bookmark edits", () => {
           return '<iq type="result"/>';
         },
       };
-      const saved = await saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: false });
+      const saved = await saveRoomBookmark(advertising(xmpp), OWN, { roomJid: ROOM, autojoin: false });
       expect(saved).toEqual({ roomJid: ROOM, name: "Dev", autojoin: false });
       const publish = sent.find((xml) => xml.includes("<publish "));
       expect(publish).toBeDefined();
@@ -102,7 +117,7 @@ describe("XEP-0402 bookmark edits", () => {
           throw stanzaError("precondition-not-met", "cancel");
         },
       };
-      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(BookmarkNodeConfigError);
+      await expect(saveRoomBookmark(advertising(xmpp), OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(BookmarkNodeConfigError);
     });
   });
 
@@ -154,7 +169,7 @@ describe("bookmarks written under another spelling of the room's address", () =>
           return xml.includes('type="get"') ? spellingsXml() : '<iq type="result"/>';
         },
       };
-      await saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: false });
+      await saveRoomBookmark(advertising(xmpp), OWN, { roomJid: ROOM, autojoin: false });
       const publish = sent.find((xml) => xml.includes("<publish "));
       expect(publish).toContain(`<item id="${ROOM}">`);
       // What the other spelling stored is carried over.
@@ -202,7 +217,7 @@ describe("turning autojoin off", () => {
   test("a bookmark that joins at sign-in is rewritten without autojoin, keeping the rest", async () => {
     await withXml(async () => {
       const { sent, xmpp } = bookmarkNode('<conference xmlns="urn:xmpp:bookmarks:1" name="Dev" autojoin="true"><nick>Puck</nick></conference>');
-      expect(await turnOffRoomBookmarkAutojoin(xmpp, OWN, ROOM)).toBe(true);
+      expect(await turnOffRoomBookmarkAutojoin(advertising(xmpp), OWN, ROOM)).toBe(true);
       const publish = sent.find((xml) => xml.includes("<publish "));
       expect(publish).not.toContain("autojoin=");
       expect(publish).toContain('name="Dev"');
@@ -214,9 +229,46 @@ describe("turning autojoin off", () => {
     await withXml(async () => {
       for (const stored of [null, '<conference xmlns="urn:xmpp:bookmarks:1" name="Dev"/>']) {
         const { sent, xmpp } = bookmarkNode(stored);
-        expect(await turnOffRoomBookmarkAutojoin(xmpp, OWN, ROOM)).toBe(false);
+        expect(await turnOffRoomBookmarkAutojoin(advertising(xmpp), OWN, ROOM)).toBe(false);
         expect(sent.some((xml) => xml.includes("<publish "))).toBe(false);
       }
+    });
+  });
+});
+
+describe("private bookmark writes need publish-options (XEP-0223)", () => {
+  test("a server that does not advertise it gets no bookmark, and the caller gets an error to show", async () => {
+    await withXml(async () => {
+      const sent: string[] = [];
+      const xmpp = {
+        async send_raw_iq(xml: string) {
+          sent.push(xml);
+          if (xml.includes("disco#info")) return '<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info"/></iq>';
+          if (xml.includes('type="get"')) throw stanzaError("item-not-found");
+          return '<iq type="result"/>';
+        },
+      };
+      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(PublishOptionsUnsupportedError);
+      expect(sent.some((xml) => xml.includes("<publish "))).toBe(false);
+    });
+  });
+
+  test("a failed capability query refuses the write, and the next write asks again", async () => {
+    await withXml(async () => {
+      let asked = 0;
+      const xmpp = {
+        async send_raw_iq(xml: string) {
+          if (xml.includes("disco#info")) {
+            asked += 1;
+            throw stanzaError("service-unavailable");
+          }
+          if (xml.includes('type="get"')) throw stanzaError("item-not-found");
+          return '<iq type="result"/>';
+        },
+      };
+      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(PublishOptionsUnsupportedError);
+      await expect(saveRoomBookmark(xmpp, OWN, { roomJid: ROOM, autojoin: true })).rejects.toBeInstanceOf(PublishOptionsUnsupportedError);
+      expect(asked).toBe(2);
     });
   });
 });
