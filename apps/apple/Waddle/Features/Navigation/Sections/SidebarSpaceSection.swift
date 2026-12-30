@@ -291,6 +291,8 @@ struct SpaceCategoryTitle: View {
                 .font(.system(.caption2, design: .monospaced))
                 .foregroundStyle(Theme.Colors.fgMuted)
                 .monospacedDigit()
+                // The name and the rule give way before the count does.
+                .fixedSize()
         }
     }
 }
