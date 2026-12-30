@@ -81,6 +81,9 @@ final class TimelineWindowModel {
     private static let maxLandingAttempts = 5
     /// Follows repeated because the last one came to rest just short of the end.
     @ObservationIgnored private var shortFollows = 0
+    /// Drift follows since the last fill step that added rows. Unlike `shortFollows` an on-screen
+    /// report does not reset it, so a layout that drifts after every follow cannot spin.
+    @ObservationIgnored private var driftFollows = 0
     /// The keyboard-selected row as of the last update. Live mode starts over with the newest
     /// rows only, which would drop an older selection and make the keyboard pick another row.
     @ObservationIgnored private var keyboardSelection: String?
@@ -333,6 +336,7 @@ final class TimelineWindowModel {
             followAgainAfterDrift()
             return
         }
+        driftFollows = 0
         projection.fill(in: window.range, index: index)
         schedule(.follow(animated: false))
         invalidation += 1
@@ -342,7 +346,8 @@ final class TimelineWindowModel {
     /// at rest with the marker on screen. SwiftUI can skip that onChange when the geometry report
     /// that makes the list fillable arrives in the same update, and nothing would ask again.
     /// Ask from the model too, on a later main-queue turn and only for the projection that is
-    /// current now; whichever request comes second finds the range changed and is ignored.
+    /// current now. If the view's own request ran first, the range has changed and this one is
+    /// ignored; the view's request takes no range, so it can still run after this one.
     private func requestFillStep() {
         guard canFillLive, let revision else { return }
         let range = projection.range
@@ -355,12 +360,16 @@ final class TimelineWindowModel {
     /// when the step runs, and the sample before it had the marker on screen, the list came to
     /// rest a little short of the end after the follow (a layout settling after rows were added
     /// above). Nothing else would resume the fill, so follow again, as a finished follow does.
-    /// A reader who has scrolled away reports a far sample first and is left alone.
+    /// A reader who has scrolled away reports a far sample first and is left alone; one who drifts
+    /// slowly through the near band can still be followed, at most `maxLandingAttempts` times
+    /// per fill step.
     private func followAgainAfterDrift() {
         guard mode == .live, liveEndsReady, projection.range.lowerBound > window.range.lowerBound,
               let sample = liveMarkerSample, sample.near, !sample.onScreen,
-              liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts else { return }
+              liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts,
+              driftFollows < Self.maxLandingAttempts else { return }
         shortFollows += 1
+        driftFollows += 1
         schedule(.follow(animated: false))
         invalidation += 1
     }
