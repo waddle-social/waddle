@@ -260,6 +260,43 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange.upperBound, rendered.upperBound)
     }
 
+    func testFillFollowsAgainWhenTheMarkerDriftsOffScreenBeforeTheStepRuns() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+
+        // The step was requested with the marker on screen; the layout then settled and the
+        // marker is just off screen when the step runs, so nothing would resume the fill.
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        XCTAssertNil(model.scroll)
+        advance(model, in: timeline)
+        XCTAssertEqual(model.renderedRange, rendered)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+
+        let follow = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(follow))
+        reportLiveMarker(model, near: true)
+        model.endScrolling(follow)
+        XCTAssertNil(model.scroll)
+        advance(model, in: timeline)
+        XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
+    }
+
+    func testFillDoesNotFollowAReaderWhoNudgesAwayAfterTheStepRan() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+        advance(model, in: timeline)
+        try finishScroll(model)
+        let filled = model.renderedRange
+        XCTAssertEqual(filled.lowerBound, rendered.lowerBound - 5)
+
+        // No step is waiting, so a marker that moves off screen now is the reader's doing.
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, filled)
+    }
+
     func testFillIgnoresAStaleRangeOrPublicationAndUsesTheNewestWindow() throws {
         let (timeline, model) = makeTimeline()
         try finishScroll(model)

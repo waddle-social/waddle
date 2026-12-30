@@ -67,6 +67,10 @@ final class TimelineWindowModel {
     /// also during a scroll. A marker that does not move reports nothing, so whatever needs
     /// to know where it is after a scroll reads this instead of waiting for a report.
     @ObservationIgnored private var liveMarkerSample: (onScreen: Bool, near: Bool)?
+    /// The sample before the latest one. A fill step that finds the marker just off screen may
+    /// follow again only if the marker was on screen right before: the list drifted after the
+    /// app's own follow. A reader who scrolled away reports a far sample first.
+    @ObservationIgnored private var liveMarkerBefore: (onScreen: Bool, near: Bool)?
     /// Set on entering live mode until the list has come to rest at the live edge. A plain
     /// stack is first laid out from its top, where the older end would look "reached".
     @ObservationIgnored private var landingAttempts: Int?
@@ -266,6 +270,7 @@ final class TimelineWindowModel {
 
     func liveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String? = nil) {
         guard mode == .live else { return }
+        liveMarkerBefore = liveMarkerSample
         liveMarkerSample = (onScreen, near)
         if onScreen || !near { shortFollows = 0 }
         // Acted on now if nothing is moving the list, else when that scroll ends.
@@ -322,11 +327,28 @@ final class TimelineWindowModel {
     }
 
     func advanceLiveFill(range: Range<Int>, revision: UInt64) {
-        guard canFillLive, !resolving,
-              range == projection.range, revision == self.revision, let index = previousIndex else { return }
+        guard !resolving, range == projection.range, revision == self.revision, let index = previousIndex else { return }
+        guard canFillLive else {
+            followAgainAfterDrift()
+            return
+        }
         projection.fill(in: window.range, index: index)
         schedule(.follow(animated: false))
         invalidation += 1
+    }
+
+    /// A fill step is requested while the marker is on screen. If the marker is just off screen
+    /// when the step runs, and the sample before it had the marker on screen, the list came to
+    /// rest a little short of the end after the follow (a layout settling after rows were added
+    /// above). Nothing else would resume the fill, so follow again, as a finished follow does.
+    /// A reader who has scrolled away reports a far sample first and is left alone.
+    private func followAgainAfterDrift() {
+        guard mode == .live, liveEndsReady, projection.range.lowerBound > window.range.lowerBound,
+              let sample = liveMarkerSample, sample.near, !sample.onScreen,
+              liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts else { return }
+        shortFollows += 1
+        schedule(.follow(animated: false))
+        scrollUpdate += 1
     }
 
     func setAtLiveEdge(_ atLiveEdge: Bool) {
