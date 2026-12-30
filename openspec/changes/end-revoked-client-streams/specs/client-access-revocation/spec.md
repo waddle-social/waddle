@@ -88,4 +88,4 @@ Ending streams SHALL use the replicas' existing poll of the tenant database ledg
 
 #### Scenario: Idle
 - **WHEN** nothing is pending
-- **THEN** the per-poll work is unchanged
+- **THEN** a poll reads only the indexed request selects and writes nothing

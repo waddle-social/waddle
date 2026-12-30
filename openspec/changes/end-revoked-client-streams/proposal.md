@@ -29,6 +29,6 @@ None. No capability specs exist in `openspec/specs/` yet.
 - `waddle-sm`: `resume_in_write` and `replace_session` gain the context assertions.
 - `waddle-xmpp`: the connection registry must expose each binding's auth context; a new stream-end origin that yields `<not-authorized/>`.
 - `waddle-tenancy`: schema 21 to 22, baseline, fixture, migration. Rollout is irreversible per tenant (design.md).
-- Docs: `docs/operations/server-metrics.md`, `docs/operations/account-retirement.md`, ADR-0022 version table, `docs/xep-conformance-audit.md`.
+- Docs: `docs/operations/tenant-calls.md` (v22), `docs/operations/server-metrics.md`, `docs/operations/account-retirement.md`, ADR-0022 version table, `docs/xep-conformance-audit.md`.
 - No wire-format change beyond the stream and bind errors named in the spec. No new namespace.
 - Depends on the revoked-grant fix (#3762, now in main).
