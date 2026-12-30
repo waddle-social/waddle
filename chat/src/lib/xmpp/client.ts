@@ -879,6 +879,7 @@ export class BrowserXmppClient {
     this.pubsub = new PubsubManager({
       sessionJid: () => this.session.jid,
       requireConnectedXmpp: () => this.requireConnectedXmpp(),
+      supportsPublishOptions: async () => this.supportsMdsPublishOptions(await this.requireConnectedXmpp()),
     });
     this.vcard = new VCardManager({
       requireConnectedXmpp: () => this.requireConnectedXmpp(),
@@ -1825,6 +1826,9 @@ export class BrowserXmppClient {
     const joinedRooms = [...this.joinedMucs.keys()];
     this.stopSelfPing();
     this.connected = false;
+    // The capability answer belongs to one connection: a reconnect may reach a
+    // server that now advertises (or no longer advertises) publish-options.
+    this.mdsPublishOptionsSupport = null;
     this.connectPromise = null;
     this.currentRoom = null;
     this.roomSwitchPromise = null;
@@ -2842,11 +2846,18 @@ export class BrowserXmppClient {
 
   private supportsMdsPublishOptions(xmpp: XmppClientInstance): Promise<boolean> {
     if (typeof xmpp.supports_mds_publish_options !== "function") return Promise.resolve(false);
-    this.mdsPublishOptionsSupport ??= xmpp
+    if (this.mdsPublishOptionsSupport) return this.mdsPublishOptionsSupport;
+    // Only a definite answer is kept: a failed check must not refuse private
+    // writes for the rest of the connection.
+    const check = xmpp
       .supports_mds_publish_options()
       .then(Boolean)
-      .catch(() => false);
-    return this.mdsPublishOptionsSupport;
+      .catch(() => {
+        this.mdsPublishOptionsSupport = null;
+        return false;
+      });
+    this.mdsPublishOptionsSupport = check;
+    return check;
   }
 
   /**

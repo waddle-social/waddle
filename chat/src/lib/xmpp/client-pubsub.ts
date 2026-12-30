@@ -251,10 +251,23 @@ type PubsubManagerDeps = {
   /** The session's account JID (bare form used for pubsub item ids). */
   sessionJid: () => string;
   requireConnectedXmpp: () => Promise<PubsubWasmClient>;
+  /**
+   * Whether the account's server advertises pubsub#publish-options.
+   * XEP-0223: private data goes into PEP only where the restrictive
+   * options are known to be honoured.
+   */
+  supportsPublishOptions: () => Promise<boolean>;
 };
 
 export class PubsubManager {
   constructor(private readonly deps: PubsubManagerDeps) {}
+
+  /** Refuse to store private data on a server that may ignore publish-options (XEP-0223). */
+  private async requirePublishOptions(): Promise<void> {
+    if (!(await this.deps.supportsPublishOptions())) {
+      throw new Error("The server does not advertise publish-options; private data is not stored on it.");
+    }
+  }
 
   private selfBare(): string {
     return barePeerJid(this.deps.sessionJid());
@@ -474,6 +487,7 @@ export class PubsubManager {
    */
   async publishStoryReads(reads: StoryReads): Promise<StoryReads> {
     const xmpp = await this.deps.requireConnectedXmpp();
+    await this.requirePublishOptions();
     const result = await xmpp.story_reads_publish?.(storyReadsToWasm(reads));
     return storyReadsFromWasm(result);
   }
@@ -486,6 +500,7 @@ export class PubsubManager {
    */
   async publishStatusPreference(pref: StatusPreferenceWire): Promise<void> {
     const xmpp = await this.deps.requireConnectedXmpp();
+    await this.requirePublishOptions();
     await xmpp.status_preference_publish?.(pref);
   }
 

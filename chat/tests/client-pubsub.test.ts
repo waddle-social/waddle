@@ -16,8 +16,9 @@ import { withFakeDomParser } from "./helpers/disco-xml";
 
 const SELF = "alice@example.com";
 
-function createManager(xmpp: PubsubWasmClient) {
+function createManager(xmpp: PubsubWasmClient, supportsPublishOptions = true) {
   return new PubsubManager({
+    supportsPublishOptions: async () => supportsPublishOptions,
     sessionJid: () => SELF,
     requireConnectedXmpp: async () => xmpp,
   });
@@ -110,5 +111,31 @@ describe("PubsubManager XEP-0492 notification modes", () => {
       },
     });
     expect(await manager.fetchUserBookmarks()).toEqual([]);
+  });
+});
+
+describe("private PEP data and publish-options (XEP-0223)", () => {
+  test("story read state and the status preference are not published to a server without publish-options", async () => {
+    const published: string[] = [];
+    const manager = createManager({
+      story_reads_publish: async () => { published.push("story-reads"); return { entries: [] }; },
+      status_preference_publish: async () => { published.push("status-preference"); },
+    } as unknown as PubsubWasmClient, false);
+
+    await expect(manager.publishStoryReads({ entries: [] } as never)).rejects.toThrow(/publish-options/);
+    await expect(manager.publishStatusPreference({ mode: "automatic" } as never)).rejects.toThrow(/publish-options/);
+    expect(published).toEqual([]);
+  });
+
+  test("they are published when the server advertises it", async () => {
+    const published: string[] = [];
+    const manager = createManager({
+      story_reads_publish: async () => { published.push("story-reads"); return { entries: [] }; },
+      status_preference_publish: async () => { published.push("status-preference"); },
+    } as unknown as PubsubWasmClient, true);
+
+    await manager.publishStatusPreference({ mode: "automatic" } as never);
+    await manager.publishStoryReads({ entries: [] });
+    expect(published).toEqual(["status-preference", "story-reads"]);
   });
 });
