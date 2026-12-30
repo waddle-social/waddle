@@ -201,7 +201,6 @@ pub(crate) fn map_stories_reply(
 
 // ── Read state ───────────────────────────────────────────────────────────────
 
-/// Parse FFI read entries into the typed read state.
 /// The body of [`WaddleClient::publish_story_reads`], over any driver so that
 /// a test sees the IQs it sends.
 pub(crate) async fn publish_story_reads_with<C: CommandDriver>(
@@ -213,6 +212,7 @@ pub(crate) async fn publish_story_reads_with<C: CommandDriver>(
     publish_private_pep(driver, account, iq).await
 }
 
+/// Parse FFI read entries into the typed read state.
 pub(crate) fn story_reads_from_ffi(reads: Vec<WaddleStoryRead>) -> Result<StoryReads, WaddleError> {
     let mut typed = StoryReads::default();
     for read in reads {

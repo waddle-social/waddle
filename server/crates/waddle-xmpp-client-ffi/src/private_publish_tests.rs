@@ -1,5 +1,5 @@
-//! The status preference and story reads are private PEP data: each verb's
-//! own body must probe the account for publish-options before it publishes,
+//! The status preference and story reads are private PEP data: the body each
+//! public verb delegates to must probe the account for publish-options before it publishes,
 //! and publish nothing where the probe says no.
 
 use crate::messaging_verbs::publish_options_gate_tests::{
@@ -19,7 +19,10 @@ async fn the_status_preference_is_published_after_probing_the_account() {
         .await
         .expect("published");
 
-    assert_probed_account_then_published(&driver.sent());
+    assert_probed_account_then_published(
+        &driver.sent(),
+        waddle_xmpp_core::waddle_status_preference::PEP_NODE_WADDLE_STATUS_PREFERENCE,
+    );
 }
 
 #[tokio::test]
@@ -42,7 +45,10 @@ async fn story_reads_are_published_after_probing_the_account() {
         .await
         .expect("published");
 
-    assert_probed_account_then_published(&driver.sent());
+    assert_probed_account_then_published(
+        &driver.sent(),
+        waddle_xmpp_core::waddle_story_reads::PEP_NODE_WADDLE_STORY_READS,
+    );
 }
 
 #[tokio::test]

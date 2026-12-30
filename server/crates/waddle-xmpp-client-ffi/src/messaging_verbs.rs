@@ -584,9 +584,10 @@ impl WaddleClient {
 /// the account's server honours `pubsub#publish-options`: otherwise the node
 /// can be created with the PEP default `presence` access and leak to
 /// contacts (XEP-0163 §5 makes `presence` the PEP default; XEP-0223 §6
-/// forbids storing private data without publish-options). Each private
-/// publish verb sends through this function, and its test drives the verb's
-/// own body against a recording driver.
+/// forbids storing private data without publish-options). The status
+/// preference and story-read verbs publish through this function; their
+/// tests drive the `_with` bodies they delegate to against a recording
+/// driver.
 ///
 /// The probe goes to the account's own bare JID, as XEP-0163 §6.1 (account
 /// owner service discovery) requires, and the account is the service that
@@ -770,24 +771,41 @@ pub(crate) mod publish_options_gate_tests {
 
     /// The probe goes to the account, as a disco#info `get`, before the
     /// publish; returns the IQs in the order sent.
-    pub(crate) fn assert_probed_account_then_published(sent: &[Element]) {
+    pub(crate) fn assert_probed_account_then_published(sent: &[Element], node: &str) {
         assert_eq!(sent.len(), 2, "one probe, one publish");
         assert_eq!(sent[0].attr("type"), Some("get"));
         assert_eq!(sent[0].attr("to"), Some("alice@example.com"));
         assert!(sent[0].get_child("query", DISCO_INFO_NS).is_some());
-        assert!(sent[1].get_child("query", DISCO_INFO_NS).is_none());
+        assert_eq!(sent[1].attr("type"), Some("set"));
+        let pubsub = sent[1]
+            .get_child("pubsub", "http://jabber.org/protocol/pubsub")
+            .expect("a pubsub publish");
+        let publish = pubsub.get_child("publish", "http://jabber.org/protocol/pubsub");
+        assert_eq!(publish.and_then(|p| p.attr("node")), Some(node));
+        assert!(
+            pubsub
+                .get_child("publish-options", "http://jabber.org/protocol/pubsub")
+                .is_some(),
+            "the publish carries its publish-options"
+        );
     }
 
     #[tokio::test]
     async fn a_publish_asks_the_account_first_and_is_sent_where_supported() {
         let driver = RecordingDriver::new(Some(supporting_probe()));
-        let publish = Element::builder("iq", "jabber:client").build();
+        let publish = waddle_xmpp_client::story_reads::build_story_reads_publish_iq(
+            "p1",
+            &waddle_xmpp_core::waddle_story_reads::StoryReads::default(),
+        );
 
         publish_private_pep(&driver, &account(), publish)
             .await
             .expect("published");
 
-        assert_probed_account_then_published(&driver.sent());
+        assert_probed_account_then_published(
+            &driver.sent(),
+            waddle_xmpp_core::waddle_story_reads::PEP_NODE_WADDLE_STORY_READS,
+        );
     }
 
     #[tokio::test]
