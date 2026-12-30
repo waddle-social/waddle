@@ -15,7 +15,7 @@ use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
 
-use waddle_xmpp_client::discovery::DiscoveryExt;
+use waddle_xmpp_client::discovery::{DiscoInfoResult, DiscoveryExt};
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::mds::{
     build_mds_catchup_iq, build_mds_publish_iq, build_mds_subscribe_iq, parse_mds_catchup_result,
@@ -583,22 +583,20 @@ impl WaddleClient {
 /// PEP default `presence` access and leak to contacts. Fails with
 /// `feature-not-implemented` when the feature is not advertised, and
 /// with the transport error when the probe itself fails; nothing is
-/// cached, so a reconnect to another server is re-checked.
+/// cached (each publish probes afresh), so a reconnect to another server is
+/// re-checked.
 pub(crate) async fn require_publish_options(
     account_jid: &str,
     handle: &ClientHandle,
 ) -> Result<(), WaddleError> {
     let domain = jid_domain(account_jid);
-    let info = handle
-        .discover_info(domain, None)
-        .await
-        .map_err(|e| client_error_to_waddle(&e))?;
-    publish_options_gate(info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS_FEATURE))
+    publish_options_gate(handle.discover_info(domain, None).await)
 }
 
 /// The refusal for a server that does not advertise publish-options.
-fn publish_options_gate(advertised: bool) -> Result<(), WaddleError> {
-    if advertised {
+fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), WaddleError> {
+    let info = probe.map_err(|e| client_error_to_waddle(&e))?;
+    if info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS_FEATURE) {
         Ok(())
     } else {
         Err(WaddleError::Stanza {
@@ -612,15 +610,42 @@ fn publish_options_gate(advertised: bool) -> Result<(), WaddleError> {
 mod publish_options_gate_tests {
     use super::*;
 
+    fn info(features: &[&str]) -> DiscoInfoResult {
+        DiscoInfoResult {
+            jid: "example.com".to_owned(),
+            node: None,
+            identities: vec![],
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            forms: vec![],
+        }
+    }
+
     #[test]
-    fn private_pep_publishes_need_the_feature_advertised() {
-        assert_eq!(publish_options_gate(true), Ok(()));
+    fn an_advertising_server_is_accepted() {
         assert_eq!(
-            publish_options_gate(false),
+            publish_options_gate(Ok(info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE]))),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_server_without_the_feature_is_refused() {
+        assert_eq!(
+            publish_options_gate(Ok(info(&["urn:xmpp:mam:2"]))),
             Err(WaddleError::Stanza {
                 condition: "feature-not-implemented".to_owned(),
                 text: Some("server does not advertise pubsub#publish-options".to_owned()),
             })
+        );
+    }
+
+    /// A probe that fails must not read as support: the publish is refused
+    /// and the caller sees the transport error.
+    #[test]
+    fn a_failed_probe_refuses_the_publish() {
+        assert_eq!(
+            publish_options_gate(Err(ClientError::Disconnected)),
+            Err(WaddleError::NotConnected)
         );
     }
 }
