@@ -282,35 +282,53 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
     }
 
-    func testFillDoesNotFollowWhileTheReaderIsDraggingOrCoasting() throws {
+    func testFillPausesForAReaderWhoScrolledAndResumesOnceTheMarkerIsBackOnScreen() throws {
         let (timeline, model) = makeTimeline()
         try finishScroll(model)
         let rendered = model.renderedRange
 
-        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        // The reader touches the list and the marker ends just off screen.
         model.userScroll(true)
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
         advance(model, in: timeline)
         XCTAssertNil(model.scroll)
         XCTAssertEqual(model.renderedRange, rendered)
 
+        // Letting go does not pull them down either: the fill waits for the marker.
         model.userScroll(false)
+        advance(model, in: timeline)
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, rendered)
+
+        // Back on screen, the fill resumes, and a later drift is followed again.
+        model.liveMarker(onScreen: true, near: true, generation: model.completedScrollGeneration)
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
         advance(model, in: timeline)
         XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
     }
 
-    func testFillDoesNotFollowAReaderWhoNudgesAwayAfterTheStepRan() throws {
-        let (timeline, model) = makeTimeline()
+    func testAReaderWhoNudgesAwayAfterTheStepWasQueuedIsNotFollowed() async throws {
+        let (_, model) = makeTimeline()
         try finishScroll(model)
-        let rendered = model.renderedRange
-        advance(model, in: timeline)
-        try finishScroll(model)
-        let filled = model.renderedRange
-        XCTAssertEqual(filled.lowerBound, rendered.lowerBound - 5)
-
-        // No step is waiting, so a marker that moves off screen now is the reader's doing.
+        // The model queued the next step with the marker on screen. Before it runs the reader
+        // drags the list and the marker slips just off screen.
+        model.userScroll(true)
         model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        let rendered = model.renderedRange
+
+        for _ in 0..<5 { await Task.yield() }
         XCTAssertNil(model.scroll)
-        XCTAssertEqual(model.renderedRange, filled)
+        XCTAssertEqual(model.renderedRange, rendered)
+    }
+
+    func testALandingRetryDoesNotPullADraggingReaderDown() throws {
+        let (_, model) = makeTimeline()
+        let follow = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(follow))
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        model.userScroll(true)
+        model.endScrolling(follow)
+        XCTAssertNil(model.scroll)
     }
 
     func testModelAsksForTheNextFillStepOnceTheListIsAtRestWithTheMarkerOnScreen() async throws {

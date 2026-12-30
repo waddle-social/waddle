@@ -84,9 +84,12 @@ final class TimelineWindowModel {
     /// Drift follows since the last fill step that added rows. Unlike `shortFollows` an on-screen
     /// report does not reset it, so a layout that drifts after every follow cannot spin.
     @ObservationIgnored private var driftFollows = 0
-    /// The reader's finger is down or the list is coasting from a flick. The drift follow would
-    /// pull them back down, so it waits; a scroll the app started does not count.
+    /// The reader's finger is down or the list is coasting from a flick. A scroll the app started
+    /// does not count.
     @ObservationIgnored private var isUserScrolling = false
+    /// The reader has scrolled since the marker was last seen on screen, so a marker that is now
+    /// just off screen is where they left it, not where the layout drifted to.
+    @ObservationIgnored private var userScrolledSinceMarkerOnScreen = false
     /// The keyboard-selected row as of the last update. Live mode starts over with the newest
     /// rows only, which would drop an older selection and make the keyboard pick another row.
     @ObservationIgnored private var keyboardSelection: String?
@@ -279,6 +282,7 @@ final class TimelineWindowModel {
         liveMarkerBefore = liveMarkerSample
         liveMarkerSample = (onScreen, near)
         if onScreen || !near { shortFollows = 0 }
+        if onScreen { userScrolledSinceMarkerOnScreen = false }
         // Acted on now if nothing is moving the list, else when that scroll ends.
         guard !isScrollPending else { return }
         applyLiveMarker(onScreen: onScreen, near: near, generation: completedScrollGeneration, focused: focused)
@@ -359,19 +363,25 @@ final class TimelineWindowModel {
         }
     }
 
+    /// Fed from the scroll phase while the reader drags or coasts (iOS 18 and macOS 15 and later;
+    /// earlier releases never call it).
+    func userScroll(_ active: Bool) {
+        isUserScrolling = active
+        if active { userScrolledSinceMarkerOnScreen = true }
+    }
+
     /// A fill step is requested while the marker is on screen. If the marker is just off screen
     /// when the step runs, and the sample before it had the marker on screen, the list came to
     /// rest a little short of the end after the follow (a layout settling after rows were added
     /// above). Nothing else would resume the fill, so follow again, as a finished follow does.
-    /// A reader who has scrolled away reports a far sample first and is left alone; one who drifts
-    /// slowly through the near band can still be followed, at most `maxLandingAttempts` times
+    /// A reader who has scrolled away reports a far sample first and is left alone. One who has
+    /// scrolled at all since the marker was on screen is left alone too, and the fill pauses
+    /// until the marker is back on screen. Without the scroll phase there is no telling a small
+    /// nudge from a drift, so such a reader can be followed, at most `maxLandingAttempts` times
     /// per fill step.
-    func userScroll(_ active: Bool) {
-        isUserScrolling = active
-    }
-
     private func followAgainAfterDrift() {
-        guard mode == .live, !isUserScrolling, liveEndsReady, projection.range.lowerBound > window.range.lowerBound,
+        guard mode == .live, !userScrolledSinceMarkerOnScreen, liveEndsReady,
+              projection.range.lowerBound > window.range.lowerBound,
               let sample = liveMarkerSample, sample.near, !sample.onScreen,
               liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts,
               driftFollows < Self.maxLandingAttempts else { return }
@@ -597,7 +607,7 @@ final class TimelineWindowModel {
         // With the Xcode 26.1 SDK a follow made right after rows were added above can rest a
         // little short of the end. The fill needs the end itself on screen, so follow again.
         if mode == .live, finished.destination == .follow(animated: false), !isScrollPending, landingAttempts == nil,
-           let sample = liveMarkerSample, sample.near, !sample.onScreen, shortFollows < Self.maxLandingAttempts {
+           !isUserScrolling, let sample = liveMarkerSample, sample.near, !sample.onScreen, shortFollows < Self.maxLandingAttempts {
             shortFollows += 1
             schedule(.follow(animated: false))
         }
