@@ -297,6 +297,17 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange, filled)
     }
 
+    func testModelAsksForTheNextFillStepOnceTheListIsAtRestWithTheMarkerOnScreen() async throws {
+        let (_, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+
+        // No view asks for the step here: the model does, on a later turn.
+        for _ in 0..<5 { await Task.yield() }
+        XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
+        XCTAssertEqual(model.renderedRange.upperBound, rendered.upperBound)
+    }
+
     func testFillIgnoresAStaleRangeOrPublicationAndUsesTheNewestWindow() throws {
         let (timeline, model) = makeTimeline()
         try finishScroll(model)
