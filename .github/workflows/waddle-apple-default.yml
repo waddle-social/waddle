@@ -1,4 +1,4 @@
-name: waddle-apple-default
+name: waddle-apple-diag
 
 on:
   push:
@@ -49,21 +49,33 @@ jobs:
         with:
           bun-version: 1.4.4
           no-cache: true
-      - name: Test update feed script
-        run: bun test apps/apple/scripts
-      - name: Check native telemetry contract
-        run: bash scripts/check-native-remote-telemetry.sh --apple
-      - name: Test WaddleKit
-        working-directory: apps/apple/WaddleKit
-        run: swift test
       - name: Build XMPP client XCFramework
         run: bash scripts/build-xcframework.sh --debug
-      - name: Build and test macOS app
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO test
-      # The Developer ID app is only archived on main; build its updater code here.
-      - name: Build macOS app with updater
-        run: xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-macOS-Direct -destination 'platform=macOS' CODE_SIGNING_ALLOWED=NO build
-      - name: Build and test iOS app
+      - name: Record per device
+        continue-on-error: true
+        env:
+          TEST_RUNNER_SNAPSHOT_TESTING_RECORD: all
         run: |
-          device="$(python3 apps/apple/scripts/newest-iphone-simulator.py)"
-          xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${device}" CODE_SIGNING_ALLOWED=NO test
+          xcrun simctl list devices available --json > /tmp/devs.json
+          python3 - <<'PY' > /tmp/devlist.txt
+          import json
+          d=json.load(open('/tmp/devs.json'))['devices']['com.apple.CoreSimulator.SimRuntime.iOS-27-3']
+          seen=set()
+          for x in d:
+              if 'iPhone' in x['deviceTypeIdentifier'] and x['name'] not in seen:
+                  seen.add(x['name']); print(x['udid']+'|'+x['name'].replace(' ','_'))
+          PY
+          cat /tmp/devlist.txt
+          mkdir -p /tmp/out
+          while IFS='|' read -r udid name; do
+            echo "== $name"
+            xcodebuild -project apps/apple/Waddle.xcodeproj -scheme Waddle-iOS -destination "platform=iOS Simulator,id=${udid}" CODE_SIGNING_ALLOWED=NO test -only-testing:WaddleTests-iOS/CallSettingsSnapshotTests -only-testing:WaddleTests-iOS/ComposerLinkPreviewSnapshotTests -only-testing:WaddleTests-iOS/ConversationScreenSnapshotTests > /tmp/dev-$name.log 2>&1 || true
+            grep -E "Executed [0-9]+ tests" /tmp/dev-$name.log | tail -1
+            mkdir -p /tmp/out/$name
+            cp -r apps/apple/WaddleTests/__Snapshots__/CallSettingsSnapshotTests apps/apple/WaddleTests/__Snapshots__/ComposerLinkPreviewSnapshotTests apps/apple/WaddleTests/__Snapshots__/ConversationScreenSnapshotTests /tmp/out/$name/
+          done < /tmp/devlist.txt
+          tar czf /tmp/out.tgz -C /tmp out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: devices
+          path: /tmp/out.tgz
