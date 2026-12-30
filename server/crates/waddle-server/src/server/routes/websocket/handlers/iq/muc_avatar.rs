@@ -198,7 +198,12 @@ async fn notify_configuration_changed(state: &WebSocketState, room_jid: &BareJid
     let codes = [MucConfigStatusCode::NonPrivacyConfigurationChange];
     for occupant in snapshot.room.occupants.values() {
         for recipient in snapshot.room.occupant_sessions(&occupant.nick) {
-            let message = build_config_change_message(room_jid, &recipient, &codes);
+            let message = build_config_change_message(
+                room_jid,
+                &recipient,
+                &codes,
+                &state.deps.occupant_id_secret,
+            );
             let _ = state
                 .deps
                 .protocol

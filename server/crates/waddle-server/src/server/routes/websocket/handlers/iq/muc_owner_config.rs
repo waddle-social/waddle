@@ -1337,6 +1337,7 @@ async fn drain_or_broadcast_config_change(
                 room_jid,
                 &recipient_jid,
                 status_codes,
+                &state.deps.occupant_id_secret,
             );
             crate::server::routes::websocket::handlers::presence::route_room_presence_to_occupant(
                 state,
