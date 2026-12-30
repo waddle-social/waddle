@@ -348,7 +348,7 @@ final class TimelineWindowModel {
               liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts else { return }
         shortFollows += 1
         schedule(.follow(animated: false))
-        scrollUpdate += 1
+        invalidation += 1
     }
 
     func setAtLiveEdge(_ atLiveEdge: Bool) {
