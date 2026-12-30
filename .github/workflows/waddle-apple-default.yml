@@ -59,11 +59,11 @@ jobs:
           xcrun simctl list devices available --json > /tmp/devs.json
           python3 - <<'PY' > /tmp/devlist.txt
           import json
-          d=json.load(open('/tmp/devs.json'))['devices']['com.apple.CoreSimulator.SimRuntime.iOS-27-3']
-          seen=set()
-          for x in d:
-              if 'iPhone' in x['deviceTypeIdentifier'] and x['name'] not in seen:
-                  seen.add(x['name']); print(x['udid']+'|'+x['name'].replace(' ','_'))
+          D=json.load(open('/tmp/devs.json'))['devices']
+          for rt in ['iOS-27-0','iOS-27-1','iOS-27-2']:
+              for x in D['com.apple.CoreSimulator.SimRuntime.'+rt]:
+                  if 'iPhone' in x['deviceTypeIdentifier']:
+                      print(x['udid']+'|'+rt); break
           PY
           cat /tmp/devlist.txt
           mkdir -p /tmp/out
