@@ -310,6 +310,7 @@ final class TimelineWindowModel {
             schedule(.follow(animated: false))
             invalidation += 1
         }
+        requestFillStep()
     }
 
     func estimateFirstPaint(viewport: Double, height: Double, count: Int) {
@@ -335,6 +336,19 @@ final class TimelineWindowModel {
         projection.fill(in: window.range, index: index)
         schedule(.follow(animated: false))
         invalidation += 1
+    }
+
+    /// The fill is normally driven by the view, which asks for a step when its body sees the list
+    /// at rest with the marker on screen. SwiftUI can skip that onChange when the geometry report
+    /// that makes the list fillable arrives in the same update, and nothing would ask again.
+    /// Ask from the model too, on a later main-queue turn and only for the projection that is
+    /// current now; whichever request comes second finds the range changed and is ignored.
+    private func requestFillStep() {
+        guard canFillLive, let revision else { return }
+        let range = projection.range
+        Task { @MainActor [weak self] in
+            self?.advanceLiveFill(range: range, revision: revision)
+        }
     }
 
     /// A fill step is requested while the marker is on screen. If the marker is just off screen
@@ -577,6 +591,7 @@ final class TimelineWindowModel {
             )
         }
         if mode == .live { scrollUpdate += 1 } else { invalidation += 1 }
+        requestFillStep()
     }
 
     private func hasScroll(where matches: (Scroll.Destination) -> Bool) -> Bool {
