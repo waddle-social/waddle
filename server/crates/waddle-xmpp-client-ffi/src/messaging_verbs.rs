@@ -576,3 +576,51 @@ impl WaddleClient {
             .await
     }
 }
+
+/// XEP-0223 §4: private PEP data (status preference, story reads) must
+/// only be published where the account server honours
+/// `pubsub#publish-options`, otherwise the node can be created with the
+/// PEP default `presence` access and leak to contacts. Fails with
+/// `feature-not-implemented` when the feature is not advertised, and
+/// with the transport error when the probe itself fails; nothing is
+/// cached, so a reconnect to another server is re-checked.
+pub(crate) async fn require_publish_options(
+    account_jid: &str,
+    handle: &ClientHandle,
+) -> Result<(), WaddleError> {
+    let domain = jid_domain(account_jid);
+    let info = handle
+        .discover_info(domain, None)
+        .await
+        .map_err(|e| client_error_to_waddle(&e))?;
+    publish_options_gate(info.has_feature(NS_PUBSUB_PUBLISH_OPTIONS_FEATURE))
+}
+
+/// The refusal for a server that does not advertise publish-options.
+fn publish_options_gate(advertised: bool) -> Result<(), WaddleError> {
+    if advertised {
+        Ok(())
+    } else {
+        Err(WaddleError::Stanza {
+            condition: "feature-not-implemented".to_owned(),
+            text: Some("server does not advertise pubsub#publish-options".to_owned()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod publish_options_gate_tests {
+    use super::*;
+
+    #[test]
+    fn private_pep_publishes_need_the_feature_advertised() {
+        assert_eq!(publish_options_gate(true), Ok(()));
+        assert_eq!(
+            publish_options_gate(false),
+            Err(WaddleError::Stanza {
+                condition: "feature-not-implemented".to_owned(),
+                text: Some("server does not advertise pubsub#publish-options".to_owned()),
+            })
+        );
+    }
+}
