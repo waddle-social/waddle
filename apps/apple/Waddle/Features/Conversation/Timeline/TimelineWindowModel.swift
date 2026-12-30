@@ -335,7 +335,11 @@ final class TimelineWindowModel {
     }
 
     func advanceLiveFill(range: Range<Int>, revision: UInt64) {
-        guard !resolving, range == projection.range, revision == self.revision, let index = previousIndex else { return }
+        guard !resolving, range == projection.range, revision == self.revision, let index = previousIndex else {
+            dbg("advanceFill REFUSED(early) resolving \(resolving) rangeEq \(range == projection.range) revEq \(revision == self.revision)")
+            return
+        }
+        dbg("advanceFill canFill \(canFillLive)")
         guard canFillLive else {
             followAgainAfterDrift()
             return

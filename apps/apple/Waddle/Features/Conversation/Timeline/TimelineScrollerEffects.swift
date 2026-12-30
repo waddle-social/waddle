@@ -40,6 +40,7 @@ struct TimelineScrollerEffects: ViewModifier {
         // against the snapshot that contains the destination.
         let current = mode == model.mode && renderedRange == model.renderedRange && revision == timeline.revision
             && !model.awaitsLazyStack
+        let _ = print("TLDBG2 body current=\(current) modeEq=\(mode == model.mode) rangeEq=\(renderedRange == model.renderedRange) param=\(renderedRange) model=\(model.renderedRange) revEq=\(revision == timeline.revision) lazyWait=\(model.awaitsLazyStack) canFill=\(model.canFillLive) update=\(update) gen=\(model.completedScrollGeneration) t=\(Date().timeIntervalSince1970)")
         let fill = current && model.canFillLive
             ? FillRequest(range: renderedRange, revision: revision, generation: model.completedScrollGeneration, update: update) : nil
         let renderState = current ? didRender.map { _ in
@@ -59,9 +60,11 @@ struct TimelineScrollerEffects: ViewModifier {
                 redelivers: mode == .live
             ))
             .onChange(of: fill, initial: true) { _, request in
+                print("TLDBG2 onChange fill request=\(String(describing: request)) t=\(Date().timeIntervalSince1970)")
                 guard let request else { return }
                 // Give the rendered projection a turn before inserting another five rows.
                 DispatchQueue.main.async {
+                    print("TLDBG2 async advance t=\(Date().timeIntervalSince1970)")
                     // Against what is true now, not what was true when this was queued: a request
                     // that went stale in between used to be dropped, and with the list at rest
                     // nothing queued another, so the fill stopped for good.
