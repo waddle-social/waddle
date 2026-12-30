@@ -589,8 +589,12 @@ pub(crate) async fn require_publish_options(
     account_jid: &str,
     handle: &ClientHandle,
 ) -> Result<(), WaddleError> {
-    let domain = jid_domain(account_jid);
-    publish_options_gate(handle.discover_info(domain, None).await)
+    // XEP-0163 §4 (account owner service discovery): PEP support is
+    // advertised by the account, not by the server domain; a server that
+    // adds the identity and feature only to the account's own disco#info
+    // would otherwise be refused.
+    let account = account_jid.split('/').next().unwrap_or(account_jid);
+    publish_options_gate(handle.discover_info(account, None).await)
 }
 
 /// The refusal for a server that does not advertise publish-options.
