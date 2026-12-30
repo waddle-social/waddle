@@ -1,56 +1,71 @@
 ## ADDED Requirements
 
-### Requirement: Revoking a grant ends its open streams
-When an account owner revokes a client's grant (XEP-0494 `<revoke/>`), the server SHALL end every live stream that authenticated with that grant's login, on every replica, with a `<not-authorized/>` stream error.
+### Requirement: Ending a grant's session ends its open streams
+When the session row of an OAuth grant is deleted by a revoke (XEP-0494 `<revoke/>`), by logout with that grant's access token, or by expiry, the server SHALL end every bound stream that authenticated with that login, on every replica that holds one, with a `<not-authorized/>` stream error, and terminate (not detach) the stream-management session.
 
-#### Scenario: Revoked client has a live stream
-- **WHEN** the owner revokes a grant while that client has an open, bound stream
-- **THEN** the stream receives `<not-authorized/>` and is closed, normally within 5 seconds of the revoke being acknowledged
-- **AND** the stream's departure is broadcast as for any closed stream
+#### Scenario: Revoked client has a bound stream
+- **WHEN** the owner revokes a grant while that client has a bound stream
+- **THEN** the stream receives `<not-authorized/>` and is closed on the holding replica's next pass
+- **AND** its resources are left as for a terminated session (unavailable presence, room departure)
 
 #### Scenario: Stream is on another replica
-- **WHEN** the revoked client's stream is held by a different replica than the one that handled the revoke
-- **THEN** that replica ends it on its next poll
+- **WHEN** the stream is held by a replica other than the one that handled the delete
+- **THEN** that replica ends it on its next pass
+
+#### Scenario: Logout with an access token
+- **WHEN** `POST /api/auth/logout` deletes a grant's session
+- **THEN** the grant's streams are ended and the grant is not left unrevocable
+
+#### Scenario: Expiry
+- **WHEN** the janitor deletes an expired grant session
+- **THEN** its streams are ended
 
 ### Requirement: Revocation is scoped to the revoked login
-Revoking a grant SHALL NOT end any stream or detached session of a different login, SHALL NOT discard the account's offline messages, and SHALL NOT mark the account retired.
+Ending a grant's session SHALL NOT end any stream or detached session of a different login, SHALL NOT discard the account's offline messages, SHALL NOT mark the account retired, and SHALL NOT touch sessions without a grant (including SCRAM logins).
 
 #### Scenario: Owner and other clients stay connected
-- **WHEN** a grant is revoked while the owner has a password-authenticated stream, another grant has a stream, and the owner's session is bound to the same resource name
-- **THEN** all of those remain open
-- **AND** the owner's offline messages are unchanged
+- **WHEN** a grant is revoked while the owner has a password stream bound to the same resource name, and another grant has a stream
+- **THEN** both remain open and the owner's offline messages are unchanged
 
-### Requirement: Waiting sessions of a revoked grant are ended
-A stream-management session that belongs to the revoked login and awaits a resume SHALL be ended, and a resume of it SHALL be answered with `<failed/>`, never `<resumed/>`.
+### Requirement: Waiting sessions of a revoked login are ended without loss
+A detached stream-management session of the revoked login SHALL be ended, its unacknowledged stanzas SHALL be treated as stanzas to an unavailable resource (promoted to offline storage or another resource, or errored), unavailable presence SHALL be broadcast and rooms left. A resume of it SHALL be answered with `<failed/>`, never `<resumed/>`.
 
 #### Scenario: Resume after revoke
-- **WHEN** a stream that authenticated before the revoke detached and then tries to resume after the revoke
+- **WHEN** a second stream that authenticated before the revoke tries to resume the first stream's previd after the revoke
 - **THEN** the server answers `<failed/>`
 
-### Requirement: A stream cannot outlive a revoke by binding late
-A stream that authenticated before the revoke SHALL NOT be able to bind or resume after the revoke was taken up by the replica.
+### Requirement: A stream cannot outlive the revoke by binding late
+A stream that authenticated before the session row was deleted SHALL NOT keep a binding after it, however long it waited before binding.
 
-#### Scenario: Bind racing the revoke
-- **WHEN** a stream authenticated before the revoke binds after the replica completed the request
-- **THEN** the bind is refused or the stream is closed by the next sweep
+#### Scenario: Late bind
+- **WHEN** such a stream sends a bind request after the delete
+- **THEN** the server answers the bind with a `<not-allowed/>` stanza error and closes the stream
+- **AND** if the principal cannot be read the bind is refused
 
-### Requirement: Revocation is atomic
-The revoke SHALL delete the session and the grant and record the request in one transaction, so a revoke that succeeds always has a request recorded.
+### Requirement: Deleting a grant session is atomic with its request
+The delete and the request SHALL be written in one atomic write, so a delete that succeeds always has a request recorded.
 
 #### Scenario: Recording the request fails
 - **WHEN** recording the request fails
-- **THEN** the grant and its session remain, and the owner's revoke returns an error
+- **THEN** the session and grant remain and the operation returns an error
 
-### Requirement: Revocation survives a replica that was not running
-A replica that starts after a revoke SHALL end the revoked login's leftovers if the revoke is within the request window.
+### Requirement: A crash does not lose a revoke
+A replica that starts after a crash between the commit and the poll SHALL end the revoked login's streams and detached sessions if the request is within the request window.
 
-#### Scenario: Replica restarts after revoke
-- **WHEN** every replica was stopped during a revoke, and a replica then starts within 24 hours holding a detached session of the revoked login
-- **THEN** it ends that session on its first poll
+#### Scenario: Crash after commit
+- **WHEN** the process stops after the commit and restarts within 24 hours
+- **THEN** the restarted replica ends the leftovers on its first pass
 
-### Requirement: Revocation uses no per-tenant infrastructure
-Ending revoked streams SHALL use the replicas' existing poll of the account database ledger, and SHALL NOT add per-tenant processes, pods, or a store outside the tenant's database.
+### Requirement: One tenant cannot delay another
+A request that cannot be completed, or a stream that does not close, in one tenant's database SHALL NOT prevent the pass from handling other tenants' requests.
 
-#### Scenario: No revoke pending
-- **WHEN** no revoke is pending
-- **THEN** the replica's per-poll work is unchanged
+#### Scenario: Failing acknowledgement
+- **WHEN** one tenant's acknowledgement write fails
+- **THEN** requests of other tenants are still handled in the same pass
+
+### Requirement: No per-tenant infrastructure and no identifying telemetry
+Ending streams SHALL use the replicas' existing poll of the tenant database ledger and SHALL NOT add per-tenant processes, pods or a store outside the tenant's database. Logs and metrics SHALL carry no JID, tenant or auth context.
+
+#### Scenario: Idle
+- **WHEN** nothing is pending
+- **THEN** the per-poll work is unchanged

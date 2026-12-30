@@ -1,27 +1,36 @@
-## 1. Ledger
-- [ ] 1.1 Add a nullable `auth_context_id` to `account_session_ending_requests`; bump `TENANT_SCHEMA_VERSION` and add the migration.
-- [ ] 1.2 `request_session_ending_for_context`, usable inside a write transaction.
-- [ ] 1.3 `requests_to_complete` returns auth-context requests without requiring a retired JID.
+## 1. Schema and ledger
+- [ ] 1.1 Nullable `auth_context_id` on `account_session_ending_requests`; schema 21 to 22 with baseline, fixture and migration-equivalence tests.
+- [ ] 1.2 Request insert usable inside `DbExecuteAtomic`; `requests_to_complete` and completion filters accept auth-context requests without a retired JID.
 
-## 2. Revoke
-- [ ] 2.1 `OAuthGrantStore::revoke` reads the auth context, then deletes the session and grant and inserts the request in one write transaction.
-- [ ] 2.2 Revoke calls `prune_session_endings` (rate-limited) so tenants without Delete User do not accumulate rows.
+## 2. Triggers
+- [ ] 2.1 Revoke: one `DbExecuteAtomic` that inserts the request (`INSERT ... SELECT` joining `sessions` and the grant) and then deletes session and grant.
+- [ ] 2.2 Logout and the expiry janitor record the request in the same atomic write for sessions that have a grant row; never for `native_resume_only` rows.
+- [ ] 2.3 Prune old auth-context requests from the session janitor; update the docs that say serving processes delete nothing.
 
-## 3. Replica
-- [ ] 3.1 A routine that ends live streams and detached SM sessions by auth context only: no offline-store discard, no retired-account entry.
-- [ ] 3.2 End streams with `<not-authorized/>` through the force-detach path.
-- [ ] 3.3 A revoked-context set: refuse bind and resume of a revoked auth context; re-sweep streams that bound while the request was taken up.
-- [ ] 3.4 Resume of a revoked context answers `<failed/>`.
-- [ ] 3.5 Counter `waddle.client_revocation.streams_closed`.
+## 3. Registry
+- [ ] 3.1 Publish the auth context with each binding at registration so a replica can list a login's bound streams.
+- [ ] 3.2 New stream-end origin that yields `<not-authorized/>` (not `<conflict/>`).
 
-## 4. Tests
-- [ ] 4.1 Revoke closes the revoked client's stream, and leaves the owner's other stream, an owner stream rebinding the same resource, and another grant's stream open.
-- [ ] 4.2 Two-replica: the stream on the other replica closes within the poll interval in the normal case.
-- [ ] 4.3 A stream authenticated before the revoke, detached, then resumes after: `<failed/>`.
-- [ ] 4.4 A bind racing the revoke does not survive.
-- [ ] 4.5 The owner's offline messages are intact after a revoke.
-- [ ] 4.6 With all replicas stopped, a replica started within the window ends the leftovers.
-- [ ] 4.7 A failed request insert rolls the revoke back.
+## 4. Replica routine
+- [ ] 4.1 Ending routine by auth context: close bound streams; end detached sessions via `detached_sessions_of_account` and the terminal path, promoting unacked stanzas, broadcasting unavailable presence and leaving rooms. No offline-store discard, no retired-account entry.
+- [ ] 4.2 Completion criteria filter by auth context so the owner's detached sessions do not keep the request pending.
+- [ ] 4.3 Pass robustness: continue past per-request errors, bounded concurrency across tenants.
 
-## 5. Docs
-- [ ] 5.1 Update the `docs/xep-conformance-audit.md` row for 0494.
+## 5. Bind
+- [ ] 5.1 After publication, read the principal; if gone refuse the bind with `<not-allowed/>` and close; on storage error refuse.
+
+## 6. Tests and measurement
+- [ ] 6.1 Revoke closes the revoked client's bound stream; leaves the owner's stream, an owner session on the same resource, and another grant's stream open; offline messages intact.
+- [ ] 6.2 Pass time with thousands of tenant databases measured; document the result.
+- [ ] 6.3 Two states over one pool: the stream on the other state ends on its next pass.
+- [ ] 6.4 Logout with an OAuth access token, and expiry, end the stream; a later revoke is not needed.
+- [ ] 6.5 Two-stream resume: stream B, authenticated before the revoke, resumes A's previd after it: `<failed/>`; also with a revoked presented context.
+- [ ] 6.6 A stream authenticated before the revoke binds after it: `<not-allowed/>` then close; also after more than 24 hours.
+- [ ] 6.7 Detached session of the revoked login: stanzas promoted, unavailable presence and room departure.
+- [ ] 6.8 Crash after the commit and before the poll: restart ends it.
+- [ ] 6.9 A failed request insert rolls the delete back; a failing acknowledgement for one tenant does not delay another.
+
+## 7. Docs and rollout
+- [ ] 7.1 `docs/operations/server-metrics.md`, `docs/operations/account-retirement.md`, ADR-0022 version table, `docs/xep-conformance-audit.md`, an operator note for a request that does not complete.
+- [ ] 7.2 Rollout plan: suspend rollout, verified backup, migration runbook, stated rollback limits.
+- [ ] 7.3 Follow-up issue for push registrations.
