@@ -262,10 +262,8 @@ impl WaddleClient {
                     inner.clone(),
                     waddle_xmpp_client::private_storage::account_disco_iq(),
                 )
-                .await;
-                if reply.is_ok_and(|reply| {
-                    waddle_xmpp_client::private_storage::advertises_private_storage(&reply)
-                }) {
+                .await?;
+                if waddle_xmpp_client::private_storage::advertises_private_storage(&reply) {
                     send_iq_command(
                         inner.clone(),
                         build_publish_bookmark_iq(&bookmark, &Uuid::new_v4().to_string()),

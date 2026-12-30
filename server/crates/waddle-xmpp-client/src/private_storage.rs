@@ -1,7 +1,8 @@
 //! XEP-0223: private data (bookmarks hold room nicknames and passwords) may
 //! be written to PEP only where the account's server advertises PEP and
-//! `pubsub#publish-options`. Asked of the account itself, with no `to`, as
-//! XEP-0163 §6.1 directs.
+//! `pubsub#publish-options`. Asked of the account itself (XEP-0163, account
+//! owner service discovery), with no `to`: the server answers for the
+//! sender's own account (RFC 6120 §8.1.1.1).
 
 use minidom::Element;
 

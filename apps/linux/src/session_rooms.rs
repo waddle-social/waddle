@@ -9,13 +9,25 @@ use std::sync::Arc;
 use waddle_xmpp_client_ffi::{
     WaddleError, WaddleGroupDmHistoryAccess, WaddleMucAffiliation, WaddleMucRole, WaddleNotifyMode,
     WaddlePresence, WaddleRoomConfig, WaddleRoomConfigPatch, WaddleRoomMemberEntry,
-    WaddleRoomMembership,
+    WaddleRoomMembership, WaddleSetRoomMembershipOutcome,
 };
 
 use crate::composer::Mentionable;
 use crate::rooms::{Affiliated, Affiliation, Changes, Occupant, Role, Settings};
 use crate::runtime;
 use crate::session::Session;
+
+/// A refused bookmark write is a failure: the account's other devices are
+/// not told, and the server may be refusing it on purpose (XEP-0223 §6).
+fn bookmark_saved(outcome: WaddleSetRoomMembershipOutcome) -> Result<(), WaddleError> {
+    match outcome {
+        WaddleSetRoomMembershipOutcome::Ok { .. } => Ok(()),
+        _ => Err(WaddleError::Stanza {
+            condition: "not-acceptable".to_owned(),
+            text: Some("the bookmark was not saved".to_owned()),
+        }),
+    }
+}
 
 /// Why a room request failed: the server's stanza condition, when it
 /// answered one.
@@ -208,7 +220,7 @@ impl Session {
             client
                 .set_room_membership(room, WaddleRoomMembership::Left, Some(name))
                 .await
-                .map(|_| ())
+                .and_then(bookmark_saved)
         })
         .await
     }
@@ -227,7 +239,7 @@ impl Session {
                     Some(name),
                 )
                 .await
-                .map(|_| ())
+                .and_then(bookmark_saved)
         })
         .await
     }
