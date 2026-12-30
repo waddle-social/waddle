@@ -35,10 +35,10 @@ A detached stream-management session of the revoked login SHALL be ended, and th
 - **THEN** the server answers `<failed/>`
 
 ### Requirement: A stream cannot outlive the revoke by binding late
-A stream that authenticated with a grant before the session row was deleted SHALL NOT keep a binding after it, however long it waited before binding, and refusing it SHALL NOT displace another login's stream or discard offline messages.
+A stream that authenticated from a bearer session before that session row was deleted SHALL NOT keep a binding after it, however long it waited before binding. A bind refused at the first check SHALL NOT displace another login's stream or discard offline messages.
 
 #### Scenario: Late bind
-- **WHEN** such a stream binds after the delete, including on the owner's resource name and through Bind 2
+- **WHEN** such a stream binds after the delete, including on the owner's resource name (resource-bind IQ) 
 - **THEN** it receives a `<not-authorized/>` stream error and is closed
 - **AND** the owner's stream and offline messages are untouched
 
@@ -51,11 +51,12 @@ A stream that authenticated with a grant before the session row was deleted SHAL
 - **THEN** the bind succeeds
 
 ### Requirement: A revoked login cannot resume
-A stream authenticated with a revoked grant SHALL NOT receive `<resumed/>` for any session, including another login's.
+A stream authenticated with a revoked bearer session SHALL NOT receive `<resumed/>` for any session, including another login's.
 
 #### Scenario: Revoked stream resumes another login's session
 - **WHEN** the stream tries to resume a previd stored under a live login
 - **THEN** the server answers `<failed/>`
+- **AND** that login's live stream is not detached and its stored session is unchanged
 
 ### Requirement: Deleting a grant session is atomic with its request
 The delete and the request SHALL be written in one atomic write, so a delete that succeeds always has a request recorded.
