@@ -28,26 +28,41 @@ Ending a grant's session SHALL NOT end any stream or detached session of a diffe
 - **THEN** both remain open and the owner's offline messages are unchanged
 
 ### Requirement: Waiting sessions of a revoked login are ended without loss
-A detached stream-management session of the revoked login SHALL be ended, its unacknowledged stanzas SHALL be treated as stanzas to an unavailable resource (promoted to offline storage or another resource, or errored), unavailable presence SHALL be broadcast and rooms left. A resume of it SHALL be answered with `<failed/>`, never `<resumed/>`.
+A detached stream-management session of the revoked login SHALL be ended, and the unacknowledged stanzas of it and of any terminated bound stream SHALL be treated as stanzas to an unavailable resource (promoted to offline storage or another resource, or errored); unavailable presence SHALL be broadcast and rooms left. A resume of it SHALL be answered with `<failed/>`, never `<resumed/>`.
 
 #### Scenario: Resume after revoke
 - **WHEN** a second stream that authenticated before the revoke tries to resume the first stream's previd after the revoke
 - **THEN** the server answers `<failed/>`
 
 ### Requirement: A stream cannot outlive the revoke by binding late
-A stream that authenticated before the session row was deleted SHALL NOT keep a binding after it, however long it waited before binding.
+A stream that authenticated with a grant before the session row was deleted SHALL NOT keep a binding after it, however long it waited before binding, and refusing it SHALL NOT displace another login's stream or discard offline messages.
 
 #### Scenario: Late bind
-- **WHEN** such a stream sends a bind request after the delete
-- **THEN** the server answers the bind with a `<not-allowed/>` stanza error and closes the stream
-- **AND** if the principal cannot be read the bind is refused
+- **WHEN** such a stream binds after the delete, including on the owner's resource name and through Bind 2
+- **THEN** it receives a `<not-authorized/>` stream error and is closed
+- **AND** the owner's stream and offline messages are untouched
+
+#### Scenario: Principal cannot be read
+- **WHEN** the principal cannot be read at bind
+- **THEN** the stream receives `<internal-server-error/>` and is closed
+
+#### Scenario: Password login
+- **WHEN** a SCRAM login whose session row failed to persist binds
+- **THEN** the bind succeeds
+
+### Requirement: A revoked login cannot resume
+A stream authenticated with a revoked grant SHALL NOT receive `<resumed/>` for any session, including another login's.
+
+#### Scenario: Revoked stream resumes another login's session
+- **WHEN** the stream tries to resume a previd stored under a live login
+- **THEN** the server answers `<failed/>`
 
 ### Requirement: Deleting a grant session is atomic with its request
 The delete and the request SHALL be written in one atomic write, so a delete that succeeds always has a request recorded.
 
 #### Scenario: Recording the request fails
 - **WHEN** recording the request fails
-- **THEN** the session and grant remain and the operation returns an error
+- **THEN** the session and grant remain and the operation reports failure (logout does not return success)
 
 ### Requirement: A crash does not lose a revoke
 A replica that starts after a crash between the commit and the poll SHALL end the revoked login's streams and detached sessions if the request is within the request window.
@@ -57,14 +72,14 @@ A replica that starts after a crash between the commit and the poll SHALL end th
 - **THEN** the restarted replica ends the leftovers on its first pass
 
 ### Requirement: One tenant cannot delay another
-A request that cannot be completed, or a stream that does not close, in one tenant's database SHALL NOT prevent the pass from handling other tenants' requests.
+A request that cannot be completed, a stream that does not close, or a bulk expiry in one tenant's database SHALL NOT prevent the pass from handling other tenants' requests or delay a retirement request.
 
 #### Scenario: Failing acknowledgement
 - **WHEN** one tenant's acknowledgement write fails
 - **THEN** requests of other tenants are still handled in the same pass
 
 ### Requirement: No per-tenant infrastructure and no identifying telemetry
-Ending streams SHALL use the replicas' existing poll of the tenant database ledger and SHALL NOT add per-tenant processes, pods or a store outside the tenant's database. Logs and metrics SHALL carry no JID, tenant or auth context.
+Ending streams SHALL use the replicas' existing poll of the tenant database ledger and SHALL NOT add per-tenant processes, pods or a store outside the tenant's database. The new logs and metrics SHALL carry no JID, tenant or auth context.
 
 #### Scenario: Idle
 - **WHEN** nothing is pending

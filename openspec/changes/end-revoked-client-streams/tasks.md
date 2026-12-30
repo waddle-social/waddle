@@ -4,33 +4,37 @@
 
 ## 2. Triggers
 - [ ] 2.1 Revoke: one `DbExecuteAtomic` that inserts the request (`INSERT ... SELECT` joining `sessions` and the grant) and then deletes session and grant.
-- [ ] 2.2 Logout and the expiry janitor record the request in the same atomic write for sessions that have a grant row; never for `native_resume_only` rows.
-- [ ] 2.3 Prune old auth-context requests from the session janitor; update the docs that say serving processes delete nothing.
+- [ ] 2.2 Logout and the expiry janitor record the request in the same atomic write (inside `delete_session`) for sessions that have a grant row; never for `native_resume_only` rows. Logout reports failure when the delete fails instead of returning 204. Expiry inserts in bounded batches.
+- [ ] 2.3 The session janitor prunes old auth-context requests with `prune_session_endings` (2 day retention); correct the docs that say serving processes delete nothing.
 
 ## 3. Registry
-- [ ] 3.1 Publish the auth context with each binding at registration so a replica can list a login's bound streams.
-- [ ] 3.2 New stream-end origin that yields `<not-authorized/>` (not `<conflict/>`).
+- [ ] 3.1 Set the auth context and the grant marker on `ConnectionEntry` before `register_route` so a replica can list a login's bound streams.
+- [ ] 3.2 New stream-end origin yielding `<not-authorized/>`; update `is_terminal`, `is_transfer`, `force_detach_close`, `force_detach_cause` and the `connection.rs` matches.
 
 ## 4. Replica routine
-- [ ] 4.1 Ending routine by auth context: close bound streams; end detached sessions via `detached_sessions_of_account` and the terminal path, promoting unacked stanzas, broadcasting unavailable presence and leaving rooms. No offline-store discard, no retired-account entry.
+- [ ] 4.1 Ending routine by auth context: close bound streams; end detached sessions via `detached_sessions_of_account`, `replace_session` and `settle_terminal_session`. Promote unacked stanzas of detached and bound sessions, broadcast unavailable presence, leave rooms. No offline-store discard, no retired-account entry.
 - [ ] 4.2 Completion criteria filter by auth context so the owner's detached sessions do not keep the request pending.
-- [ ] 4.3 Pass robustness: continue past per-request errors, bounded concurrency across tenants.
+- [ ] 4.3 Pass robustness: continue past per-request errors, bounded concurrency across tenants, retirement requests first.
 
-## 5. Bind
-- [ ] 5.1 After publication, read the principal; if gone refuse the bind with `<not-allowed/>` and close; on storage error refuse.
+## 5. Bind and resume
+- [ ] 5.1 Grant logins only: read the principal before `prepare_socket_bind` and before Bind 2 clears offline rows; refuse with a `<not-authorized/>` stream error and close; storage error gives `<internal-server-error/>`.
+- [ ] 5.2 Read it again after the binding is published; retire the binding and close if gone.
+- [ ] 5.3 Resume: resolve the presented principal's context as well as the stored one and refuse with `<failed/>`; re-check the presented context after the resume finalizes.
 
 ## 6. Tests and measurement
 - [ ] 6.1 Revoke closes the revoked client's bound stream; leaves the owner's stream, an owner session on the same resource, and another grant's stream open; offline messages intact.
-- [ ] 6.2 Pass time with thousands of tenant databases measured; document the result.
+- [ ] 6.2 Idle pass time over 5,000 tenant databases measured; acceptance: well inside the 1 second poll.
 - [ ] 6.3 Two states over one pool: the stream on the other state ends on its next pass.
 - [ ] 6.4 Logout with an OAuth access token, and expiry, end the stream; a later revoke is not needed.
 - [ ] 6.5 Two-stream resume: stream B, authenticated before the revoke, resumes A's previd after it: `<failed/>`; also with a revoked presented context.
-- [ ] 6.6 A stream authenticated before the revoke binds after it: `<not-allowed/>` then close; also after more than 24 hours.
+- [ ] 6.6 A grant stream authenticated before the revoke binds after it, including on the owner's resource name and via Bind 2: stream error and close, the owner's stream and offline rows untouched; also after more than 24 hours. A SCRAM login whose session row failed to persist still binds.
+- [ ] 6.10 A stream with a revoked login resumes another login's previd: `<failed/>`; a resume finalizing between the scans is ended.
 - [ ] 6.7 Detached session of the revoked login: stanzas promoted, unavailable presence and room departure.
 - [ ] 6.8 Crash after the commit and before the poll: restart ends it.
-- [ ] 6.9 A failed request insert rolls the delete back; a failing acknowledgement for one tenant does not delay another.
+- [ ] 6.9 A failed request insert rolls the delete back and logout reports it; a failing acknowledgement for one tenant does not delay another; a bulk expiry does not delay a Delete User request.
 
 ## 7. Docs and rollout
-- [ ] 7.1 `docs/operations/server-metrics.md`, `docs/operations/account-retirement.md`, ADR-0022 version table, `docs/xep-conformance-audit.md`, an operator note for a request that does not complete.
+- [ ] 7.1 `docs/operations/server-metrics.md`, `docs/operations/account-retirement.md`, ADR-0022 version table (backfilled to v22), a v22 section in `docs/operations/tenant-calls.md`, `docs/xep-conformance-audit.md`, an operator note for a request that does not complete.
+- [ ] 7.4 Build and test the metrics: revocation counters (not the retirement ones), revoke-to-completion latency, oldest pending age, failed passes, with no tenant, JID or auth-context labels.
 - [ ] 7.2 Rollout plan: suspend rollout, verified backup, migration runbook, stated rollback limits.
 - [ ] 7.3 Follow-up issue for push registrations.
