@@ -21,7 +21,7 @@ const room = (id: string, extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-function setup(rooms: ReturnType<typeof room>[], options: { storesPrivateData?: boolean } = {}) {
+function setup(rooms: ReturnType<typeof room>[]) {
   const left = new Set(rooms.filter((r) => r.hasLeft).map((r) => r.jid));
   const calls: string[] = [];
   const setRoomMembership = mock(async ({ roomJid, membership }: { roomJid: string; membership: { kind: string } }) => {
@@ -36,7 +36,6 @@ function setup(rooms: ReturnType<typeof room>[], options: { storesPrivateData?: 
   const leaveRoom = mock(async (roomJid: string) => { calls.push(`presence:${roomJid}`); });
   const client = {
     setRoomMembership,
-    storesPrivateData: mock(async () => options.storesPrivateData ?? true),
     leaveRoom,
     listRoomMembers: mock(async () => []),
     listRoomBots: mock(async () => []),
@@ -92,29 +91,6 @@ describe("leaving a home room", () => {
     expect(calls).toEqual([]);
     expect(actionError.value).toBe("Couldn't leave the room. Try again.");
     expect(directory.sortedChannels.value.map((c) => c.id)).toEqual(["chat"]);
-  });
-
-  test("on a server that stores no private data the user still leaves, with a note that other devices are not told", async () => {
-    const { directory, store, calls, actionError, setRoomMembership } = setup([room("chat"), room("random")], { storesPrivateData: false });
-    setRoomMembership.mockImplementationOnce(async () => ({ kind: "error" }) as never);
-    await directory.loadStructure("random");
-
-    expect(await directory.leaveChannel(store)).toBe(true);
-
-    expect(calls).toEqual(["presence:random@muc.example.com"]);
-    expect(actionError.value).toMatch(/can't save it for your other devices/);
-    expect(directory.sortedChannels.value.map((c) => c.id)).toEqual(["chat"]);
-  });
-
-  test("joining again on such a server still joins, with the same note", async () => {
-    const { directory, store, actionError, setRoomMembership } = setup([room("random", { hasLeft: true }), room("chat")], { storesPrivateData: false });
-    setRoomMembership.mockImplementationOnce(async () => ({ kind: "error" }) as never);
-    await directory.loadStructure();
-
-    expect(await directory.rejoinChannel("random", store)).toBe(true);
-
-    expect(actionError.value).toMatch(/can't save it for your other devices/);
-    expect(directory.leftChannels.value).toEqual([]);
   });
 
   test("joining again from Browse rooms puts it back in the sidebar", async () => {

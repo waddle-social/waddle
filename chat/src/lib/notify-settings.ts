@@ -164,10 +164,7 @@ export interface NotifySettingsStore {
  * `node-config-mismatch` variant lets the UI surface a specific
  * "this room's bookmark node was created by an older client; ask
  * an admin to delete it" hint instead of a generic failure. */
-type SetModeResult = "ok" | "node-config-mismatch" | "error" | "unsupported";
-// "unsupported": the account's server does not store private data (no PEP
-// publish-options, XEP-0223), so the setting could not be saved. Nothing else
-// went wrong.
+type SetModeResult = "ok" | "node-config-mismatch" | "error";
 
 /** Build a notification-settings store wired to `WaddleClient`.
  *
@@ -336,19 +333,9 @@ export function createNotifySettingsStore(): NotifySettingsStore {
         : { kind: "joined", notifyMode: resolveDefaultNotifyMode(opts.kind) },
       name: opts.name,
     });
-    if (outcome.kind === "error" && (await serverCannotStorePrivateData(client))) return "unsupported";
     if (outcome.kind !== "ok") return outcome.kind;
     if (myGen === generation) cacheWrite(outcome.item.jid, outcome.item);
     return "ok";
-  }
-
-  /** A refused write is explained by the server when it does not store private data. */
-  async function serverCannotStorePrivateData(client: BrowserXmppClient): Promise<boolean> {
-    try {
-      return typeof client.storesPrivateData === "function" && !(await client.storesPrivateData());
-    } catch {
-      return false;
-    }
   }
 
   async function publishDm(

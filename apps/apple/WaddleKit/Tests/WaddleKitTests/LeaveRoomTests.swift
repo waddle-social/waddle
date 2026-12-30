@@ -46,25 +46,17 @@ struct LeaveRoomTests {
         #expect(coordinator.directory.notifyMode(for: roomConversation) == .never)
     }
 
-    @Test func aRefusedBookmarkWriteStillLeavesTheRoom() async throws {
+    @Test func aRefusedLeaveKeepsTheRoom() async throws {
         let (coordinator, port) = online()
         enter(coordinator)
         port.membershipWriteResult = .failure(.rejected)
 
-        let result = try await coordinator.leaveRoom(room)
+        await #expect(throws: PortError.rejected) { try await coordinator.leaveRoom(room) }
 
-        #expect(result == .leftOnThisDeviceOnly)
-        #expect(port.leavePresences == [room])
-        #expect(coordinator.directory.channels.isEmpty)
-        #expect(coordinator.directory.leftRooms.map(\.roomJID) == [room])
-        #expect(!coordinator.presence.joinedRooms.contains(room))
-    }
-
-    @Test func aSavedLeaveSaysSo() async throws {
-        let (coordinator, _) = online()
-        enter(coordinator)
-
-        #expect(try await coordinator.leaveRoom(room) == .savedForAllDevices)
+        #expect(port.leavePresences.isEmpty)
+        #expect(coordinator.directory.channels.map(\.roomJID) == [room])
+        #expect(coordinator.directory.leftRooms.isEmpty)
+        #expect(coordinator.presence.joinedRooms.contains(room))
     }
 
     @Test func aLeftRoomIsNotJoinedAgain() async throws {

@@ -37,10 +37,6 @@ interface LoadStructureOptions {
   noChannelSelect?: boolean;
 }
 
-/** Shown when a room was left or joined but the server cannot store the bookmark for the other devices. */
-const BOOKMARK_UNSUPPORTED_NOTE =
-  "Done here, but this server can't save it for your other devices, so they (and this device at its next sign-in) may still show the room as before.";
-
 export type MemberLoadState = "idle" | "loading" | "ready" | "unavailable";
 
 /** The access fields of a create or edit form as owner-form parameters. */
@@ -994,10 +990,7 @@ export function useWaddleDirectory(
     try {
       const published = await store.setMembership(client, { roomJid: channel.jid, left: true, kind: roomConversationKind(channel.features), name: channel.name });
       if (generation !== clientGeneration) return false;
-      // A server that stores no private data (XEP-0223) cannot keep the
-      // bookmark, but the user still leaves: only the other devices are not
-      // told.
-      if (published !== "ok" && published !== "unsupported") {
+      if (published !== "ok") {
         actionError.value = "Couldn't leave the room. Try again.";
         return false;
       }
@@ -1006,12 +999,6 @@ export function useWaddleDirectory(
       await client.leaveRoom(channel.jid).catch(() => undefined);
       if (generation !== clientGeneration) return false;
       markChannelLeft(channel.id, true);
-      if (published === "unsupported") {
-        // The server still lists the room as joined, so reading its list back
-        // would undo the leave; keep what this device did and say so.
-        actionError.value = BOOKMARK_UNSUPPORTED_NOTE;
-        return true;
-      }
       await loadStructure();
       return generation === clientGeneration;
     } finally {
@@ -1034,12 +1021,11 @@ export function useWaddleDirectory(
     clearActionError();
     const published = await store.setMembership(client, { roomJid: channel.jid, left: false, kind: roomConversationKind(channel.features), name: channel.name });
     if (generation !== clientGeneration) return false;
-    if (published !== "ok" && published !== "unsupported") {
+    if (published !== "ok") {
       actionError.value = "Couldn't join the room. Try again.";
       return false;
     }
     markChannelLeft(channelId, false);
-    if (published === "unsupported") actionError.value = BOOKMARK_UNSUPPORTED_NOTE;
     return true;
   }
 
