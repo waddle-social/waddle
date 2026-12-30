@@ -210,8 +210,7 @@ fn every_ffi_preference_maps_onto_the_core_value() {
 }
 
 /// ADR-010 compliance invariant 5: one item, id `current`, on the
-/// account's own node, with no `<publish-options/>` (the server pins the
-/// node owner-only as a well-known node).
+/// account's own node, with `<publish-options/>` pinning it private.
 #[test]
 fn a_pick_is_published_as_the_current_item_of_the_own_node() {
     let iq =
@@ -221,7 +220,7 @@ fn a_pick_is_published_as_the_current_item_of_the_own_node() {
     assert_eq!(iq.attr("id"), Some("sp-2"));
     assert_eq!(iq.attr("to"), None, "the account's own PEP service");
     let pubsub = iq.get_child("pubsub", NS_PUBSUB).expect("pubsub");
-    assert!(pubsub.get_child("publish-options", NS_PUBSUB).is_none());
+    assert!(pubsub.get_child("publish-options", NS_PUBSUB).is_some());
     let publish = pubsub.get_child("publish", NS_PUBSUB).expect("publish");
     assert_eq!(publish.attr("node"), Some("urn:waddle:status-preference:0"));
     let items: Vec<_> = publish.children().collect();

@@ -5,6 +5,7 @@
 - Use `jj` when `.jj` exists; use Git otherwise. Check the working-copy status first and preserve unrelated changes. Isolate work when that helps protect existing edits.
 - Work within the user's requested scope. Complete the requested work; report adjacent issues as follow-ups unless they block the requested result. Prefer targeted edits over broad rewrites when a focused change will do.
 - Before non-trivial implementation work, create a branch and open a draft PR with a plan in its description, unless the user directs otherwise. Read-only investigation, planning, and review do not need a branch or PR.
+- Keep a PR to one concern and about 800 changed lines or fewer (additions plus deletions, excluding lockfiles and generated, vendored and recorded-fixture files). Split a larger feature into stacked PRs, each of which builds and passes on its own. Green PR checks do not prove that: a PR into another PR's branch skips the merge queue, so run the affected build and tests locally, land the stack bottom first through the queue, and rebase the next PR onto main after each squash. If a change cannot be split, say why in the PR description.
 - When creating or editing a PR with `gh`, use real newlines in Markdown bodies and verify the rendered title and description with `gh pr view`.
 - Once implementation and required checks are complete, update the PR title and description to summarize the finished work and plan, then mark the draft ready. After pushing, monitor CI and resolve failures caused by the change until all checks are green.
 

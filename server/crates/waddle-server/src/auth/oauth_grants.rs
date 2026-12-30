@@ -159,19 +159,21 @@ impl OAuthGrantStore {
             return Ok(false);
         };
         let session_id = text(&row, 0)?;
-        // The grant row goes first: a grant never outlives its session as a
-        // usable record, and no foreign key removes it with the session.
+        // The session goes first: the grant row is what marks a session as a
+        // third-party grant, so deleting it first would leave a live session
+        // that reads as an owner login. A grant row left behind by a failure
+        // between the two deletes belongs to no session and is swept.
         self.actor
             .ask(DbExecute {
-                sql: "DELETE FROM xmpp_oauth_grants WHERE grant_id = ?".to_string(),
-                params: vec![Value::from(grant_id)],
+                sql: "DELETE FROM sessions WHERE id = ?".to_string(),
+                params: vec![Value::from(session_id)],
             })
             .await
             .map_err(db_error)?;
         self.actor
             .ask(DbExecute {
-                sql: "DELETE FROM sessions WHERE id = ?".to_string(),
-                params: vec![Value::from(session_id)],
+                sql: "DELETE FROM xmpp_oauth_grants WHERE grant_id = ?".to_string(),
+                params: vec![Value::from(grant_id)],
             })
             .await
             .map_err(db_error)?;

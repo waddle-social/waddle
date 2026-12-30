@@ -243,6 +243,45 @@ async fn a_client_normal_credential_cannot_manage_account_access() {
 }
 
 #[tokio::test]
+async fn a_revoked_credential_on_a_live_stream_cannot_manage_account_access() {
+    let state = websocket_state().await;
+    let owner = create_test_session(&state, "alice").await;
+    let (client_session, grant_id) = grant(&state, "alice").await;
+
+    let (mut owner_peer, owner_server) = connect(Arc::clone(&state)).await;
+    authenticate_and_bind(&mut owner_peer, &owner.id).await;
+    // The third-party stream stays open across the revocation.
+    let (mut live, live_server) = connect(Arc::clone(&state)).await;
+    authenticate_and_bind_as(&mut live, &client_session.id, "app").await;
+
+    let revoked = cam_iq(
+        &mut owner_peer,
+        "revoke",
+        "set",
+        &format!("<revoke xmlns='{NS_CAM}' id='{grant_id}'/>"),
+    )
+    .await;
+    assert_eq!(revoked.attr("type"), Some("result"), "{revoked:?}");
+
+    // Its grant is gone, which must not read as an owner login.
+    for (kind, payload) in [
+        ("get", format!("<list xmlns='{NS_CAM}'/>")),
+        ("set", format!("<revoke xmlns='{NS_CAM}' id='{grant_id}'/>")),
+    ] {
+        let response = cam_iq(&mut live, "cam", kind, &payload).await;
+        assert_eq!(response.attr("type"), Some("error"), "{kind}");
+        assert!(response
+            .get_child("error", NS_CLIENT)
+            .and_then(|error| error.get_child("forbidden", "urn:ietf:params:xml:ns:xmpp-stanzas"))
+            .is_some());
+    }
+    owner_server.abort();
+    let _ = owner_server.await;
+    live_server.abort();
+    let _ = live_server.await;
+}
+
+#[tokio::test]
 async fn malformed_requests_are_bad_requests() {
     let state = websocket_state().await;
     let owner = create_test_session(&state, "alice").await;

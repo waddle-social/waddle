@@ -174,7 +174,11 @@ fn archived_room_messages_use_the_archived_author() {
             .and_then(|message| message.sender_display_name.as_deref()),
         Some("Alice Liddell")
     );
-    directory.observe_event(&ClientEvent::MamResult(Box::new(archived)));
+    // An unsolicited result, as the event bus carries it, teaches nothing.
+    directory.observe_event(&ClientEvent::MamResult(Box::new(archived.clone())));
+    assert_eq!(directory.display_name(&jid("alice@example.com")), None);
+    // A result the query collector accepted does.
+    directory.observe_archived(&archived);
     assert_eq!(
         directory.display_name(&jid("alice@example.com")).as_deref(),
         Some("Alice Liddell")

@@ -97,12 +97,67 @@ describe("joined-space requests", () => {
   });
 });
 
+const PUBLISH_OPTIONS = "http://jabber.org/protocol/pubsub#publish-options";
+
+function discoResult(features: string[]): string {
+  return `<iq type="result"><query xmlns="http://jabber.org/protocol/disco#info">${
+    features.map((feature) => `<feature var="${feature}"/>`).join("")
+  }</query></iq>`;
+}
+
 describe("the PEP store", () => {
+  test("a write is refused, and nothing is sent, unless the server advertises publish-options", async () => {
+    const answers: Array<() => string> = [
+      () => discoResult(["http://jabber.org/protocol/pubsub#persistent-items"]),
+      () => { throw new Error("timeout"); },
+    ];
+    for (const answer of answers) {
+      await withXml(async () => {
+        const sent: string[] = [];
+        const xmpp = {
+          async send_raw_iq(xml: string) {
+            if (xml.includes("disco#info")) return answer();
+            sent.push(xml);
+            return '<iq type="result"/>';
+          },
+        };
+        const store = pepJoinedSpaceStore(xmpp, "alice@home.test");
+        await expect(store.put({ serviceJid: "spaces.a.test", node: "main", follow: false })).rejects.toThrow(/publish-options/);
+        expect(sent).toHaveLength(0);
+      });
+    }
+  });
+
+  test("a failed capability check is asked again on the next write", async () => {
+    await withXml(async () => {
+      const sent: string[] = [];
+      let checks = 0;
+      const xmpp = {
+        async send_raw_iq(xml: string) {
+          if (xml.includes("disco#info")) {
+            checks += 1;
+            if (checks === 1) throw new Error("timeout");
+            return discoResult([PUBLISH_OPTIONS]);
+          }
+          sent.push(xml);
+          return '<iq type="result"/>';
+        },
+      };
+      const store = pepJoinedSpaceStore(xmpp, "alice@home.test");
+      const space = { serviceJid: "spaces.a.test", node: "main", follow: false };
+      await expect(store.put(space)).rejects.toThrow(/publish-options/);
+      await store.put(space);
+      expect(checks).toBe(2);
+      expect(sent).toHaveLength(1);
+    });
+  });
+
   test("a write changes only its own Space", async () => {
     await withXml(async () => {
       const sent: string[] = [];
       const xmpp = {
         async send_raw_iq(xml: string) {
+          if (xml.includes("disco#info")) return discoResult([PUBLISH_OPTIONS]);
           sent.push(xml);
           return '<iq type="result"/>';
         },

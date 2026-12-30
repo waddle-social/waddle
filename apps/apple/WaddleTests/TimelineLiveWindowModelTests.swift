@@ -282,6 +282,88 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
     }
 
+    func testTransientMarkerReportsDoNotRenewTheShortLandingBudget() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        advance(model, in: timeline)
+
+        // The marker crosses the viewport in flight, then the list stops short.
+        for _ in 0..<5 {
+            let follow = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(follow))
+            reportLiveMarker(model, near: true)
+            model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+            model.endScrolling(follow)
+        }
+        advance(model, in: timeline)
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, rendered)
+
+        // A settled return resumes the fill and restores its retry budget.
+        reportLiveMarker(model, near: true)
+        advance(model, in: timeline)
+        XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
+        let fill = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(fill))
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        model.endScrolling(fill)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+    }
+
+    func testMixedDriftAndShortLandingsShareOneRetryBudget() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        advance(model, in: timeline)
+
+        // The first follow settles on screen but drifts before any rows are added.
+        let first = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(first))
+        reportLiveMarker(model, near: true)
+        model.endScrolling(first)
+        XCTAssertNil(model.scroll)
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        advance(model, in: timeline)
+        for _ in 0..<4 {
+            let follow = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(follow))
+            model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+            model.endScrolling(follow)
+        }
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, rendered)
+    }
+
+    func testProgressAfterCancelingTheLastRetryRenewsTheBudget() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        advance(model, in: timeline)
+        for _ in 0..<4 {
+            let follow = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(follow))
+            model.endScrolling(follow)
+        }
+
+        // The fifth request is still queued when the marker reappears.
+        XCTAssertNotNil(model.scroll)
+        reportLiveMarker(model, near: true)
+        model.userScroll(true)
+        XCTAssertNil(model.scroll)
+        model.userScroll(false)
+        advance(model, in: timeline)
+        XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
+        let fill = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(fill))
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        model.endScrolling(fill)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+    }
+
     func testFillPausesForAReaderWhoScrolledAndResumesOnceTheMarkerIsBackOnScreen() throws {
         let (timeline, model) = makeTimeline()
         try finishScroll(model)
@@ -321,14 +403,119 @@ final class TimelineLiveWindowModelTests: XCTestCase {
         XCTAssertEqual(model.renderedRange, rendered)
     }
 
-    func testALandingRetryDoesNotPullADraggingReaderDown() throws {
+    func testMarkerPassingThroughTheViewportDuringADragDoesNotResumeFill() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        let rendered = model.renderedRange
+        model.userScroll(true)
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+        reportLiveMarker(model, near: true)
+        model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+
+        advance(model, in: timeline)
+        XCTAssertNil(model.scroll)
+        model.userScroll(false)
+        model.advanceLiveFill()
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, rendered)
+    }
+
+    func testDragCancelsAnUndeliveredFillOrRetryEvenAfterRelease() throws {
+        for kind in ["fill", "drift", "short"] {
+            let (timeline, model) = makeTimeline()
+            try finishScroll(model)
+            if kind == "drift" {
+                model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+            }
+            advance(model, in: timeline)
+            if kind == "short" {
+                let first = try XCTUnwrap(model.scroll)
+                XCTAssertTrue(model.beginScrolling(first))
+                model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+                model.endScrolling(first)
+            }
+            let queued = try XCTUnwrap(model.scroll)
+            model.userScroll(true)
+            XCTAssertNil(model.scroll, kind)
+            model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+            model.userScroll(false)
+            XCTAssertFalse(model.beginScrolling(queued), kind)
+            XCTAssertFalse(model.isScrollPending, kind)
+        }
+    }
+
+    func testCancelingAFillAppliesTheFarMarkerReportedBeforeTheDrag() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        advance(model, in: timeline)
+        XCTAssertNotNil(model.scroll)
+        // The sample arrived while delivery was pending. No endScrolling
+        // callback or later geometry report will apply it after cancellation.
+        reportLiveMarker(model, near: false)
+        model.userScroll(true)
+        model.userScroll(false)
+        XCTAssertFalse(model.isAtLiveEdge)
+        model.showLeftLiveEdge()
+        XCTAssertTrue(model.showsJump)
+
+        timeline.publish(timeline.items + [row(2_000, live: true)])
+        synchronize(model, with: timeline)
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.unseenCount, 1)
+    }
+
+    func testDragDoesNotCancelAnExplicitJumpThatReplacedAFill() throws {
+        let (timeline, model) = makeTimeline()
+        try finishScroll(model)
+        advance(model, in: timeline)
+        let fill = try XCTUnwrap(model.scroll)
+        model.jumpToLatest(in: timeline.feedIndex)
+        let jump = try XCTUnwrap(model.scroll)
+        XCTAssertEqual(jump.destination, .latest)
+        model.userScroll(true)
+        XCTAssertFalse(model.beginScrolling(fill))
+        XCTAssertTrue(model.beginScrolling(jump))
+    }
+
+    func testVisibleMarkerWaitsForIdleThenResumesWithoutAnotherSample() async throws {
         let (_, model) = makeTimeline()
+        // No earlier idle marker or queued step can cause the fill after release.
+        let opening = try XCTUnwrap(model.scroll)
+        XCTAssertTrue(model.beginScrolling(opening))
+        model.endScrolling(opening)
+        let rendered = model.renderedRange
+        model.userScroll(true)
+        reportLiveMarker(model, near: true)
+        XCTAssertFalse(model.canFillLive)
+        model.advanceLiveFill()
+        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.renderedRange, rendered)
+
+        model.userScroll(false)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while model.scroll == nil && ContinuousClock.now < deadline { await Task.yield() }
+        XCTAssertEqual(model.renderedRange.lowerBound, rendered.lowerBound - 5)
         let follow = try XCTUnwrap(model.scroll)
+        XCTAssertEqual(follow.destination, .follow(animated: false))
         XCTAssertTrue(model.beginScrolling(follow))
         model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
-        model.userScroll(true)
         model.endScrolling(follow)
-        XCTAssertNil(model.scroll)
+        XCTAssertEqual(model.scroll?.destination, .follow(animated: false))
+    }
+
+    func testOnlyAnUndisturbedFillFollowRetriesAShortLanding() throws {
+        for phase in ["idle", "dragging", "released"] {
+            let (timeline, model) = makeTimeline()
+            try finishScroll(model)
+            advance(model, in: timeline)
+            let follow = try XCTUnwrap(model.scroll)
+            XCTAssertTrue(model.beginScrolling(follow))
+            if phase != "idle" { model.userScroll(true) }
+            model.liveMarker(onScreen: false, near: true, generation: model.completedScrollGeneration)
+            if phase == "released" { model.userScroll(false) }
+            model.endScrolling(follow)
+            XCTAssertEqual(model.scroll?.destination, phase == "idle" ? .follow(animated: false) : nil, phase)
+        }
     }
 
     func testModelAsksForTheNextFillStepOnceTheListIsAtRestWithTheMarkerOnScreen() async throws {
