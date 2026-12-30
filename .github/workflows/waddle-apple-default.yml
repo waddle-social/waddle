@@ -61,7 +61,7 @@ jobs:
       - name: Re-record failing iOS snapshots
         continue-on-error: true
         env:
-          SNAPSHOT_TESTING_RECORD: failed
+          TEST_RUNNER_SNAPSHOT_TESTING_RECORD: failed
         run: |
           device="$(python3 apps/apple/scripts/newest-iphone-simulator.py)"
           xcrun simctl list devices | grep "$device"
