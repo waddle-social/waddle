@@ -19,7 +19,7 @@ use waddle_xmpp_client::ClientError;
 use waddle_xmpp_core::waddle_status_preference::{ManualStatus, StatusPreference};
 
 use crate::error::client_error_to_waddle;
-use crate::messaging_verbs::{account_bare_jid, require_publish_options, send_iq_with_timeout};
+use crate::messaging_verbs::{account_bare_jid, publish_private_pep, send_iq_with_timeout};
 use crate::{WaddleClient, WaddleError};
 
 /// A status the user pinned by hand (ADR-010): an RFC 6121 §4.7.2.1
@@ -121,14 +121,11 @@ impl WaddleClient {
         let Some(handle) = self.clone_handle().await else {
             return Err(WaddleError::NotConnected);
         };
-        require_publish_options(&self.config.jid, &handle).await?;
+        let account = self.account_bare_jid()?;
         let iq = build_status_preference_publish_iq(
             &Uuid::new_v4().to_string(),
             &status_preference_from_ffi(preference),
         );
-        send_iq_with_timeout(&handle, iq)
-            .await
-            .map(|_| ())
-            .map_err(|e| client_error_to_waddle(&e))
+        publish_private_pep(&handle, &account, iq).await
     }
 }

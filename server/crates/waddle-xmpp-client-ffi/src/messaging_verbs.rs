@@ -11,6 +11,9 @@
 //! return `Result<_, WaddleError>`. A direct chat and a MUC are
 //! [`WaddleMessageAudience`], not a bare flag.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
@@ -577,27 +580,65 @@ impl WaddleClient {
     }
 }
 
-/// XEP-0223 §5 and §6: private PEP data (status preference, story reads) must
-/// only be published where the account server honours
-/// `pubsub#publish-options`, otherwise the node can be created with the
-/// PEP default `presence` access and leak to contacts. Fails with
-/// `feature-not-implemented` when the feature is not advertised, and
-/// with the transport error when the probe itself fails; nothing is
-/// cached (each publish probes afresh), so a reconnect to another server is
-/// re-checked.
-pub(crate) async fn require_publish_options(
-    account_jid: &str,
-    handle: &ClientHandle,
-) -> Result<(), WaddleError> {
-    // XEP-0163 §4 (account owner service discovery): PEP support is
-    // advertised by the account, not by the server domain; a server that
-    // adds the identity and feature only to the account's own disco#info
-    // would otherwise be refused.
-    let account = account_jid.split('/').next().unwrap_or(account_jid);
-    publish_options_gate(handle.discover_info(account, None).await)
+/// What publishing private PEP data needs from a session: ask the account
+/// what it supports, and send the publish. [`ClientHandle`] is the real one;
+/// tests use a fake, so the gate can be checked on the wire.
+pub(crate) trait PrivatePepSession: Sync {
+    fn probe<'a>(
+        &'a self,
+        account: &'a BareJid,
+    ) -> Pin<Box<dyn Future<Output = ClientResult<DiscoInfoResult>> + Send + 'a>>;
+
+    fn send<'a>(
+        &'a self,
+        iq: Element,
+    ) -> Pin<Box<dyn Future<Output = ClientResult<Element>> + Send + 'a>>;
 }
 
-/// The refusal for a server that does not advertise publish-options.
+impl PrivatePepSession for ClientHandle {
+    fn probe<'a>(
+        &'a self,
+        account: &'a BareJid,
+    ) -> Pin<Box<dyn Future<Output = ClientResult<DiscoInfoResult>> + Send + 'a>> {
+        Box::pin(async move { self.discover_info(account.as_str(), None).await })
+    }
+
+    fn send<'a>(
+        &'a self,
+        iq: Element,
+    ) -> Pin<Box<dyn Future<Output = ClientResult<Element>> + Send + 'a>> {
+        Box::pin(send_iq_with_timeout(self, iq))
+    }
+}
+
+/// Publish private PEP data (status preference, story reads), but only where
+/// the account's server honours `pubsub#publish-options`: otherwise the node
+/// can be created with the PEP default `presence` access and leak to
+/// contacts (XEP-0223 §6). This is the only way these verbs publish, so the
+/// check cannot be dropped without dropping the publish.
+///
+/// The probe goes to the account's own bare JID, as XEP-0163 §6.1 (account
+/// owner service discovery) requires, and the account is the service that
+/// receives the publish. XEP-0223 §5 names the server domain instead; both
+/// are advertised by Waddle's own server, and a server that advertises PEP
+/// only on the account would be refused by a domain probe. Fails with
+/// `feature-not-implemented` when the account does not advertise both, and
+/// with the transport error when the probe fails. Nothing is cached, so a
+/// reconnect to another server is re-checked.
+pub(crate) async fn publish_private_pep<C: PrivatePepSession>(
+    session: &C,
+    account: &BareJid,
+    iq: Element,
+) -> Result<(), WaddleError> {
+    publish_options_gate(session.probe(account).await)?;
+    session
+        .send(iq)
+        .await
+        .map(|_| ())
+        .map_err(|e| client_error_to_waddle(&e))
+}
+
+/// Whether the probe's answer allows a private publish.
 fn publish_options_gate(probe: ClientResult<DiscoInfoResult>) -> Result<(), WaddleError> {
     let info = probe.map_err(|e| client_error_to_waddle(&e))?;
     // XEP-0223 §5: both PEP (the pubsub/pep identity) and publish-options.
@@ -656,7 +697,13 @@ mod publish_options_gate_tests {
     fn a_server_without_the_pep_identity_is_refused() {
         let mut no_pep = info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE]);
         no_pep.identities.clear();
-        assert!(publish_options_gate(Ok(no_pep)).is_err());
+        assert_eq!(
+            publish_options_gate(Ok(no_pep)),
+            Err(WaddleError::Stanza {
+                condition: "feature-not-implemented".to_owned(),
+                text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
+            })
+        );
     }
 
     /// A probe that fails must not read as support: the publish is refused
@@ -667,5 +714,85 @@ mod publish_options_gate_tests {
             publish_options_gate(Err(ClientError::Disconnected)),
             Err(WaddleError::NotConnected)
         );
+    }
+
+    struct FakeSession {
+        /// `None` is a probe that fails.
+        probe: Option<DiscoInfoResult>,
+        probed: std::sync::Mutex<Vec<BareJid>>,
+        sent: std::sync::Mutex<Vec<Element>>,
+    }
+
+    impl FakeSession {
+        fn new(probe: Option<DiscoInfoResult>) -> Self {
+            Self {
+                probe,
+                probed: std::sync::Mutex::default(),
+                sent: std::sync::Mutex::default(),
+            }
+        }
+    }
+
+    impl PrivatePepSession for FakeSession {
+        fn probe<'a>(
+            &'a self,
+            account: &'a BareJid,
+        ) -> Pin<Box<dyn Future<Output = ClientResult<DiscoInfoResult>> + Send + 'a>> {
+            self.probed.lock().unwrap().push(account.clone());
+            Box::pin(async move { self.probe.clone().ok_or(ClientError::Disconnected) })
+        }
+
+        fn send<'a>(
+            &'a self,
+            iq: Element,
+        ) -> Pin<Box<dyn Future<Output = ClientResult<Element>> + Send + 'a>> {
+            self.sent.lock().unwrap().push(iq.clone());
+            Box::pin(async move { Ok(iq) })
+        }
+    }
+
+    fn account() -> BareJid {
+        "alice@example.com".parse().unwrap()
+    }
+
+    fn publish_iq() -> Element {
+        Element::builder("iq", "jabber:client")
+            .attr(minidom::rxml::xml_ncname!("id").to_owned(), "p1")
+            .build()
+    }
+
+    #[tokio::test]
+    async fn a_publish_asks_the_account_first_and_is_sent_where_supported() {
+        let session = FakeSession::new(Some(info(&[NS_PUBSUB_PUBLISH_OPTIONS_FEATURE])));
+
+        publish_private_pep(&session, &account(), publish_iq())
+            .await
+            .expect("published");
+
+        assert_eq!(*session.probed.lock().unwrap(), [account()]);
+        assert_eq!(session.sent.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_is_published_where_publish_options_is_not_advertised() {
+        let session = FakeSession::new(Some(info(&["urn:xmpp:mam:2"])));
+
+        let result = publish_private_pep(&session, &account(), publish_iq()).await;
+
+        assert!(matches!(
+            result,
+            Err(WaddleError::Stanza { ref condition, .. }) if condition == "feature-not-implemented"
+        ));
+        assert!(session.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nothing_is_published_when_the_probe_fails() {
+        let session = FakeSession::new(None);
+
+        let result = publish_private_pep(&session, &account(), publish_iq()).await;
+
+        assert_eq!(result, Err(WaddleError::NotConnected));
+        assert!(session.sent.lock().unwrap().is_empty());
     }
 }

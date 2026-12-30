@@ -4,7 +4,7 @@ use minidom::Element;
 use crate::messaging::{MucAffiliation, MucRole};
 
 use super::{
-    build_muc_admin_affiliation_list_iq, build_muc_admin_affiliation_set_iq,
+    build_disco_info_iq, build_muc_admin_affiliation_list_iq, build_muc_admin_affiliation_set_iq,
     build_muc_admin_role_set_iq, build_roster_get_iq, build_user_search_form_iq,
     build_user_search_iq, build_waddle_inbox_mark_read_iq, parse_disco_info_result,
     parse_disco_items_result, parse_muc_admin_affiliation_query, parse_roster_result,
@@ -2277,4 +2277,18 @@ mod space_images {
         ));
         assert!(!is_first_party_image_url("not a url", "example.org"));
     }
+}
+
+#[test]
+fn a_disco_info_request_id_cannot_be_guessed() {
+    let first = build_disco_info_iq("alice@example.com", None);
+    let second = build_disco_info_iq("alice@example.com", None);
+    let suffix = |iq: &minidom::Element| {
+        iq.attr("id")
+            .and_then(|id| id.strip_prefix("disco-info-"))
+            .and_then(|rest| uuid::Uuid::parse_str(rest).ok())
+    };
+
+    assert!(suffix(&first).is_some(), "the id is a random UUID");
+    assert_ne!(suffix(&first), suffix(&second));
 }

@@ -34,7 +34,7 @@ use waddle_xmpp_core::xep0501::{
 };
 
 use crate::error::client_error_to_waddle;
-use crate::messaging_verbs::{require_publish_options, send_iq_with_timeout};
+use crate::messaging_verbs::{publish_private_pep, send_iq_with_timeout};
 use crate::{WaddleClient, WaddleError};
 
 /// One story. The caller decides whether it is still active by
@@ -354,12 +354,9 @@ impl WaddleClient {
         let Some(handle) = self.clone_handle().await else {
             return Err(WaddleError::NotConnected);
         };
-        require_publish_options(&self.config.jid, &handle).await?;
+        let account = self.account_bare_jid()?;
         let iq = build_story_reads_publish_iq(&fresh_iq_id(), &reads);
-        send_iq_with_timeout(&handle, iq)
-            .await
-            .map(|_| ())
-            .map_err(|e| client_error_to_waddle(&e))
+        publish_private_pep(&handle, &account, iq).await
     }
 
     /// XEP-0470: fetch the reaction counts on one story and which
