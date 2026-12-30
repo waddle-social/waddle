@@ -410,6 +410,7 @@ fn commit_in_write(
         )?;
         reconstructed |= crate::server::routes::websocket::handlers::message::group_dm_invite::restore_recorded_group_dm_invite(
             &mut plan, &submission.plan, &recorded, &unreceipted, &recorded_envelope,
+            occupant_id_secret,
         )?;
         let created_at =
             CanonicalMessageRepository::created_at_in_write(write.transaction_mut(), key)?;
