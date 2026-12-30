@@ -19,6 +19,7 @@ final class FakeCommunity {
     var reactionRequests: [String] = []
     var posts: [FeedPostDraft] = []
     var postedStories: [StoryDraft] = []
+    var readsPublishRequests = 0
     var publishedReads: [[String: Date]] = []
     var reactionWrites: [(story: String, emojis: [String])] = []
 
@@ -30,6 +31,10 @@ final class FakeCommunity {
         if held.contains(verb) {
             await withCheckedContinuation { waiting.append($0) }
         }
+    }
+
+    func releaseFirst() {
+        if !waiting.isEmpty { waiting.removeFirst().resume() }
     }
 
     func release() {
@@ -81,6 +86,8 @@ extension FakePort {
     }
 
     func publishStoryReads(_ reads: [String: Date]) async throws {
+        community.readsPublishRequests += 1
+        await community.hold("publishStoryReads")
         community.publishedReads.append(reads)
         try community.readsPublishResult.get()
     }

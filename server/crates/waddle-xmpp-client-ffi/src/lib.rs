@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use jid::{BareJid, FullJid};
 use minidom::Element;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex, RwLock};
 use url::Url;
 
 mod blocking;
@@ -184,13 +184,53 @@ use waddle_xmpp_client::{ClientResource, XmppClient};
 
 // ── Main client object ───────────────────────────────────────────────────────
 
+/// A replacement connection gets a new write queue. Waiters keep their
+/// original session, never the handle of a later connection.
+struct LiveSession<C> {
+    driver: C,
+    story_writes: Mutex<()>,
+    status_writes: Mutex<()>,
+    // A replacement may retire the session between driver polls, never
+    // in the middle of handing off a command.
+    admission: RwLock<()>,
+    retired: watch::Sender<bool>,
+}
+
+impl<C> LiveSession<C> {
+    fn new(driver: C) -> Self {
+        Self {
+            driver,
+            story_writes: Mutex::new(()),
+            status_writes: Mutex::new(()),
+            admission: RwLock::new(()),
+            retired: watch::Sender::new(false),
+        }
+    }
+}
+
+type SessionSlot<C> = Mutex<Option<Arc<LiveSession<C>>>>;
+
+/// Cancel queued and pending writes before a new session can take their place.
+/// A request already accepted by the transport cannot be recalled.
+async fn replace_session<C>(
+    slot: &SessionSlot<C>,
+    next: Option<Arc<LiveSession<C>>>,
+) -> Option<Arc<LiveSession<C>>> {
+    let mut current = slot.lock().await;
+    if let Some(old) = current.as_ref() {
+        let _exclusive = old.admission.write().await;
+        old.retired.send_replace(true);
+    }
+    std::mem::replace(&mut *current, next)
+}
+
 #[derive(uniffi::Object)]
 pub struct WaddleClient {
     config: WaddleConfig,
     // Stored as Arc<Box<...>> so the constructor can take a Box (UniFFI callback_interface
     // generates FfiConverter for Box<dyn Trait>, not Arc<dyn Trait>).
     listener: Arc<Box<dyn WaddleEventListener>>,
-    handle: Mutex<Option<ClientHandle>>,
+    handle: SessionSlot<ClientHandle>,
     /// Serializes XEP-0430 inbox queries: `messages='false'`
     /// responses carry no MAM `queryid`, so entry correlation relies
     /// on a single in-flight query — the invariant the wasm driver
@@ -349,14 +389,18 @@ impl WaddleClient {
         });
 
         self.services.lock().await.reset();
-        *self.handle.lock().await = Some(client_handle);
+        replace_session(
+            &self.handle,
+            Some(Arc::new(LiveSession::new(client_handle))),
+        )
+        .await;
     }
 
     pub async fn disconnect(&self) {
         self.services.lock().await.reset();
-        let handle = self.handle.lock().await.take();
+        let handle = replace_session(&self.handle, None).await;
         if let Some(h) = handle {
-            let _ = h.disconnect().await;
+            let _ = h.driver.disconnect().await;
         } else {
             // The Swift coordinator may discover a stale online state after
             // the FFI handle has already ended. Surface the terminal state so
@@ -466,22 +510,18 @@ impl WaddleClient {
             .map_err(|_| WaddleError::InvalidJid)
     }
 
-    /// Take a cheap [`ClientHandle`] clone under the mutex, dropping
-    /// the guard before returning so callers can await freely.
-    async fn clone_handle(&self) -> Option<ClientHandle> {
-        let guard = self.handle.lock().await;
-        match guard.as_ref() {
-            None => {
-                drop(guard);
-                self.emit_error("Not connected".to_string());
-                None
-            }
-            Some(h) => {
-                let handle = h.clone();
-                drop(guard);
-                Some(handle)
-            }
+    async fn clone_session(&self) -> Option<Arc<LiveSession<ClientHandle>>> {
+        let session = self.handle.lock().await.clone();
+        if session.is_none() {
+            self.emit_error("Not connected".to_string());
         }
+        session
+    }
+
+    async fn clone_handle(&self) -> Option<ClientHandle> {
+        self.clone_session()
+            .await
+            .map(|session| session.driver.clone())
     }
 
     fn parse_full_jid(&self, value: &str, op: &'static str) -> Option<FullJid> {

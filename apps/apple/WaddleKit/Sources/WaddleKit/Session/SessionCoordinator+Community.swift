@@ -91,10 +91,33 @@ extension SessionCoordinator {
     /// never over a copy that could not be fetched.
     private func syncStoryReads(at now: Date) async {
         guard !isStopped, connection == .online else { return }
+        // Serialize here, before an async port can reorder whole-item writes.
+        // Marks made while the port is busy share one fresh fetch and merge.
+        if let pending = pendingStoryReadSync, let queued = storyReadSync {
+            pendingStoryReadSync = max(pending, now)
+            await queued.value
+            return
+        }
+        // Each caller waits only for the batch containing its update.
+        let previous = storyReadSync
         let epoch = connectionEpoch
+        pendingStoryReadSync = now
+        let sync = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, epoch == connectionEpoch, let requested = pendingStoryReadSync else { return }
+            pendingStoryReadSync = nil
+            guard !isStopped, connection == .online else { return }
+            await syncStoryReadsOnce(at: requested, epoch: epoch)
+        }
+        storyReadSync = sync
+        await sync.value
+        if storyReadSync == sync { storyReadSync = nil }
+    }
+
+    private func syncStoryReadsOnce(at now: Date, epoch: Int) async {
         let port = self.port
         guard let remote = await Self.attempt({ try await port.fetchStoryReads() }),
-              epoch == connectionEpoch else { return }
+              epoch == connectionEpoch, !isStopped, connection == .online else { return }
         community.mergeReads(remote)
         let merged = StoryReads.pruned(community.reads, at: now)
         guard merged != StoryReads.pruned(remote, at: now) else { return }

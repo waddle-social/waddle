@@ -11,8 +11,12 @@
 //! return `Result<_, WaddleError>`. A direct chat and a MUC are
 //! [`WaddleMessageAudience`], not a bare flag.
 
+use std::future::Future;
+use std::task::Poll;
+
 use jid::{BareJid, Jid};
 use minidom::Element;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use waddle_xmpp_client::discovery::{
@@ -33,15 +37,14 @@ use waddle_xmpp_client::pin::{build_pin_list_iq, parse_pin_list_response};
 use waddle_xmpp_client::push::CommandDriver;
 use waddle_xmpp_client::request::StanzaId;
 use waddle_xmpp_client::xep::thread::ThreadRef;
-use waddle_xmpp_client::{ClientError, ClientHandle, ClientResult};
+use waddle_xmpp_client::{ClientError, ClientResult};
 
-/// Bound every fetch-style IQ round-trip:  itself has no
-/// request-level timeout, so a server that accepts but never answers
-/// would otherwise suspend the caller's `await` forever.
+/// Bound each IQ including enqueue time. The native driver's reply
+/// deadline starts only after the command has entered the channel.
 pub(crate) const IQ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-pub(crate) async fn send_iq_with_timeout(
-    handle: &ClientHandle,
+pub(crate) async fn send_iq_with_timeout<C: CommandDriver>(
+    handle: &C,
     iq: Element,
 ) -> Result<Element, ClientError> {
     match tokio::time::timeout(IQ_TIMEOUT, handle.send_iq(iq)).await {
@@ -59,7 +62,7 @@ use crate::convert::{
 use crate::error::client_error_to_waddle;
 use crate::send_outcome::send_failure_outcome;
 use crate::{
-    WaddleChatState, WaddleClient, WaddleError, WaddleLinkPreviewLookup,
+    LiveSession, WaddleChatState, WaddleClient, WaddleError, WaddleLinkPreviewLookup,
     WaddleLinkPreviewLookupStatus, WaddleMdsDisplayedEntry, WaddlePinEntry,
     WaddleSendMessageOutcome, WaddleSendOptions,
 };
@@ -580,6 +583,52 @@ impl WaddleClient {
     }
 }
 
+// A ready discovery reply and the following publish may run in one poll.
+// Check again between requests, before handing each one to the driver.
+impl<C: CommandDriver> CommandDriver for LiveSession<C> {
+    async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
+        let mut send = std::pin::pin!(self.driver.send_iq(iq));
+        std::future::poll_fn(|cx| {
+            // The native driver may enqueue on any poll. Keep retirement
+            // outside this synchronous handoff, including after backpressure.
+            // Never hold the guard while waiting for capacity or a reply.
+            let Ok(_admission) = self.admission.try_read() else {
+                return Poll::Ready(Err(ClientError::Disconnected));
+            };
+            if *self.retired.borrow() {
+                return Poll::Ready(Err(ClientError::Disconnected));
+            }
+            send.as_mut().poll(cx)
+        })
+        .await
+    }
+}
+
+/// Serialize whole-item replacements per node through discovery and publish.
+/// Queue time counts against the same two-IQ budget as an idle session.
+pub(super) async fn publish_ordered_private_pep<C: CommandDriver>(
+    session: &LiveSession<C>,
+    writes: &Mutex<()>,
+    account: &BareJid,
+    build: impl FnOnce() -> Element,
+) -> Result<(), WaddleError> {
+    let mut retired = session.retired.subscribe();
+    let publish = async {
+        let _turn = writes.lock().await;
+        let iq = build();
+        publish_private_pep(session, account, iq).await
+    };
+    // Prefer cancellation even if channel capacity becomes available on
+    // the same poll. Cancellation drops the send future and the queue guard.
+    tokio::select! {
+        biased;
+        _ = retired.wait_for(|retired| *retired) => Err(WaddleError::NotConnected),
+        result = tokio::time::timeout(IQ_TIMEOUT * 2, publish) => {
+            result.map_err(|_| WaddleError::Timeout)?
+        }
+    }
+}
+
 /// Publish private PEP data (status preference, story reads), but only where
 /// the account's server honours `pubsub#publish-options`: otherwise the node
 /// can be created with the PEP default `presence` access and leak to
@@ -603,21 +652,18 @@ pub(crate) async fn publish_private_pep<C: CommandDriver>(
     account: &BareJid,
     iq: Element,
 ) -> Result<(), WaddleError> {
-    let probe = match driver
-        .send_iq(build_disco_info_iq(account.as_str(), None))
-        .await
-    {
-        Ok(reply) => {
-            parse_disco_info_result(&reply, account.as_str()).ok_or_else(|| WaddleError::Stanza {
-                condition: "bad-request".to_owned(),
-                text: Some("response could not be parsed".to_owned()),
-            })
-        }
-        Err(e) => Err(client_error_to_waddle(&e)),
-    };
+    let probe =
+        match send_iq_with_timeout(driver, build_disco_info_iq(account.as_str(), None)).await {
+            Ok(reply) => parse_disco_info_result(&reply, account.as_str()).ok_or_else(|| {
+                WaddleError::Stanza {
+                    condition: "bad-request".to_owned(),
+                    text: Some("response could not be parsed".to_owned()),
+                }
+            }),
+            Err(e) => Err(client_error_to_waddle(&e)),
+        };
     publish_options_gate(probe)?;
-    driver
-        .send_iq(iq)
+    send_iq_with_timeout(driver, iq)
         .await
         .map(|_| ())
         .map_err(|e| client_error_to_waddle(&e))

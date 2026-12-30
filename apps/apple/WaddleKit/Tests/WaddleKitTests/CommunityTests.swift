@@ -318,6 +318,71 @@ struct CommunityTests {
         #expect(port.community.publishedReads == [["s1": date(900), "s2": now]])
     }
 
+    @Test func newerReadsWaitForTheEarlierPublishAndFetchAgain() async {
+        let (coordinator, port) = online()
+        port.community.held = ["publishStoryReads"]
+        var firstFinished = false
+        let first = Task {
+            await coordinator.markStoryRead("s1", at: now)
+            firstFinished = true
+        }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while port.community.readsPublishRequests == 0 && ContinuousClock.now < deadline { await Task.yield() }
+        let second = Task { await coordinator.markStoryRead("s2", at: now) }
+        while !coordinator.community.isRead("s2") && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(coordinator.community.isRead("s2"))
+        #expect(port.community.readsRequests == 1)
+        #expect(port.community.readsPublishRequests == 1)
+        port.community.reads = .success(["other": date(990)])
+        port.community.releaseFirst()
+        while (!firstFinished || port.community.readsPublishRequests < 2) && ContinuousClock.now < deadline {
+            await Task.yield()
+        }
+        #expect(firstFinished)
+        #expect(port.community.readsPublishRequests == 2)
+        #expect(port.community.publishedReads == [["s1": now]])
+        port.community.held = []
+        port.community.release()
+        await first.value
+        await second.value
+        #expect(port.community.publishedReads == [
+            ["s1": now],
+            ["s1": now, "s2": now, "other": date(990)]
+        ])
+    }
+
+    @Test func anOldReadSyncCannotDrainTheNextConnectionsPendingReads() async {
+        let (coordinator, port) = online()
+        port.community.held = ["publishStoryReads"]
+        let first = Task { await coordinator.markStoryRead("s1", at: now) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while port.community.readsPublishRequests == 0 && ContinuousClock.now < deadline { await Task.yield() }
+        let second = Task { await coordinator.markStoryRead("s2", at: now) }
+        while !coordinator.community.isRead("s2") && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(coordinator.community.isRead("s2"))
+        coordinator.connectionEpoch += 1
+        let third = Task { await coordinator.markStoryRead("s3", at: now) }
+        while port.community.readsPublishRequests < 2 && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(port.community.readsPublishRequests == 2)
+        let fourth = Task { await coordinator.markStoryRead("s4", at: now) }
+        while !coordinator.community.isRead("s4") && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(coordinator.community.isRead("s4"))
+
+        // The old connection finishes while the new one still has both
+        // an outstanding write and another read waiting to be published.
+        port.community.held = []
+        port.community.releaseFirst()
+        await first.value
+        await second.value
+        #expect(port.community.readsRequests == 2)
+        #expect(port.community.readsPublishRequests == 2)
+        port.community.release()
+        await third.value
+        await fourth.value
+        #expect(port.community.publishedReads.count == 3)
+        #expect(port.community.publishedReads.last == ["s1": now, "s2": now, "s3": now, "s4": now])
+    }
+
     @Test func seeingAStoryAgainPublishesNothing() async {
         let (coordinator, port) = online()
         port.community.reads = .success(["s1": date(900)])
