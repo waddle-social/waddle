@@ -380,7 +380,7 @@ final class TimelineWindowModel {
     /// nudge from a drift, so such a reader can be followed, at most `maxLandingAttempts` times
     /// per fill step.
     private func followAgainAfterDrift() {
-        guard mode == .live, !userScrolledSinceMarkerOnScreen, liveEndsReady,
+        guard mode == .live, liveEndsReady,
               projection.range.lowerBound > window.range.lowerBound,
               let sample = liveMarkerSample, sample.near, !sample.onScreen,
               liveMarkerBefore?.onScreen == true, shortFollows < Self.maxLandingAttempts,
