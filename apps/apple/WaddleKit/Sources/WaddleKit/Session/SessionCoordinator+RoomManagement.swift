@@ -70,19 +70,19 @@ extension SessionCoordinator {
         var result = RoomLeaveResult.savedForAllDevices
         do {
             try await giveUp(room, .left) {
-                try await afterEarlierBookmarkWrites(to: .room(room)) { [self] in
-                    do {
+                do {
+                    try await afterEarlierBookmarkWrites(to: .room(room)) { [self] in
                         try await port.setRoomMembership(.left, of: room, name: channel.name)
-                    } catch PortError.rejected, PortError.failed {
-                        // The server will not keep the bookmark (it may not
-                        // honour publish-options for private data). Leaving
-                        // the room does not depend on it.
-                        result = .leftOnThisDeviceOnly
                     }
-                    // Marked before the next write to the bookmark gets
-                    // its turn, so that one sees the room as left.
-                    if let recorded = directory.channel(for: room) { markChannel(recorded, left: true) }
+                } catch PortError.rejected, PortError.failed {
+                    // The server will not keep the bookmark (it may not
+                    // honour publish-options for private data). Leaving
+                    // the room does not depend on it.
+                    result = .leftOnThisDeviceOnly
                 }
+                // Marked before the next write to the bookmark gets
+                // its turn, so that one sees the room as left.
+                if let recorded = directory.channel(for: room) { markChannel(recorded, left: true) }
                 await port.leaveRoom(room, nick: nick)
             }
         } catch PortError.timeout {
