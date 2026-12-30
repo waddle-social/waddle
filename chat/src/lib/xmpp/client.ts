@@ -47,6 +47,8 @@ import type { CallWireSender } from "@/lib/calls/outbound";
 import type { CallEvent, CallState, ExternalService } from "@/lib/calls/types";
 import { coerceExternalServices } from "@/lib/calls/ice-servers";
 import { acceptInCallReaction } from "@/lib/calls/in-call-reactions";
+import { serverHonorsPublishOptions } from "./publish-options-support";
+import type { RawIqClient } from "./xml-stanza";
 import { bareJidKey, barePeerJid, fullJidIdentityKey, jidDomain, jidLocalpart, resourceOf, roomBareJidFor } from "./jid";
 import { TypedEventBus } from "./client-events";
 import type {
@@ -3406,6 +3408,16 @@ export class BrowserXmppClient {
     name?: string;
     richPayloadOptIn?: boolean;
   }): Promise<SetRoomNotificationModeOutcome> { return this.pubsub.setRoomNotificationMode(opts); }
+
+  /**
+   * Whether the account's server advertises PEP with publish-options, so
+   * private data (bookmarks) may be stored on it (XEP-0223). Asked fresh each
+   * time: it is used only to explain a refused write.
+   */
+  async storesPrivateData(): Promise<boolean> {
+    const xmpp = await this.requireConnectedXmpp();
+    return serverHonorsPublishOptions(xmpp as unknown as RawIqClient, barePeerJid(this.session.jid));
+  }
 
   async setRoomMembership(opts: {
     roomJid: string;

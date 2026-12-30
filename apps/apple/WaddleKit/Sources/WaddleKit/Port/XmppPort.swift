@@ -27,6 +27,15 @@ public enum RoomMembership: Hashable, Sendable {
     case joined(notifyMode: NotifyMode)
 }
 
+/// What leaving a room did beyond this session.
+public enum RoomLeaveResult: Equatable, Sendable {
+    /// The account records the leave: no device joins the room.
+    case savedForAllDevices
+    /// The room was left here, but the server would not store the bookmark,
+    /// so other devices may still show the room as joined.
+    case leftOnThisDeviceOnly
+}
+
 /// Outcome of a message send.
 public enum SendOutcome: Equatable, Sendable {
     /// Written to the stream under this client stanza id.

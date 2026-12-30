@@ -53,22 +53,36 @@ extension SessionCoordinator {
         try await giveUp(room, .forgotten) { try await port.leaveGroupDM(room) }
     }
 
-    /// Leaves a room on every device of the account, until it rejoins:
-    /// the account records that it left, with the room's notifications
-    /// off, and this session leaves the room. The room stays known, among
-    /// the rooms the account left, and the account keeps its role there.
-    /// A huddle there is left first. Throws `PortError` on failure.
-    public func leaveRoom(_ room: BareJID) async throws {
+    /// Leaves a room. This session leaves the room, and the account
+    /// records that it left, with the room's notifications off, so that
+    /// every device stays out until it rejoins. The room stays known,
+    /// among the rooms the account left, and the account keeps its role
+    /// there. A huddle there is left first.
+    ///
+    /// The two steps are separate: when the server refuses or cannot store
+    /// the bookmark, the room is still left here and the result says the
+    /// other devices were not told. Throws `PortError` when the room could
+    /// not be left at all.
+    @discardableResult
+    public func leaveRoom(_ room: BareJID) async throws -> RoomLeaveResult {
         guard let channel = directory.channel(for: room), !channel.isGroupDM else { throw PortError.invalidRequest }
         let nick = presence.selfNicks[room] ?? account.nick
+        var result = RoomLeaveResult.savedForAllDevices
         do {
             try await giveUp(room, .left) {
-                try await afterEarlierBookmarkWrites(to: .room(room)) { [self] in
-                    try await port.setRoomMembership(.left, of: room, name: channel.name)
-                    // Marked before the next write to the bookmark gets
-                    // its turn, so that one sees the room as left.
-                    if let recorded = directory.channel(for: room) { markChannel(recorded, left: true) }
+                do {
+                    try await afterEarlierBookmarkWrites(to: .room(room)) { [self] in
+                        try await port.setRoomMembership(.left, of: room, name: channel.name)
+                    }
+                } catch PortError.rejected, PortError.failed {
+                    // The server will not keep the bookmark (it may not
+                    // honour publish-options for private data). Leaving
+                    // the room does not depend on it.
+                    result = .leftOnThisDeviceOnly
                 }
+                // Marked before the next write to the bookmark gets
+                // its turn, so that one sees the room as left.
+                if let recorded = directory.channel(for: room) { markChannel(recorded, left: true) }
                 await port.leaveRoom(room, nick: nick)
             }
         } catch PortError.timeout {
@@ -77,6 +91,7 @@ extension SessionCoordinator {
             await refreshDirectory(joiningOnlyNewRooms: true)
             guard directory.hasLeft(room) else { throw PortError.timeout }
         }
+        return result
     }
 
     /// Rejoins a room the account left, with the room's default
