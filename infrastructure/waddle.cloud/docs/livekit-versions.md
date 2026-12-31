@@ -36,7 +36,7 @@ before the required PR smoke check can run.
 
 | Pin | Expected PR contents |
 | --- | --- |
-| SFU and chart companions | Image pins in chart defaults and any GitOps overrides, chart patch version, `appVersion` for the SFU and `waddle.social/component-versions`. Moving the shared release onto a new chart is a separate operation under [#3645](https://github.com/waddle-social/waddle/issues/3645). |
+| SFU and chart companions | Image pins in chart defaults and any GitOps overrides, chart patch version, `appVersion` for the SFU and `waddle.social/component-versions`. Moving the shared release onto a new chart is a separate change of `version` in `gitops/livekit-sfu/helmrelease.yaml`, merged in a window with no calls. |
 | Web | `livekit-client` and `@livekit/track-processors` in `chat/package.json` with root `bun.lock`. |
 | Android | `io.livekit:livekit-android` through the shared `livekit` version in `apps/android/gradle/libs.versions.toml`. |
 | Apple | Exact `packages.LiveKit.exactVersion` in `apps/apple/project.yml`, the XcodeGen project and its workspace `Package.resolved`, including the WebRTC and FFI pins. |

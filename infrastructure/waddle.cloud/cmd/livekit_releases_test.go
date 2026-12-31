@@ -578,7 +578,7 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render production values: %v\n%s", err, out)
 	}
-	// #3645 upgrades production in place: the names must not change, or Helm
+	// Production is upgraded in place: the names must not change, or Helm
 	// replaces the resources and orphans the old ones. Helm supplies the
 	// namespace at install, so the rendered resources carry none.
 	validate := livekitSchemaValidator(t)

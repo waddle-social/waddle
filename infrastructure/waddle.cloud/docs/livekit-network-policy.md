@@ -48,13 +48,13 @@ relay range, metrics namespace and webhook destination.
 
 ## Move the shared SFU without a policy gap
 
-Production stays on chart 0.2.0 until #3645. Keep
-`gitops/livekit-sfu/networkpolicy.yaml` in the Kustomization while that
-version is pinned. Upgrading the chart can restart the only SFU pod.
+Production moves from chart 0.2.0 to 0.7.0 in #3645. Keep
+`gitops/livekit-sfu/networkpolicy.yaml` in the Kustomization until step 4.
+Upgrading the chart restarts the only SFU pod.
 
-1. In a quiet window with no active calls, upgrade the HelmRelease to 0.4.0
-   or later with the policy enabled. Keep the GitOps policy in this change.
-   Helm creates `livekit-sfu-policy` alongside Flux's `livekit-sfu`.
+1. In a quiet window with no active calls, merge the HelmRelease's new chart
+   version. Keep the GitOps policy in this change. Helm creates
+   `livekit-sfu-policy` alongside Flux's `livekit-sfu`.
 2. Wait for the HelmRelease to be ready. Check that both policies select
    the current SFU pod and that Cilium has applied the new policy on the
    node running it. Check the Cilium endpoint's realized ingress and egress
