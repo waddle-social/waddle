@@ -7,25 +7,28 @@
 //! It never touches the database; the worker records the result in
 //! phase 3.
 //!
-//! The FCM message carries the same RFC 8291 `aes128gcm` ciphertext of
-//! the v1 push envelope that Web Push delivers, encrypted to the
-//! `p256dh`/`auth` keys the Android client registered, so Google never
-//! sees the conversation, class or item.
+//! The FCM message carries the v1 push envelope that Web Push delivers,
+//! sealed with post-quantum hybrid HPKE (X-Wing,
+//! [`waddle_xmpp_core::push_seal`]) to the key the Android client
+//! registered, so Google never sees the conversation, class or item, and
+//! a recording of the traffic stays sealed against a quantum attacker.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use waddle_xmpp::push::encrypt;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use waddle_xmpp::push::envelope::PushEnvelope;
 use waddle_xmpp::push::fcm::{
     FcmAccessToken, FcmAccessTokenSource, FcmAppId, FcmMessage, FcmMessageError, FcmOutcome,
     FcmPriority, FcmProjectId, FcmRegistrationToken, FcmRequest, FcmSender, FcmTokenError,
     FcmTransient, FcmTtl,
 };
-use waddle_xmpp::push::types::{SubscriptionKeys, TransientFailure, WebPushCryptoError};
+use waddle_xmpp::push::types::{EncryptedPayload, TransientFailure};
 use waddle_xmpp::push::Urgency;
 use waddle_xmpp::telemetry::attributes::{MetricAttribute, PushRetryReason};
+use waddle_xmpp_core::push_seal::{self, PushSealError, PushSealPublicKey};
 
 use super::dispatch::{envelope_item, ParsedPushPayload, RetryMetadata, SealedActiveDevice};
 use super::secrets::PushSecretCipher;
@@ -38,8 +41,9 @@ pub(crate) const ATTEMPT_STATUS_FCM_GONE: &str = "fcm-gone";
 /// or naming no field once this process has had a message accepted), or
 /// the stored token is not a registration token. Disables the device.
 pub(crate) const ATTEMPT_STATUS_FCM_INVALID_TOKEN: &str = "fcm-invalid-token";
-/// The stored `p256dh`/`auth` keys do not decode: the ciphertext can never
-/// be built for this device. Disables the device, like `web-invalid-keys`.
+/// The stored sealing key does not decode as an X-Wing public key (for
+/// example a row registered before the switch from RFC 8291): the
+/// ciphertext can never be built for this device. Disables the device, like `web-invalid-keys`.
 pub(crate) const ATTEMPT_STATUS_FCM_INVALID_KEYS: &str = "fcm-invalid-keys";
 pub(crate) const ATTEMPT_STATUS_FCM_RATE_LIMITED: &str = "fcm-rate-limited";
 /// Connection setup failed before sending the notification request.
@@ -168,7 +172,7 @@ impl FcmAttempt {
 /// A sealed Android device row, unsealed and validated.
 struct FcmTarget {
     token: FcmRegistrationToken,
-    keys: SubscriptionKeys,
+    seal_key: PushSealPublicKey,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,12 +205,10 @@ impl FcmTarget {
             .sealed_provider_token
             .as_ref()
             .ok_or(FcmSkipReason::MissingToken)?;
-        let (Some(sealed_p256dh), Some(sealed_auth)) = (
-            device.sealed_key_material.as_ref(),
-            device.sealed_provider_auth.as_ref(),
-        ) else {
-            return Err(FcmSkipReason::MissingKeys);
-        };
+        let sealed_key = device
+            .sealed_key_material
+            .as_ref()
+            .ok_or(FcmSkipReason::MissingKeys)?;
         let open = |sealed: &String| {
             cipher
                 .open(sealed)
@@ -214,12 +216,14 @@ impl FcmTarget {
                 .map_err(|_| FcmSkipReason::UnsealFailed)
         };
         let token = open(sealed_token)?;
-        let p256dh = open(sealed_p256dh)?;
-        let auth = open(sealed_auth)?;
+        let seal_key = open(sealed_key)?;
         let token = FcmRegistrationToken::parse(&token).map_err(|_| FcmSkipReason::InvalidToken)?;
-        let keys = SubscriptionKeys::from_base64url(&p256dh, &auth)
-            .map_err(|_| FcmSkipReason::InvalidKeys)?;
-        Ok(Self { token, keys })
+        let seal_key = URL_SAFE_NO_PAD
+            .decode(seal_key.as_bytes())
+            .ok()
+            .and_then(|bytes| PushSealPublicKey::from_bytes(&bytes).ok())
+            .ok_or(FcmSkipReason::InvalidKeys)?;
+        Ok(Self { token, seal_key })
     }
 }
 
@@ -325,11 +329,15 @@ pub(super) async fn dispatch_fcm_device(
         .with_seq(parsed.seq)
         .to_plaintext(),
     );
-    let payload = match encrypt::encrypt(&target.keys, &plaintext, policy.bucket_size()) {
-        Ok(payload) => payload,
-        Err(error @ WebPushCryptoError::PayloadTooLarge { .. }) => {
+    let payload = match push_seal::seal(&target.seal_key, &plaintext, policy.bucket_size()) {
+        Ok(sealed) => EncryptedPayload::new(sealed),
+        Err(error @ PushSealError::PayloadTooLarge { .. }) => {
             log_skip(parsed, ATTEMPT_STATUS_FCM_PAYLOAD_TOO_LARGE);
             return FcmAttempt::failed(ATTEMPT_STATUS_FCM_PAYLOAD_TOO_LARGE, error.to_string());
+        }
+        Err(error @ PushSealError::InvalidPublicKey) => {
+            log_skip(parsed, ATTEMPT_STATUS_FCM_INVALID_KEYS);
+            return FcmAttempt::failed(ATTEMPT_STATUS_FCM_INVALID_KEYS, error.to_string());
         }
         Err(error) => {
             log_skip(parsed, ATTEMPT_STATUS_FCM_INTERNAL_ERROR);

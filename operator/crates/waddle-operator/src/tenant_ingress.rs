@@ -364,6 +364,11 @@ pub fn build_certificate_manifest(
                 "group": "cert-manager.io",
             },
             "dnsNames": dns_names,
+            "privateKey": {
+                "algorithm": "ECDSA",
+                "size": 384,
+                "rotationPolicy": "Always",
+            },
         },
     })
 }
@@ -1346,6 +1351,23 @@ mod tests {
             controller: Some(true),
             block_owner_deletion: Some(true),
         }
+    }
+
+    #[test]
+    fn byo_certificate_requests_an_ecdsa_p384_key() {
+        let labels = tenant_ingress_labels("waddle", "waddle.rawkode.chat");
+        let cert = build_certificate_manifest(
+            "waddle-tenant-waddle-rawkode-chat-tls",
+            "waddle-next",
+            "letsencrypt-production",
+            &["rawkode.chat".to_owned()],
+            &labels,
+            &sample_owner(),
+        );
+        assert_eq!(
+            cert["spec"]["privateKey"],
+            json!({"algorithm": "ECDSA", "size": 384, "rotationPolicy": "Always"})
+        );
     }
 
     #[test]

@@ -124,8 +124,10 @@ impl CredentialStatus {
 /// Supported Broker Encryption Subkey (BESK) algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubkeyAlg {
-    /// NIST P-256 ECDH.
-    P256Ecdh,
+    /// Hybrid NIST P-256 ECDH + ML-KEM-768 (FIPS 203). The public key is the
+    /// uncompressed SEC1 P-256 point (65 bytes) followed by the ML-KEM-768
+    /// encapsulation key (1184 bytes).
+    P256MlKem768,
 }
 
 impl SubkeyAlg {
@@ -133,7 +135,7 @@ impl SubkeyAlg {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::P256Ecdh => "p256-ecdh",
+            Self::P256MlKem768 => "p256-mlkem768",
         }
     }
 
@@ -143,7 +145,7 @@ impl SubkeyAlg {
     /// Returns [`CredentialParseError::InvalidAttribute`] for unknown values.
     pub fn from_token(raw: &str) -> Result<Self, CredentialParseError> {
         match raw {
-            "p256-ecdh" => Ok(Self::P256Ecdh),
+            "p256-mlkem768" => Ok(Self::P256MlKem768),
             _ => Err(CredentialParseError::InvalidAttribute("alg")),
         }
     }
@@ -152,8 +154,9 @@ impl SubkeyAlg {
 /// Supported client-to-broker envelope sealing algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealAlg {
-    /// Ephemeral P-256 ECDH + HKDF-SHA256 + AES-256-GCM.
-    P256EcdhHkdfSha256Aes256Gcm,
+    /// Hybrid ephemeral P-256 ECDH + ML-KEM-768 encapsulation, both shared
+    /// secrets combined with HKDF-SHA256, then AES-256-GCM.
+    P256MlKem768HkdfSha256Aes256Gcm,
 }
 
 impl SealAlg {
@@ -161,7 +164,7 @@ impl SealAlg {
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::P256EcdhHkdfSha256Aes256Gcm => "p256-ecdh-hkdf-sha256-aes256gcm",
+            Self::P256MlKem768HkdfSha256Aes256Gcm => "p256-mlkem768-hkdf-sha256-aes256gcm",
         }
     }
 
@@ -171,13 +174,13 @@ impl SealAlg {
     /// Returns [`CredentialParseError::InvalidAttribute`] for unknown values.
     pub fn from_token(raw: &str) -> Result<Self, CredentialParseError> {
         match raw {
-            "p256-ecdh-hkdf-sha256-aes256gcm" => Ok(Self::P256EcdhHkdfSha256Aes256Gcm),
+            "p256-mlkem768-hkdf-sha256-aes256gcm" => Ok(Self::P256MlKem768HkdfSha256Aes256Gcm),
             _ => Err(CredentialParseError::InvalidAttribute("alg")),
         }
     }
 }
 
-/// Supported signature algorithms for Root BKSK and device keys.
+/// Supported device-key signature algorithms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SigningAlg {
     /// NIST P-256 ECDSA (SHA-256).
@@ -200,6 +203,37 @@ impl SigningAlg {
     pub fn from_token(raw: &str) -> Result<Self, CredentialParseError> {
         match raw {
             "p256-ecdsa" => Ok(Self::P256Ecdsa),
+            _ => Err(CredentialParseError::InvalidAttribute("alg")),
+        }
+    }
+}
+
+/// Supported Root Broker-Key-Signing Key (BKSK) signature algorithms.
+///
+/// Separate from [`SigningAlg`] so a device key can never claim a root
+/// algorithm and a subkey bundle can never claim a device algorithm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootSigningAlg {
+    /// ML-DSA-65 (FIPS 204, pure, empty context) over a raw 1952-byte public key.
+    MlDsa65,
+}
+
+impl RootSigningAlg {
+    /// Returns the canonical wire token.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MlDsa65 => "ml-dsa-65",
+        }
+    }
+
+    /// Parses a wire root signing algorithm token.
+    ///
+    /// # Errors
+    /// Returns [`CredentialParseError::InvalidAttribute`] for unknown values.
+    pub fn from_token(raw: &str) -> Result<Self, CredentialParseError> {
+        match raw {
+            "ml-dsa-65" => Ok(Self::MlDsa65),
             _ => Err(CredentialParseError::InvalidAttribute("alg")),
         }
     }
@@ -305,8 +339,9 @@ pub struct SealedPayloadXml {
     pub subkey_id: String,
     /// Sealing algorithm.
     pub alg: SealAlg,
-    /// Base64-encoded uncompressed SEC1 ephemeral P-256 public key.
-    pub ephemeral_key_b64: String,
+    /// Base64-encoded hybrid encapsulation: uncompressed SEC1 ephemeral P-256
+    /// public key (65 bytes) followed by the ML-KEM-768 ciphertext (1088 bytes).
+    pub encapsulation_b64: String,
     /// Base64-encoded AES-256-GCM ciphertext + tag.
     pub ciphertext_b64: String,
 }
@@ -319,9 +354,9 @@ impl SealedPayloadXml {
             .attr(xml_ncname!("subkey-id").to_owned(), self.subkey_id.as_str())
             .attr(xml_ncname!("alg").to_owned(), self.alg.as_str())
             .append(
-                Element::builder("ephemeral-key", NS_WADDLE_CREDENTIAL)
+                Element::builder("encapsulation", NS_WADDLE_CREDENTIAL)
                     .attr(xml_ncname!("encoding").to_owned(), "base64")
-                    .append(self.ephemeral_key_b64.as_str())
+                    .append(self.encapsulation_b64.as_str())
                     .build(),
             )
             .append(
@@ -343,12 +378,12 @@ impl TryFrom<&Element> for SealedPayloadXml {
         }
         let subkey_id = req_attr(el, "subkey-id")?.to_owned();
         let alg = SealAlg::from_token(req_attr(el, "alg")?)?;
-        let ephemeral_key_b64 = req_child_text(el, "ephemeral-key")?;
+        let encapsulation_b64 = req_child_text(el, "encapsulation")?;
         let ciphertext_b64 = req_child_text(el, "ciphertext")?;
         Ok(Self {
             subkey_id,
             alg,
-            ephemeral_key_b64,
+            encapsulation_b64,
             ciphertext_b64,
         })
     }
@@ -889,10 +924,10 @@ pub struct SubkeyBundleXml {
     pub not_before_ms: i64,
     /// Validity window end (Unix ms).
     pub not_after_ms: i64,
-    /// Base64-encoded SEC1 P-256 public key.
+    /// Base64-encoded hybrid subkey public key (see [`SubkeyAlg::P256MlKem768`]).
     pub public_key_b64: String,
     /// Root signature algorithm.
-    pub root_sig_alg: SigningAlg,
+    pub root_sig_alg: RootSigningAlg,
     /// Base64-encoded Root BKSK signature.
     pub root_signature_b64: String,
 }
@@ -1069,7 +1104,7 @@ impl TryFrom<&Element> for CredentialResponse {
                 let sig_el = el
                     .get_child("root-signature", NS_WADDLE_CREDENTIAL)
                     .ok_or(CredentialParseError::MissingChild("root-signature"))?;
-                let root_sig_alg = SigningAlg::from_token(req_attr(sig_el, "alg")?)?;
+                let root_sig_alg = RootSigningAlg::from_token(req_attr(sig_el, "alg")?)?;
                 let root_signature_b64 = sig_el.text();
                 if root_signature_b64.trim().is_empty() {
                     return Err(CredentialParseError::MissingText("root-signature"));
@@ -1210,8 +1245,8 @@ mod tests {
             expires_at_ms: 1_760_000_300_000,
             sealed_payload: SealedPayloadXml {
                 subkey_id: "0195a000-0000-7000-8000-000000000001".to_owned(),
-                alg: SealAlg::P256EcdhHkdfSha256Aes256Gcm,
-                ephemeral_key_b64: "BGVwaGtleQ==".to_owned(),
+                alg: SealAlg::P256MlKem768HkdfSha256Aes256Gcm,
+                encapsulation_b64: "BGVwaGtleQ==".to_owned(),
                 ciphertext_b64: "Y2lwaGVydGV4dA==".to_owned(),
             },
             idp_proof: IdpProofXml::ColonyJwt {
@@ -1243,6 +1278,62 @@ mod tests {
         assert_eq!(
             CredentialResponse::try_from(&receipt_el).expect("parse receipt"),
             receipt
+        );
+    }
+
+    fn subkey_bundle() -> CredentialResponse {
+        CredentialResponse::SubkeyBundle(SubkeyBundleXml {
+            version: CredentialProtocolVersion::V1,
+            trust_domain: "example.com".to_owned(),
+            root_kid: "0011223344556677".to_owned(),
+            subkey_id: "0195a000-0000-7000-8000-000000000001".to_owned(),
+            alg: SubkeyAlg::P256MlKem768,
+            key_epoch: 1,
+            not_before_ms: 1,
+            not_after_ms: 2,
+            public_key_b64: "cGs=".to_owned(),
+            root_sig_alg: RootSigningAlg::MlDsa65,
+            root_signature_b64: "c2ln".to_owned(),
+        })
+    }
+
+    #[test]
+    fn waddle_credential_subkey_bundle_roundtrips_pq_algorithms() {
+        let bundle = subkey_bundle();
+        let el = bundle.build_element();
+        assert_eq!(el.attr("alg"), Some("p256-mlkem768"));
+        assert_eq!(
+            el.get_child("root-signature", NS_WADDLE_CREDENTIAL)
+                .and_then(|sig| sig.attr("alg")),
+            Some("ml-dsa-65")
+        );
+        assert_eq!(
+            CredentialResponse::try_from(&el).expect("parse bundle"),
+            bundle
+        );
+    }
+
+    #[test]
+    fn waddle_credential_rejects_classical_and_crossed_algorithms() {
+        assert!(SubkeyAlg::from_token("p256-ecdh").is_err());
+        assert!(SealAlg::from_token("p256-ecdh-hkdf-sha256-aes256gcm").is_err());
+        // Root and device algorithms are disjoint closed sets.
+        assert!(RootSigningAlg::from_token("p256-ecdsa").is_err());
+        assert!(SigningAlg::from_token("ml-dsa-65").is_err());
+
+        let mut el = subkey_bundle().build_element();
+        for child in el.children_mut() {
+            if child.is("root-signature", NS_WADDLE_CREDENTIAL) {
+                child.set_attr(
+                    minidom::rxml::Namespace::NONE,
+                    xml_ncname!("alg").to_owned(),
+                    "p256-ecdsa",
+                );
+            }
+        }
+        assert_eq!(
+            CredentialResponse::try_from(&el),
+            Err(CredentialParseError::InvalidAttribute("alg"))
         );
     }
 

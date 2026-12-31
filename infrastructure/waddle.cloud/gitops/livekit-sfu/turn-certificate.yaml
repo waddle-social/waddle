@@ -5,6 +5,10 @@ metadata:
   namespace: livekit
 spec:
   secretName: turn-waddle-social-tls
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
   issuerRef:
     name: letsencrypt-production
     kind: ClusterIssuer

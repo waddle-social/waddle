@@ -35,7 +35,8 @@
       "name": "Chat",
       "description": "General member chat",
       "kind": "text",
-      "default": true
+      "default": true,
+      "federated": true
     },
     {
       "id": "announcements",

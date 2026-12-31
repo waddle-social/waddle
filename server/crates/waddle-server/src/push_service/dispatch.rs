@@ -337,11 +337,9 @@ pub(crate) struct SealedActiveDevice {
     /// `push_devices.provider_token`: the Web Push `auth` secret, the
     /// APNs device token or the FCM registration token, sealed.
     pub sealed_provider_token: Option<String>,
-    /// `push_devices.provider_key_material`: the Web Push or FCM
-    /// `p256dh` key, sealed.
+    /// `push_devices.provider_key_material`: the Web Push `p256dh` key
+    /// or the FCM X-Wing sealing key, sealed.
     pub sealed_key_material: Option<String>,
-    /// `push_devices.provider_auth`: the FCM `auth` secret, sealed.
-    pub sealed_provider_auth: Option<String>,
 }
 
 /// Resolved Web Push target ready for `encrypt` + `send`.

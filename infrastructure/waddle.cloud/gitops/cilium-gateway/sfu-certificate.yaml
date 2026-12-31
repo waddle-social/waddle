@@ -5,6 +5,10 @@ metadata:
   namespace: default
 spec:
   secretName: sfu-waddle-social-tls
+  privateKey:
+    algorithm: ECDSA
+    size: 384
+    rotationPolicy: Always
   issuerRef:
     name: letsencrypt-production
     kind: ClusterIssuer

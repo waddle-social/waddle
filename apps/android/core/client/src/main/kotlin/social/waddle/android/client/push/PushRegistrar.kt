@@ -192,8 +192,7 @@ internal class PushRegistrar(
             )
             is PushEndpoint.Fcm -> WaddlePushDeviceCredentials.Fcm(
                 registrationToken = endpoint.token,
-                p256dh = endpoint.p256dh,
-                auth = endpoint.auth,
+                sealKey = endpoint.sealKey,
             )
         }
         val outcome = call(lease) {

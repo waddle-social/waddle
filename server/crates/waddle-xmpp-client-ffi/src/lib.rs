@@ -33,6 +33,7 @@ mod notify_settings;
 mod ping;
 mod profile_verbs;
 mod push;
+mod push_seal;
 mod remote_spaces;
 mod remote_spaces_types;
 mod room_admin;

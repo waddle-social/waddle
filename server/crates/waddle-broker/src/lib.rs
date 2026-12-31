@@ -84,6 +84,7 @@ pub use ledger::{
 };
 pub use sealed_enrollment::{
     compute_root_kid, seal_credential_for_broker, BrokerSubkeyRing, ClientSealContext,
-    ClientSealedBlob, RootBkskPinSet, RootBkskSigner, SignedSubkeyBundle,
+    ClientSealedBlob, RootBkskPinSet, RootBkskSigner, SignedSubkeyBundle, HYBRID_ENCAPSULATION_LEN,
+    HYBRID_SUBKEY_PUBLIC_LEN,
 };
 pub use secret::{Key256, SecretBytes, MAX_SECRET_BYTES};
