@@ -1,0 +1,2353 @@
+{
+  "envelope": {
+    "content": "args",
+    "tag": "method"
+  },
+  "methods": {
+    "account_services": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "add_channel": {
+      "fields": {
+        "name": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "add_everything": {
+      "fields": {
+        "domain": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "add_space": {
+      "fields": {
+        "name": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "space": {
+          "optional": false,
+          "type": "WaddleSpaceAddressDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_affiliations": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminChannelsAffiliationsArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_create": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminChannelsCreateArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_delete": {
+      "fields": {
+        "channel_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_kick": {
+      "fields": {
+        "channel_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "occupant_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_list": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminChannelsListArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_occupants": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminChannelsOccupantsArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_set_affiliation": {
+      "fields": {
+        "affiliation": {
+          "optional": false,
+          "type": "WaddleMucAffiliationDto"
+        },
+        "channel_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "member_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_channels_update": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminChannelsUpdateArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_spaces_create": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminSpacesCreateArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_spaces_delete": {
+      "fields": {
+        "space_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "space_node": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_spaces_list": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminSpacesListArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_spaces_members": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminSpacesMembersArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_spaces_set_role": {
+      "fields": {
+        "member_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "role": {
+          "optional": false,
+          "type": "WaddleSpaceRoleDto"
+        },
+        "space_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "space_node": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_spaces_update": {
+      "fields": {
+        "args": {
+          "optional": false,
+          "type": "WaddleAdminSpacesUpdateArgsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "admin_users_list": {
+      "fields": {
+        "after_cursor": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "page_size": {
+          "optional": true,
+          "type": "Option<u32>"
+        },
+        "prefix": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "administered_tenants": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "block_jids": {
+      "fields": {
+        "jids": {
+          "optional": false,
+          "type": "Vec<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "browse_server": {
+      "fields": {
+        "domain": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "cancel_community_event_occurrence": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "item_id": {
+          "optional": false,
+          "type": "String"
+        },
+        "occurrence": {
+          "optional": false,
+          "type": "WaddleCalendarDateDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "connect": {
+      "kind": "tuple",
+      "type": "ConnectArgs"
+    },
+    "consistent_color_hex": {
+      "fields": {
+        "input": {
+          "optional": false,
+          "type": "String"
+        },
+        "lightness": {
+          "optional": false,
+          "type": "f64"
+        },
+        "saturation": {
+          "optional": false,
+          "type": "f64"
+        }
+      },
+      "kind": "struct"
+    },
+    "consistent_color_hue": {
+      "fields": {
+        "input": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "create_event_room": {
+      "fields": {
+        "name": {
+          "optional": false,
+          "type": "String"
+        },
+        "private_room": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "create_group_dm": {
+      "fields": {
+        "member_jids": {
+          "optional": false,
+          "type": "Vec<String>"
+        },
+        "name": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "create_room": {
+      "fields": {
+        "localpart": {
+          "optional": false,
+          "type": "String"
+        },
+        "nick": {
+          "optional": false,
+          "type": "String"
+        },
+        "patch": {
+          "optional": false,
+          "type": "WaddleRoomConfigPatchDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "decline_room_invitation": {
+      "fields": {
+        "inviter_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "destroy_room": {
+      "fields": {
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "disable_avatar": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "disable_push_device": {
+      "fields": {
+        "device_id": {
+          "optional": false,
+          "type": "String"
+        },
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "push_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "disable_push_notifications": {
+      "fields": {
+        "node": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "push_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "disconnect": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "discover_extension_commands": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "discover_extension_routes": {
+      "fields": {
+        "user_jid": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "discover_topology": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "discover_upload_service": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "display_name": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "enable_push_notifications": {
+      "fields": {
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "push_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "event_planning_items": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "event_planning_publish": {
+      "fields": {
+        "item": {
+          "optional": false,
+          "type": "WaddlePlanningItemDto"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "event_planning_retract": {
+      "fields": {
+        "item_id": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "expand_community_event": {
+      "fields": {
+        "event": {
+          "optional": false,
+          "type": "WaddleEventDto"
+        },
+        "from_ms": {
+          "optional": false,
+          "type": "i64"
+        },
+        "to_ms": {
+          "optional": false,
+          "type": "i64"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_block_list": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_community_events": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_dm_bookmarks": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_dm_history": {
+      "fields": {
+        "before_id": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "max_messages": {
+          "optional": false,
+          "type": "u32"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_dm_thread_history": {
+      "fields": {
+        "after_id": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "before_id": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "max_messages": {
+          "optional": true,
+          "type": "Option<u32>"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "thread_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_extension_route_items": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "route": {
+          "optional": false,
+          "type": "WaddleExtensionRoute"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_external_services": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_feed": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "max_items": {
+          "optional": true,
+          "type": "Option<u32>"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_inbox": {
+      "fields": {
+        "message_content": {
+          "optional": false,
+          "type": "WaddleInboxMessageContentDto"
+        },
+        "read_filter": {
+          "optional": false,
+          "type": "WaddleInboxReadFilterDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_mds_displayed": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_own_activity": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_own_vcard4": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_push_vapid_public_key": {
+      "fields": {
+        "push_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_remote_vcard4": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_room_config": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_room_history": {
+      "fields": {
+        "before_id": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "max_messages": {
+          "optional": false,
+          "type": "u32"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_room_pins": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_room_thread_history": {
+      "fields": {
+        "before_id": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "max_messages": {
+          "optional": false,
+          "type": "u32"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "thread_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_roster_contacts": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_status_preference": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_sticker_pack": {
+      "fields": {
+        "node": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "owner_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "pack_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_sticker_packs": {
+      "fields": {
+        "owner_jid": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_stories": {
+      "fields": {
+        "author_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "max_items": {
+          "optional": true,
+          "type": "Option<u32>"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_story_reactions": {
+      "fields": {
+        "author_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "story_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_story_reads": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_threads": {
+      "fields": {
+        "opts": {
+          "optional": false,
+          "type": "WaddleFetchThreadsOptionsDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_user_bookmarks": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "fetch_user_pep_profile": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "fetch_vcard4": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "follow_space": {
+      "fields": {
+        "join_rooms": {
+          "optional": false,
+          "type": "bool"
+        },
+        "name": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "space": {
+          "optional": false,
+          "type": "WaddleSpaceAddressDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "followed_spaces": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "home_server_lookup_resolve": {
+      "fields": {
+        "host_meta_json": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "host_meta_xrd": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "input": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "home_server_lookup_start": {
+      "fields": {
+        "input": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "import_sticker_pack": {
+      "fields": {
+        "node": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "owner_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "pack_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "invite_to_group_dm": {
+      "fields": {
+        "history": {
+          "optional": false,
+          "type": "WaddleGroupDmHistoryAccessDto"
+        },
+        "invitee_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "invite_to_room": {
+      "fields": {
+        "invitee_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "invoke_extension_command": {
+      "fields": {
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "is_community_owner": {
+      "fields": {
+        "tenant_domain": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "join_room": {
+      "fields": {
+        "nick": {
+          "optional": false,
+          "type": "String"
+        },
+        "password": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "kick_occupant": {
+      "fields": {
+        "nick": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "leave_group_dm": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "leave_room": {
+      "fields": {
+        "nick": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "list_room_bots": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "list_room_members": {
+      "fields": {
+        "affiliation": {
+          "optional": false,
+          "type": "WaddleMucAffiliationDto"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "lookup_link_preview": {
+      "fields": {
+        "scope_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "url": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "mark_inbox_read": {
+      "fields": {
+        "partner_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "thread_id": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "parse_jid": {
+      "fields": {
+        "input": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "parse_xmpp_uri": {
+      "fields": {
+        "uri": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "pin_direct_message": {
+      "fields": {
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "pin_message": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "ping_server": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "publish_activity": {
+      "fields": {
+        "general": {
+          "optional": false,
+          "type": "String"
+        },
+        "lang": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "specific": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "text": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_avatar": {
+      "fields": {
+        "data": {
+          "optional": false,
+          "type": "Vec<u8>"
+        },
+        "height": {
+          "optional": false,
+          "type": "u32"
+        },
+        "mime_type": {
+          "optional": false,
+          "type": "String"
+        },
+        "width": {
+          "optional": false,
+          "type": "u32"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_community_event": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "event": {
+          "optional": false,
+          "type": "WaddleEventDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_feed_post": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "post": {
+          "optional": false,
+          "type": "WaddleFeedPostDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_mds_displayed": {
+      "fields": {
+        "chat_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "stanza_id": {
+          "optional": false,
+          "type": "String"
+        },
+        "stanza_id_by": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_mood": {
+      "fields": {
+        "kind": {
+          "optional": false,
+          "type": "String"
+        },
+        "text": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_space_image": {
+      "fields": {
+        "image": {
+          "optional": false,
+          "type": "WaddleSpaceImageDto"
+        },
+        "kind": {
+          "optional": false,
+          "type": "WaddleSpaceImageKindDto"
+        },
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "service": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_space_link": {
+      "fields": {
+        "name": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "space_node": {
+          "optional": false,
+          "type": "String"
+        },
+        "spaces_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_status_preference": {
+      "fields": {
+        "preference": {
+          "optional": false,
+          "type": "WaddleStatusPreferenceDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_sticker_pack": {
+      "fields": {
+        "pack": {
+          "optional": false,
+          "type": "WaddleStickerPackDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_story": {
+      "fields": {
+        "post": {
+          "optional": false,
+          "type": "WaddleStoryPostDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_story_reads": {
+      "fields": {
+        "reads": {
+          "optional": false,
+          "type": "Vec<WaddleStoryReadDto>"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_tune": {
+      "fields": {
+        "tune": {
+          "optional": false,
+          "type": "WaddleTuneDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "publish_vcard4": {
+      "fields": {
+        "vcard": {
+          "optional": false,
+          "type": "WaddleVCard4Dto"
+        }
+      },
+      "kind": "struct"
+    },
+    "register_push_device": {
+      "fields": {
+        "app_id": {
+          "optional": false,
+          "type": "String"
+        },
+        "credentials": {
+          "optional": false,
+          "type": "WaddlePushDeviceCredentialsDto"
+        },
+        "environment": {
+          "optional": false,
+          "type": "WaddlePushEnvironmentDto"
+        },
+        "push_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "remove_channel": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "remove_server": {
+      "fields": {
+        "domain": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "remove_space": {
+      "fields": {
+        "space": {
+          "optional": false,
+          "type": "WaddleSpaceAddressDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "rename_group_dm": {
+      "fields": {
+        "name": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "report_call_lifecycle": {
+      "fields": {
+        "report": {
+          "optional": false,
+          "type": "WaddleCallLifecycleReportDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "request_avatar": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "known_ids": {
+          "optional": false,
+          "type": "Vec<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "request_upload_slot": {
+      "fields": {
+        "content_type": {
+          "optional": false,
+          "type": "String"
+        },
+        "filename": {
+          "optional": false,
+          "type": "String"
+        },
+        "service_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "size": {
+          "optional": false,
+          "type": "u64"
+        }
+      },
+      "kind": "struct"
+    },
+    "resolve_remote_name": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "retract_activity": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "retract_community_event": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "item_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "retract_mood": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "retract_space_image": {
+      "fields": {
+        "kind": {
+          "optional": false,
+          "type": "WaddleSpaceImageKindDto"
+        },
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "service": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "retract_space_link": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "space_node": {
+          "optional": false,
+          "type": "String"
+        },
+        "spaces_service_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "retract_sticker_pack": {
+      "fields": {
+        "pack_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "retract_tune": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "room_call_service": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "room_pin_permission": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "rsvp_community_event": {
+      "fields": {
+        "community_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "self_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "status": {
+          "optional": false,
+          "type": "WaddleEventParticipationDto"
+        },
+        "uid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "search_dm_history": {
+      "fields": {
+        "max_messages": {
+          "optional": false,
+          "type": "u32"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "query": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "search_room_history": {
+      "fields": {
+        "max_messages": {
+          "optional": false,
+          "type": "u32"
+        },
+        "query": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "search_users": {
+      "fields": {
+        "query": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_finish": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_finish_migrated": {
+      "fields": {
+        "new_sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "old_sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_finish_with_reason": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": false,
+          "type": "WaddleJingleReasonDto"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_proceed": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_propose": {
+      "fields": {
+        "audio": {
+          "optional": false,
+          "type": "bool"
+        },
+        "peer_bare_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "video": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_reject": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_reject_tie_break": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_retract": {
+      "fields": {
+        "peer_bare_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_retract_tie_break": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_ringing": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_session_accept": {
+      "fields": {
+        "audio": {
+          "optional": false,
+          "type": "bool"
+        },
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "responder_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "video": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_session_initiate": {
+      "fields": {
+        "audio": {
+          "optional": false,
+          "type": "bool"
+        },
+        "initiator_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "video": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_session_terminate": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<WaddleJingleReasonDto>"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_call_session_terminate_with_outcome": {
+      "fields": {
+        "peer_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<WaddleJingleReasonDto>"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_chat_message": {
+      "fields": {
+        "body": {
+          "optional": false,
+          "type": "String"
+        },
+        "options": {
+          "optional": true,
+          "type": "Option<WaddleSendOptionsDto>"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_chat_state": {
+      "fields": {
+        "audience": {
+          "optional": false,
+          "type": "WaddleMessageAudienceDto"
+        },
+        "parent_thread_id": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "state": {
+          "optional": false,
+          "type": "WaddleChatStateDto"
+        },
+        "thread_id": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_correction": {
+      "fields": {
+        "audience": {
+          "optional": false,
+          "type": "WaddleMessageAudienceDto"
+        },
+        "new_body": {
+          "optional": false,
+          "type": "String"
+        },
+        "options": {
+          "optional": true,
+          "type": "Option<WaddleSendOptionsDto>"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_displayed": {
+      "fields": {
+        "audience": {
+          "optional": false,
+          "type": "WaddleMessageAudienceDto"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_groupchat_message": {
+      "fields": {
+        "body": {
+          "optional": false,
+          "type": "String"
+        },
+        "options": {
+          "optional": true,
+          "type": "Option<WaddleSendOptionsDto>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_in_call_reaction": {
+      "fields": {
+        "audience": {
+          "optional": false,
+          "type": "WaddleMessageAudienceDto"
+        },
+        "emoji": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "to": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_moderation": {
+      "fields": {
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_muji_session_initiate": {
+      "fields": {
+        "initiator_full_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "mixer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        },
+        "video": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_muji_session_terminate": {
+      "fields": {
+        "mixer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "sid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_presence": {
+      "fields": {
+        "idle_since": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "show": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "status": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_reaction": {
+      "fields": {
+        "audience": {
+          "optional": false,
+          "type": "WaddleMessageAudienceDto"
+        },
+        "emojis": {
+          "optional": false,
+          "type": "Vec<String>"
+        },
+        "target_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "send_retraction": {
+      "fields": {
+        "audience": {
+          "optional": false,
+          "type": "WaddleMessageAudienceDto"
+        },
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "server_display_name": {
+      "fields": {
+        "domain": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "set_dm_notification_mode": {
+      "fields": {
+        "dm_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "mode": {
+          "optional": false,
+          "type": "WaddleNotifyModeDto"
+        },
+        "rich_payload_opt_in": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "set_room_affiliation": {
+      "fields": {
+        "affiliation": {
+          "optional": false,
+          "type": "WaddleMucAffiliationDto"
+        },
+        "reason": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "set_room_membership": {
+      "fields": {
+        "membership": {
+          "optional": false,
+          "type": "WaddleRoomMembershipDto"
+        },
+        "name": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "set_room_notification_mode": {
+      "fields": {
+        "mode": {
+          "optional": false,
+          "type": "WaddleNotifyModeDto"
+        },
+        "name": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "rich_payload_opt_in": {
+          "optional": false,
+          "type": "bool"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "set_story_reactions": {
+      "fields": {
+        "author_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "emojis": {
+          "optional": false,
+          "type": "Vec<String>"
+        },
+        "story_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "space_images": {
+      "fields": {
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "service": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "submit_extension_command_form": {
+      "fields": {
+        "action": {
+          "optional": false,
+          "type": "WaddleAdhocActionDto"
+        },
+        "fields": {
+          "optional": false,
+          "type": "Vec<WaddleExtensionFormFieldDto>"
+        },
+        "node": {
+          "optional": false,
+          "type": "String"
+        },
+        "room_jid": {
+          "optional": true,
+          "type": "Option<String>"
+        },
+        "service_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "session_id": {
+          "optional": true,
+          "type": "Option<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "submit_room_config": {
+      "fields": {
+        "patch": {
+          "optional": false,
+          "type": "WaddleRoomConfigPatchDto"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "subscribe_mds_displayed": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "supports_mds_publish_options": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "supports_remote_rooms": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "sync_space": {
+      "fields": {
+        "space": {
+          "optional": false,
+          "type": "WaddleSpaceAddressDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "unblock_all": {
+      "fields": {},
+      "kind": "struct"
+    },
+    "unblock_jids": {
+      "fields": {
+        "jids": {
+          "optional": false,
+          "type": "Vec<String>"
+        }
+      },
+      "kind": "struct"
+    },
+    "unfollow_space": {
+      "fields": {
+        "space": {
+          "optional": false,
+          "type": "WaddleSpaceAddressDto"
+        }
+      },
+      "kind": "struct"
+    },
+    "unpin_direct_message": {
+      "fields": {
+        "peer_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "unpin_message": {
+      "fields": {
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "target_stanza_id": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    },
+    "update_muji_presence": {
+      "fields": {
+        "active": {
+          "optional": false,
+          "type": "bool"
+        },
+        "flags": {
+          "optional": false,
+          "type": "WaddleInCallPresenceFlagsDto"
+        },
+        "nick": {
+          "optional": false,
+          "type": "String"
+        },
+        "preparing": {
+          "optional": false,
+          "type": "bool"
+        },
+        "room_jid": {
+          "optional": false,
+          "type": "String"
+        },
+        "video": {
+          "optional": false,
+          "type": "bool"
+        }
+      },
+      "kind": "struct"
+    },
+    "xmpp_uri": {
+      "fields": {
+        "jid": {
+          "optional": false,
+          "type": "String"
+        }
+      },
+      "kind": "struct"
+    }
+  },
+  "outputs": {
+    "AccountServices": "WaddleAccountServicesDto",
+    "AddOutcome": "WaddleAddOutcomeDto",
+    "AdminChannelRef": "WaddleAdminChannelRefDto",
+    "AdminChannelsAffiliations": "WaddleAdminChannelsAffiliationsPageDto",
+    "AdminChannelsKick": "WaddleAdminChannelsKickResultDto",
+    "AdminChannelsList": "WaddleAdminChannelsListPageDto",
+    "AdminChannelsOccupants": "WaddleAdminChannelsOccupantsPageDto",
+    "AdminChannelsSetAffiliation": "WaddleAdminChannelsSetAffiliationResultDto",
+    "AdminSpaceRef": "WaddleAdminSpaceRefDto",
+    "AdminSpacesList": "WaddleAdminSpacesListPageDto",
+    "AdminSpacesMembers": "WaddleAdminSpacesMembersPageDto",
+    "AdminSpacesSetRole": "WaddleAdminSpacesSetRoleResultDto",
+    "AdminUsersList": "WaddleAdminUsersPageDto",
+    "Bool": "bool",
+    "BrowseServer": "WaddleServerListingDto",
+    "DiscoverExtensionCommands": "Vec<WaddleExtensionCommandDto>",
+    "DiscoverExtensionRoutes": "Vec<WaddleExtensionRoute>",
+    "DiscoverTopology": "WaddleTopologyDto",
+    "EventPlanningItems": "Vec<WaddlePlanningItemDto>",
+    "EventPlanningPublish": "WaddlePlanningItemDto",
+    "ExpandCommunityEvent": "Vec<WaddleEventOccurrenceDto>",
+    "ExtensionCommandResult": "WaddleExtensionCommandResultDto",
+    "F64": "f64",
+    "FetchCommunityEvents": "Vec<WaddleEventDto>",
+    "FetchDmBookmarks": "Vec<WaddleDmBookmarkItemDto>",
+    "FetchExtensionRouteItems": "Vec<WaddleExtensionRouteItem>",
+    "FetchExternalServices": "Vec<WaddleExternalServiceDto>",
+    "FetchFeed": "Vec<WaddleFeedEntryDto>",
+    "FetchInbox": "WaddleInboxResultDto",
+    "FetchMdsDisplayed": "Vec<WaddleMdsDisplayedEntryDto>",
+    "FetchOwnActivity": "Option<WaddleActivityDto>",
+    "FetchPushVapidPublicKey": "WaddlePushVapidLookupDto",
+    "FetchRoomConfig": "WaddleRoomConfigDto",
+    "FetchRoomPins": "Vec<WaddlePinEntryDto>",
+    "FetchRosterContacts": "Vec<WaddleRosterContactDto>",
+    "FetchStatusPreference": "WaddleStatusPreferenceDto",
+    "FetchStickerPack": "Option<WaddleStickerPackDto>",
+    "FetchStickerPacks": "Vec<WaddleStickerPackDto>",
+    "FetchStories": "Vec<WaddleStoryDto>",
+    "FetchStoryReactions": "WaddleStoryReactionsDto",
+    "FetchStoryReads": "Vec<WaddleStoryReadDto>",
+    "FetchUserBookmarks": "Vec<WaddleBookmarkItemDto>",
+    "FetchUserPepProfile": "WaddlePepProfileDto",
+    "FetchVcard4": "Option<WaddleVCard4Dto>",
+    "FollowedSpaces": "Vec<WaddleFollowedSpaceDto>",
+    "HomeServerLookupResolve": "WaddleDiscoveredHomeServerDto",
+    "HomeServerLookupStart": "WaddleHomeServerLookupStartDto",
+    "ListRoomBots": "Vec<WaddleRoomBotDto>",
+    "ListRoomMembers": "Vec<WaddleRoomMemberEntryDto>",
+    "LookupLinkPreview": "WaddleLinkPreviewLookupDto",
+    "MamPage": "WaddleMamPageDto",
+    "OptString": "Option<String>",
+    "ParseJid": "Option<WaddleJidPartsDto>",
+    "PublishCommunityEvent": "WaddleEventDto",
+    "PublishFeedPost": "WaddleFeedEntryDto",
+    "PublishStory": "WaddleStoryDto",
+    "RegisterPushDevice": "Option<WaddleRegisterDeviceResultDto>",
+    "RemovalOutcome": "WaddleRemovalOutcomeDto",
+    "ReportCallLifecycle": "WaddleCallLifecycleReportOutcomeDto",
+    "RequestAvatar": "Option<WaddleAvatarResultDto>",
+    "RequestUploadSlot": "Option<WaddleUploadSlotDto>",
+    "ResolveRemoteName": "WaddleRemoteNameOutcomeDto",
+    "RoomPinPermission": "Option<WaddlePinPermissionDto>",
+    "SearchUsers": "Vec<WaddleUserSearchEntryDto>",
+    "SendCallSessionTerminateWithOutcome": "WaddleCallSessionTerminateOutcomeDto",
+    "SendMessageOutcome": "WaddleSendMessageOutcomeDto",
+    "SetDmNotificationMode": "WaddleSetDmNotificationModeOutcomeDto",
+    "SetRoomMembership": "WaddleSetRoomMembershipOutcomeDto",
+    "SetRoomNotificationMode": "WaddleSetRoomNotificationModeOutcomeDto",
+    "SpaceImages": "WaddleSpaceImagesDto",
+    "String": "String",
+    "Strings": "Vec<String>",
+    "SyncSpace": "Vec<WaddleRemoteSpaceEventDto>",
+    "ThreadsPage": "WaddleThreadsPageDto",
+    "Timeline": "TimelineSnapshot",
+    "Unit": null
+  }
+}
