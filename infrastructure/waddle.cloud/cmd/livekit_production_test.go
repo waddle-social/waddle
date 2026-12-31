@@ -2,7 +2,12 @@ package cmd
 
 import (
 	"slices"
+	"strconv"
 	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/yaml"
 )
 
 type externalSecret struct {
@@ -67,5 +72,101 @@ func TestLivekitProductionTurnSecretIsTheServers(t *testing.T) {
 	}
 	if got, want := turn.source(t, "shared-secret"), server.source(t, "LIVEKIT_TURN_SHARED_SECRET"); got != want {
 		t.Fatalf("coturn's shared secret comes from %q, the server's from %q", got, want)
+	}
+}
+
+// renderLivekitProduction renders the chart with the production values.
+func renderLivekitProduction(t *testing.T) map[string]map[string]any {
+	t.Helper()
+	out, err := renderLivekitRelease(t, "livekit-sfu", livekitProductionArgs(t)...)
+	if err != nil {
+		t.Fatalf("render production values: %v\n%s", err, out)
+	}
+	return livekitObjects(t, out)
+}
+
+// Clients get coturn's address from the server and from the SFU, and reach it
+// through the Gateway's route or a NodePort. All of them must name one coturn.
+func TestLivekitProductionTurnAddressesAgree(t *testing.T) {
+	server := readYAML[externalSecret](t, gitOpsPath("waddle-next", "livekit-external-secret.yaml")).Spec.Target.Template.Data
+	host := server["LIVEKIT_TURN_HOST"]
+	port := func(key string) int {
+		value, err := strconv.Atoi(server[key])
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		return value
+	}
+	tlsPort, udpPort := port("LIVEKIT_TURN_TLS_PORT"), port("LIVEKIT_TURN_UDP_PORT")
+	if _, set := server["LIVEKIT_TURN_TTL_SECONDS"]; set {
+		t.Fatal("the server sets its own TURN lifetime: compare it with coturn.ttlSeconds here")
+	}
+
+	objects := renderLivekitProduction(t)
+	config := livekitObject[corev1.ConfigMap](t, objects, "ConfigMap/livekit-sfu")
+	var sfu struct {
+		RTC struct {
+			TurnServers []struct {
+				Host     string `json:"host"`
+				Port     int    `json:"port"`
+				Protocol string `json:"protocol"`
+				TTL      int    `json:"ttl"`
+			} `json:"turn_servers"`
+		} `json:"rtc"`
+		Turn struct {
+			Enabled bool `json:"enabled"`
+		} `json:"turn"`
+	}
+	if err := yaml.Unmarshal([]byte(config.Data["config.yaml"]), &sfu); err != nil {
+		t.Fatal(err)
+	}
+	if sfu.Turn.Enabled {
+		t.Fatal("the SFU still runs its embedded TURN, which refuses the server's credentials")
+	}
+	want := map[string]int{"udp": udpPort, "tls": tlsPort}
+	if len(sfu.RTC.TurnServers) != len(want) {
+		t.Fatalf("the SFU advertises %+v, want one server for each of %v", sfu.RTC.TurnServers, want)
+	}
+	for _, turn := range sfu.RTC.TurnServers {
+		if turn.Host != host || turn.Port != want[turn.Protocol] || turn.TTL != turnCredentialTTLSeconds {
+			t.Errorf("the SFU advertises %+v, the server %s on %v for %d s", turn, host, want, turnCredentialTTLSeconds)
+		}
+	}
+
+	udp := livekitObject[corev1.Service](t, objects, "Service/livekit-sfu-turn-udp").Spec.Ports[0]
+	if int(udp.NodePort) != udpPort {
+		t.Errorf("TURN/UDP is on NodePort %d, the server advertises %d", udp.NodePort, udpPort)
+	}
+	route := readYAML[struct {
+		Spec struct {
+			Hostnames []string `yaml:"hostnames"`
+			Rules     []struct {
+				BackendRefs []struct {
+					Name string `yaml:"name"`
+					Port int32  `yaml:"port"`
+				} `yaml:"backendRefs"`
+			} `yaml:"rules"`
+		} `yaml:"spec"`
+	}](t, gitOpsPath("livekit-sfu", "tlsroute.yaml"))
+	backend := route.Spec.Rules[0].BackendRefs[0]
+	tls := livekitObject[corev1.Service](t, objects, "Service/"+backend.Name).Spec.Ports[0]
+	if !slices.Equal(route.Spec.Hostnames, []string{host}) || tls.Port != backend.Port {
+		t.Errorf("the TLS route sends %v to %s:%d, which listens on %d", route.Spec.Hostnames, backend.Name, backend.Port, tls.Port)
+	}
+}
+
+func TestLivekitProductionPodsReadTheTurnSecret(t *testing.T) {
+	want := livekitExternalSecret(t, "turn-auth-external-secret.yaml").Spec.Target.Name
+	objects := renderLivekitProduction(t)
+	for _, name := range []string{"livekit-sfu", "livekit-sfu-turn"} {
+		var mounted []string
+		for _, volume := range livekitObject[appsv1.Deployment](t, objects, "Deployment/"+name).Spec.Template.Spec.Volumes {
+			if volume.Secret != nil {
+				mounted = append(mounted, volume.Secret.SecretName)
+			}
+		}
+		if !slices.Contains(mounted, want) {
+			t.Errorf("Deployment %s mounts %v, not %s", name, mounted, want)
+		}
 	}
 }
