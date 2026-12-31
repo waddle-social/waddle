@@ -5,6 +5,7 @@ resources:
   - turn-certificate.yaml
   - external-secret.yaml
   - turn-auth-external-secret.yaml
+  - store-auth-external-secret.yaml
   - helmrepository.yaml
   - helmrelease.yaml
   - httproute.yaml

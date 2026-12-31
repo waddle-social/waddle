@@ -170,3 +170,30 @@ func TestLivekitProductionPodsReadTheTurnSecret(t *testing.T) {
 		}
 	}
 }
+
+// The store's pods take two different passwords from one Secret, from keys that
+// no other service uses.
+func TestLivekitProductionStoreReadsItsOwnPasswords(t *testing.T) {
+	secret := livekitExternalSecret(t, "store-auth-external-secret.yaml")
+	password, sentinel := secret.source(t, "password"), secret.source(t, "sentinel-password")
+	if password == sentinel {
+		t.Fatalf("the data pods and the sentinels share the password %s", password)
+	}
+	objects := renderLivekitProduction(t)
+	for _, name := range []string{"livekit-sfu-store", "livekit-sfu-store-sentinel"} {
+		pods := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+name)
+		for _, env := range pods.Spec.Template.Spec.Containers[0].Env {
+			if env.ValueFrom == nil || env.ValueFrom.SecretKeyRef == nil {
+				continue
+			}
+			if ref := env.ValueFrom.SecretKeyRef; ref.Name != secret.Spec.Target.Name {
+				t.Errorf("%s reads %s from Secret %s, not %s", name, env.Name, ref.Name, secret.Spec.Target.Name)
+			} else {
+				secret.source(t, ref.Key)
+			}
+		}
+		if class := pods.Spec.VolumeClaimTemplates[0].Spec.StorageClassName; class == nil || *class != "openebs-mayastor" {
+			t.Errorf("%s must name its storage class: Kubernetes refuses to change it later", name)
+		}
+	}
+}
