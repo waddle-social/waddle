@@ -605,8 +605,11 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 	}
 	want := []livekitResourceName{
 		{"CiliumNetworkPolicy", "", "livekit-sfu-policy"},
+		{"CiliumNetworkPolicy", "", "livekit-sfu-turn"},
 		{"ConfigMap", "", "livekit-sfu"},
+		{"ConfigMap", "", "livekit-sfu-turn"},
 		{"Deployment", "", "livekit-sfu"},
+		{"Deployment", "", "livekit-sfu-turn"},
 		{"Service", "", "livekit-sfu"},
 		{"Service", "", "livekit-sfu-rtc"},
 		{"Service", "", "livekit-sfu-turn"},

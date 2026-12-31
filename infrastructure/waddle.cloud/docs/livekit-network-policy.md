@@ -40,7 +40,7 @@ relay range, metrics namespace and webhook destination.
 - Embedded TURN forwards media to the advertised RTC candidate over UDP,
   including for a client connected over TURN/TLS. When that candidate is a
   NodePort, the policy permits egress to `host` and `remote-node` only on
-  this release’s RTC UDP port (30882 on the shared SFU). The TURN listener
+  this release’s RTC UDP port. The TURN listener
   and relay allocation range grant no additional access to node ports.
 - Clusters without Cilium and deployments using `podHostNetwork` need
   separate isolation. Install it before setting `networkPolicy.enabled=false`.

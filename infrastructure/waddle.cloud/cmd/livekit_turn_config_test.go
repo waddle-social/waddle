@@ -17,16 +17,16 @@ import (
 // default 300), so a short window breaks mid-call allocations such as an
 // ICE restart more than 5 minutes into a call. 3600 also matches the
 // window waddle-server uses for the credentials it mints
-// (`LIVEKIT_TURN_TTL_SECONDS`, server/crates/waddle-sfu/src/config.rs);
-// the embedded TURN cannot validate those at all (#1447) — this key does
-// not affect that.
+// (`LIVEKIT_TURN_TTL_SECONDS`, server/crates/waddle-sfu/src/config.rs).
+// Embedded TURN cannot validate those at all, coturn can: production runs
+// coturn, with the same window.
 const turnCredentialTTLSeconds = 3600
 
 // The chart TTL and the waddle-server minting default are deliberately
-// aligned but mechanically independent (two disjoint credential systems,
-// see #1447 and turnCredentialTTLSeconds), so nothing at runtime detects
-// drift between them. Extract the Rust default from its source so a
-// server-side change breaks this test instead of silently diverging.
+// aligned but mechanically independent (see turnCredentialTTLSeconds), so
+// nothing at runtime detects drift between them. Extract the Rust default
+// from its source so a server-side change breaks this test instead of
+// silently diverging.
 func TestTurnCredentialTTLMatchesWaddleServerMintingDefault(t *testing.T) {
 	const configRS = "../../../server/crates/waddle-sfu/src/config.rs"
 	src, err := os.ReadFile(configRS)
@@ -164,25 +164,6 @@ func TestConfigMapCarriesTurnAuthKeys(t *testing.T) {
 	}
 	if _, ok := turn["allow_restricted_peer_cidrs"]; !ok {
 		t.Fatalf("turn.allow_restricted_peer_cidrs missing from rendered config: %v", turn)
-	}
-}
-
-// The production HelmRelease must state the TURN auth posture explicitly
-// rather than silently inheriting chart defaults: the restricted-peer
-// relay policy is a deliberate per-deployment security decision, and the
-// credential window must survive a chart-default change.
-func TestProductionHelmReleaseStatesTurnAuthPosture(t *testing.T) {
-	hr := readYAML[livekitHelmRelease](t, gitOpsPath("livekit-sfu", "helmrelease.yaml"))
-	turn := hr.Spec.Values.Livekit.Turn
-
-	if turn.TTL == nil || *turn.TTL != turnCredentialTTLSeconds {
-		t.Fatalf("production livekit.turn.ttl_seconds = %v, want explicit %d", turn.TTL, turnCredentialTTLSeconds)
-	}
-	if turn.AllowRestrictedPeerCIDRs == nil {
-		t.Fatal("production livekit.turn.allow_restricted_peer_cidrs must be set explicitly (empty list is the deliberate choice for our public-candidate-only topology)")
-	}
-	if len(*turn.AllowRestrictedPeerCIDRs) != 0 {
-		t.Fatalf("production livekit.turn.allow_restricted_peer_cidrs = %v; widening it lets any TURN-authenticated client relay UDP into that range — change this test only with a topology rationale", *turn.AllowRestrictedPeerCIDRs)
 	}
 }
 

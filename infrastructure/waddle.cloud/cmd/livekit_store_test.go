@@ -35,8 +35,14 @@ func renderLivekitObjectsOf(t *testing.T, chart string, overrides ...string) map
 	if err != nil {
 		t.Fatalf("render %v: %v\n%s", overrides, err, out)
 	}
+	return livekitObjects(t, out)
+}
+
+// livekitObjects reads a render into its resources by kind and name.
+func livekitObjects(t *testing.T, manifest string) map[string]map[string]any {
+	t.Helper()
 	objects := map[string]map[string]any{}
-	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(out), 4096)
+	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
 		var object map[string]any
 		if err := decoder.Decode(&object); err == io.EOF {
