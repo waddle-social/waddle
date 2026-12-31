@@ -46,49 +46,8 @@ relay range, metrics namespace and webhook destination.
   separate isolation. Install it before setting `networkPolicy.enabled=false`.
   Retain the node firewall rules for public media ports.
 
-## Move the shared SFU without a policy gap
+## Roll back the shared SFU's chart
 
-Production moves from chart 0.2.0 to 0.7.0 in #3645. Keep
-`gitops/livekit-sfu/networkpolicy.yaml` in the Kustomization until step 4.
-Upgrading the chart restarts the only SFU pod.
-
-1. In a quiet window with no active calls, merge the HelmRelease's new chart
-   version. Keep the GitOps policy in this change. Helm creates
-   `livekit-sfu-policy` alongside Flux's `livekit-sfu`.
-2. Wait for the HelmRelease to be ready. Check that both policies select
-   the current SFU pod and that Cilium has applied the new policy on the
-   node running it. Check the Cilium endpoint's realized ingress and egress
-   rules and policy revision. Resource creation alone does not prove
-   enforcement.
-
-   ```sh
-   kubectl -n livekit get helmrelease livekit-sfu
-   kubectl -n livekit get ciliumnetworkpolicies livekit-sfu livekit-sfu-policy -o yaml
-   kubectl -n livekit get pods -l app.kubernetes.io/instance=livekit-sfu -o wide --show-labels
-   kubectl -n livekit get ciliumendpoints -o yaml
-   ```
-
-3. Confirm signaling, media, both TURN transports, metrics and a signed
-   [webhook delivery](livekit-webhooks.md#verify). During overlap, the
-   effective allow rules are the union of both policies. If any check
-   fails, keep the GitOps policy and roll back the chart.
-4. Only after these checks, remove the GitOps policy file and its
-   Kustomization entry in a separate change. Retire the legacy comparison
-   in `TestNetworkPolicyAdmitsTurnUDPFromWorld` and retain the chart check.
-5. Keep the maintenance window open. Confirm Flux pruned the old policy,
-   Cilium applied the new revision and the chart policy alone selects the
-   SFU. Check that the realized rules permit UDP to the RTC NodePort on
-   both node identities and exclude general TCP egress on port 443.
-   Repeat the signaling, metrics and signed webhook checks.
-6. **Test fresh calls after pruning.** Use two external clients with
-   relay-only ICE. First allow only TURN/UDP, then establish a new call
-   with only TURN/TLS. For each call verify the selected candidate is
-   `relay` on the expected transport, audio and video arrive in both
-   directions, and the SFU sees no Cilium drops to the RTC NodePort.
-   A STUN binding response or an existing call cannot establish this.
-   Record the UTC time, Cilium revision, selected transports and media
-   results in the release log. Do not record credentials or call media.
-7. If any check fails or the relay path cannot be confirmed, restore the
-   GitOps policy and Kustomization entry immediately. Verify Cilium has
-   reapplied it before downgrading the chart. Repeat the fresh calls
-   before ending the maintenance window.
+The shared SFU has only the chart's policy. A chart before 0.4.0 has none, so
+before going back to one, restore `gitops/livekit-sfu/networkpolicy.yaml` and
+its Kustomization entry from Git, and check that Cilium has applied it.

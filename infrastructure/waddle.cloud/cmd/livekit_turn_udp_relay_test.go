@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -169,13 +168,6 @@ func TestNetworkPolicyAdmitsTurnUDPFromWorld(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTurnUDPIngress(t, policy)
-
-	// Until #3645 completes the handoff, both policies must select the shared SFU.
-	legacy := readYAML[ciliumNetworkPolicy](t, gitOpsPath("livekit-sfu", "networkpolicy.yaml"))
-	assertTurnUDPIngress(t, legacy)
-	if !maps.Equal(legacy.Spec.EndpointSelector.MatchLabels, policy.Spec.EndpointSelector.MatchLabels) {
-		t.Fatal("chart and GitOps policies disagree on the shared SFU selector")
-	}
 }
 
 func assertTurnUDPIngress(t *testing.T, np ciliumNetworkPolicy) {
