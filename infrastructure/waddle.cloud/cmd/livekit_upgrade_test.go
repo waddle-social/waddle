@@ -84,11 +84,18 @@ func TestLivekitProductionChartAndImageVersionsAgree(t *testing.T) {
 			} `yaml:"values"`
 		} `yaml:"spec"`
 	}](t, gitOpsPath("livekit-sfu", "helmrelease.yaml"))
-	// Production intentionally stays on 0.2.0 until #3645; publishing
-	// the multi-release chart must not roll the shared SFU.
+	// Production pins one exact version, so publishing a chart never rolls the
+	// shared SFU. Renovate moves the chart ahead of the pin.
 	local, err := version.ParseSemantic(chart.Version)
-	if hr.Spec.Chart.Spec.Version != "0.2.0" || err != nil || local.LessThan(version.MustParseSemantic("0.5.0")) {
-		t.Fatalf("production chart version = %q, local chart version = %q; want 0.2.0 and at least 0.5.0 until #3645", hr.Spec.Chart.Spec.Version, chart.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := version.ParseSemantic(hr.Spec.Chart.Spec.Version)
+	if err != nil {
+		t.Fatalf("production chart version %q must be one exact version: %v", hr.Spec.Chart.Spec.Version, err)
+	}
+	if pin.LessThan(version.MustParseSemantic("0.7.0")) || local.LessThan(pin) {
+		t.Fatalf("production chart version = %s, local chart version = %s; want at least 0.7.0 and not ahead of the local chart", pin, local)
 	}
 	// The deployment and defaults must agree on the whole pin, digest
 	// included. Chart metadata names the release without the digest.
