@@ -83,3 +83,12 @@ spec:
       limits:
         cpu: "2"
         memory: 2Gi
+    # Nothing connects to the store before #1535. It covers a store restart,
+    # not the loss of the node.
+    store:
+      enabled: true
+      auth:
+        existingSecret: livekit-sfu-store-auth
+      persistence:
+        # Kubernetes refuses to change this on a running store.
+        storageClassName: openebs-mayastor
