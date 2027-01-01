@@ -395,7 +395,13 @@ final class FakePort: XmppPort {
         return archivedRooms.contains(room)
     }
     var waitingRoomLevel: WaitingRoomLevel?
-    func fetchRoomWaitingRoomLevel(of room: BareJID) async throws -> WaitingRoomLevel? { waitingRoomLevel }
+    /// Runs once the level has been read and before it is answered.
+    var onWaitingRoomLevelRead: (@MainActor () async -> Void)?
+    func fetchRoomWaitingRoomLevel(of room: BareJID) async throws -> WaitingRoomLevel? {
+        let read = waitingRoomLevel
+        await onWaitingRoomLevelRead?()
+        return read
+    }
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws {
         roomSettingsUpdates.append((room, patch))
         await holdDirectoryVerb("updateRoomSettings")
@@ -612,6 +618,8 @@ final class FakePort: XmppPort {
     var invokeResult: Result<ExtensionCommandResult, PortError> = .failure(.failed)
     var invocations: [(command: ExtensionCommand, room: BareJID?)] = []
     var submitResult: Result<ExtensionCommandResult, PortError> = .failure(.failed)
+    /// Thrown in place of `submitResult`, for an error that is not a port's.
+    var submitFailure: (any Error)?
     var submissions: [ExtensionSubmission] = []
 
     struct ExtensionSubmission: Equatable {
@@ -653,6 +661,7 @@ final class FakePort: XmppPort {
         room: BareJID?
     ) async throws -> ExtensionCommandResult {
         submissions.append(ExtensionSubmission(command: command, sessionID: sessionID, values: values, action: action, room: room))
+        if let submitFailure { throw submitFailure }
         return try submitResult.get()
     }
 }
