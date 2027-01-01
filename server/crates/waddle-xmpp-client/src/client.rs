@@ -1,6 +1,9 @@
 //! Native client handles and the asynchronous command and transport driver.
 
 use std::collections::{HashMap, VecDeque};
+use std::future::{poll_fn, Future};
+use std::pin::pin;
+use std::task::Poll;
 
 use minidom::Element;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -481,15 +484,21 @@ impl DriverTask {
     }
 
     async fn send_iq_command(&mut self, stanza: Element, responder: IqResponder) -> bool {
-        if responder.is_closed() {
-            return true;
-        }
         self.prune_closed_pending_iqs();
         let id = stanza.attr("id").map(|s| s.to_string());
-        match self
-            .send_transport_message(TransportMessage::Element(stanza))
-            .await
-        {
+        let sent = {
+            let mut send = pin!(self.send_transport_message(TransportMessage::Element(stanza)));
+            // The first poll hands the IQ to the transport. Later ones only
+            // wait for the write, and must not hold up a retirement.
+            let handoff =
+                poll_fn(|cx| Poll::Ready(responder.admit(|| send.as_mut().poll(cx)))).await;
+            match handoff {
+                None => return true,
+                Some(Poll::Ready(sent)) => sent,
+                Some(Poll::Pending) => send.await,
+            }
+        };
+        match sent {
             Err(error) => {
                 let _ = responder.send(Err(ClientError::Disconnected));
                 if is_fatal_transport_error(&error) {

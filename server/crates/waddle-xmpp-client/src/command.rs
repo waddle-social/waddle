@@ -25,15 +25,21 @@ impl IqResponder {
         }
     }
 
-    /// Whether the caller has gone or its session was retired. The driver
-    /// checks this right before it hands the IQ to the transport.
+    /// Whether the caller has gone or its session was retired.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.reply.is_closed()
-            || self
-                .retired
-                .as_ref()
-                .is_some_and(|retired| *retired.borrow())
+        self.admit(|| ()).is_none()
+    }
+
+    /// Run `handoff` unless this is closed. The check and the handoff are one
+    /// step to a retirement: the held `borrow` blocks it until `handoff`
+    /// returns, so `handoff` must not block.
+    pub(crate) fn admit<T>(&self, handoff: impl FnOnce() -> T) -> Option<T> {
+        let retired = self.retired.as_ref().map(watch::Receiver::borrow);
+        if self.reply.is_closed() || retired.as_deref().is_some_and(|retired| *retired) {
+            return None;
+        }
+        Some(handoff())
     }
 
     /// Wait until the caller has gone.

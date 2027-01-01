@@ -20,7 +20,7 @@ use xmpp_parsers::iq::Iq;
 
 use crate::blocking::{build_block_list_iq, BlockingPush};
 use crate::bootstrap::{NS_BIND, NS_SASL, NS_STREAMS};
-use crate::command::XmppCommand;
+use crate::command::{IqResponder, XmppCommand};
 use crate::config::{AccessToken, ClientResource, OAuthBearerConfig, WebSocketConfig};
 use crate::error::ClientError;
 use crate::event::{ClientEvent, LifecycleEvent, MessageDeliveryEvent};
@@ -859,6 +859,34 @@ async fn driver_sends_no_deferred_iq_of_a_retired_session() {
     assert!(!sends_queued_iq(false, true).await, "retired: dropped");
 }
 
+/// Retirement that starts during the handoff completes only after it, so no
+/// replacement session can go ahead of an IQ that is still being handed over.
+#[tokio::test(flavor = "current_thread")]
+async fn retirement_waits_for_an_iq_being_handed_to_the_transport() {
+    let retired = Arc::new(watch::Sender::new(false));
+    let (done, retirement_done) = std::sync::mpsc::channel();
+    let overtaken = Arc::new(Mutex::new(None));
+    let mut transport = MockTransport::new(vec![], vec![], MockTransportShared::default());
+    *transport.on_send.get_mut().unwrap() = Some(Box::new({
+        let (retired, overtaken) = (Arc::clone(&retired), Arc::clone(&overtaken));
+        move || {
+            std::thread::spawn(move || {
+                retired.send_replace(true);
+                let _ = done.send(());
+            });
+            let finished = retirement_done.recv_timeout(Duration::from_millis(200));
+            *overtaken.lock().unwrap() = Some(finished.is_ok());
+        }
+    }));
+    let (mut task, _commands, _events) = make_driver_task(transport);
+    let (reply, _answer) = oneshot::channel();
+    let responder = IqResponder::unless_retired(reply, retired.subscribe());
+
+    assert!(task.send_iq_command(publish_iq("write-1"), responder).await);
+
+    assert_eq!(*overtaken.lock().unwrap(), Some(false));
+}
+
 // ── mock transport infrastructure ─────────────────────────────────────────
 
 #[derive(Clone, Default)]
@@ -912,6 +940,8 @@ struct MockTransport {
     next_events: VecDeque<ClientResult<Option<TransportEvent>>>,
     shared: MockTransportShared,
     close_transport_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Runs inside `send`, before the message counts as sent.
+    on_send: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockTransport {
@@ -925,6 +955,7 @@ impl MockTransport {
             next_events: next_events.into(),
             shared,
             close_transport_gate: None,
+            on_send: Mutex::default(),
         }
     }
 }
@@ -936,6 +967,9 @@ impl WebSocketTransport for MockTransport {
 
     fn send<'a>(&'a mut self, message: TransportMessage) -> BoxFuture<'a, ClientResult<()>> {
         Box::pin(async move {
+            if let Some(on_send) = self.on_send.get_mut().unwrap().take() {
+                on_send();
+            }
             self.shared
                 .sent_messages
                 .lock()
