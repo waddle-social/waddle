@@ -348,11 +348,11 @@ struct GroupCallPreparationKey: Hashable {
         announcements.removeAll()
     }
 
-    /// The local mixer may stay connected. A new stream cannot attest to
-    /// what happened to the room's advertisements during the gap.
     /// The first person is in a room's call (true), or the last one left.
     @ObservationIgnored var onCallChanged: (@MainActor (BareJID, Bool) -> Void)?
 
+    /// The local mixer may stay connected. A new stream cannot attest to
+    /// what happened to the room's advertisements during the gap.
     func streamLost() {
         resetMembership()
         for room in announcements.keys { announcements[room]?.resetStream() }

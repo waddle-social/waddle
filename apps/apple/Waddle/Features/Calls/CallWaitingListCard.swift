@@ -31,10 +31,9 @@ private struct SessionCallWaitingList: View {
     let tenant: String?
     let announcesChanges: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isExpanded = true
 
     var body: some View {
-        let list = session.callWaitingList
+        @Bindable var list = session.callWaitingList
         let rows = session.shownCallWaiters.map { waiter in
             CallWaitingListView.Row(
                 waiter: waiter, name: session.names.name(of: waiter.account),
@@ -43,7 +42,7 @@ private struct SessionCallWaitingList: View {
         ZStack {
             if !rows.isEmpty || list.problem != nil {
                 CallWaitingListView(
-                    rows: rows, tenant: tenant, problem: list.problem, isExpanded: $isExpanded,
+                    rows: rows, tenant: tenant, problem: list.problem, isExpanded: $list.isExpanded,
                     announcesChanges: announcesChanges
                 ) { waiter, answer in
                     Task { await list.answer(waiter, answer) }
@@ -82,16 +81,28 @@ struct CallWaitingListView: View {
     let answer: @MainActor (CallWaiter, WaitAnswer) -> Void
 
     /// More than these scroll, so that the card leaves room for the app.
-    private static let maxRows = 3
+    private var maxRows: Int { isShort ? 1 : 3 }
     @ScaledMetric(relativeTo: .body) private var scrollHeight: CGFloat = 264
+    @ScaledMetric(relativeTo: .body) private var shortScrollHeight: CGFloat = 72
+    /// An iPhone on its side.
+    private var isShort: Bool {
+        #if os(iOS)
+        verticalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+    #if os(iOS)
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
 
     var body: some View {
         HuddleCard(isLive: !rows.isEmpty) {
             VStack(alignment: .leading, spacing: Theme.Spacing.m) {
                 if !rows.isEmpty { header }
                 if isExpanded {
-                    if rows.count > Self.maxRows {
-                        ScrollView { people }.frame(height: scrollHeight)
+                    if rows.count > maxRows {
+                        ScrollView { people }.frame(height: isShort ? shortScrollHeight : scrollHeight)
                     } else if !rows.isEmpty {
                         people
                     }

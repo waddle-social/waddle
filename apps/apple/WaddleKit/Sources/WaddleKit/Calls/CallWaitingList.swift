@@ -43,6 +43,8 @@ public struct NotWaiting: Error, Equatable, Sendable {
     private var unsure: Set<CallWaiter> = []
     /// Whose answer is on its way.
     public private(set) var answering: Set<CallWaiter> = []
+    /// Whether the cards show the people, or only how many wait.
+    public var isExpanded = true
     /// What came of the last answer, when it was not what was asked for.
     public private(set) var problem: String?
 
@@ -53,6 +55,8 @@ public struct NotWaiting: Error, Equatable, Sendable {
     @ObservationIgnored private var problemExpiry: Task<Void, Never>?
     /// A new stream makes answers to older questions void.
     @ObservationIgnored private var generation = 0
+    /// How often each room's call emptied: an answer from before is about an earlier call.
+    @ObservationIgnored private var emptyings: [BareJID: Int] = [:]
     /// Waits these out; tests set it. A knock waits for 5 minutes, so a lost
     /// notice must not keep it on screen for longer.
     @ObservationIgnored var sleep: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
@@ -89,6 +93,7 @@ public struct NotWaiting: Error, Equatable, Sendable {
     func callChanged(in room: BareJID, hasPeople: Bool) {
         let here = waiters.filter { $0.room == room }
         if !hasPeople {
+            emptyings[room, default: 0] += 1
             unsure.formUnion(here)
         } else if here.contains(where: unsure.contains) {
             Task { await recheck(room) }
@@ -113,52 +118,57 @@ public struct NotWaiting: Error, Equatable, Sendable {
         let asked = generation
         let name = name(waiter.account)
         var problem: String?
-        var isGone = true
+        var isAnswered = true
         do {
-            try await submit(waiter, answer)
-        } catch is NotWaiting {
-            // Somebody else answered, or this person may not enter the room now.
-            isGone = (try? await isListed(waiter, for: answer)) == false
-            problem = isGone ? "\(name) is no longer waiting." : "\(name) can’t enter this room right now."
+            if try await !submit(waiter, answer) { problem = "\(name) is no longer waiting." }
         } catch {
-            isGone = false
-            problem = (error as? RoomHostRefusal)?.reason
-                ?? "We couldn’t \(answer == .admit ? "let in" : "turn away") \(name). Try again."
+            isAnswered = false
+            problem = switch error {
+            case is NotWaiting: "\(name) can’t enter this room right now."
+            case let refusal as RoomHostRefusal: refusal.reason
+            default: "We couldn’t \(answer == .admit ? "let in" : "turn away") \(name). Try again."
+            }
         }
         guard asked == generation else { return }
         answering.remove(waiter)
-        if isGone { drop(waiter) }
+        if isAnswered { drop(waiter) }
         report(problem)
     }
 
     // MARK: The room's own list
 
-    private func submit(_ waiter: CallWaiter, _ answer: WaitAnswer) async throws {
+    /// False when the person is not on the room's list any more. Throws
+    /// `NotWaiting` when they are, and the room still takes no answer.
+    private func submit(_ waiter: CallWaiter, _ answer: WaitAnswer) async throws -> Bool {
         let command = answer.command(in: waiter.room)
-        let stage = try await port.invokeExtensionCommand(command, room: nil)
+        guard let stage = try await open(command) else { return false }
         guard let choice = stage.choice(for: waiter.account) else {
             await abandon(stage, of: command)
-            throw NotWaiting()
+            return false
         }
         do {
             let values = try stage.form?.setting([choice.value], for: Self.field).submission(for: .complete) ?? []
             let result = try await port.submitExtensionCommandForm(
                 command, sessionID: stage.sessionID, values: values, action: .complete, room: nil)
             guard result.status == .completed, !result.notes.contains(where: { $0.type == .error }) else { throw PortError.rejected }
+            return true
         } catch {
             await abandon(stage, of: command)
-            throw error
+            guard error is NotWaiting else { throw error }
+            // Somebody else answered, or this person may not enter the room now.
+            guard let now = try await open(command) else { return false }
+            await abandon(now, of: command)
+            if now.choice(for: waiter.account) != nil { throw error }
+            return false
         }
     }
 
-    private func isListed(_ waiter: CallWaiter, for answer: WaitAnswer) async throws -> Bool {
-        let command = answer.command(in: waiter.room)
+    /// The room's waiting list as a form; nil when nobody waits there.
+    private func open(_ command: ExtensionCommand) async throws -> ExtensionCommandResult? {
         do {
-            let stage = try await port.invokeExtensionCommand(command, room: nil)
-            await abandon(stage, of: command)
-            return stage.choice(for: waiter.account) != nil
+            return try await port.invokeExtensionCommand(command, room: nil)
         } catch is NotWaiting {
-            return false
+            return nil
         }
     }
 
@@ -166,20 +176,15 @@ public struct NotWaiting: Error, Equatable, Sendable {
     /// one: the room says who still waits. Without an answer they stay hidden.
     private func recheck(_ room: BareJID) async {
         let asked = generation
+        let emptied = emptyings[room]
         let command = WaitAnswer.admit.command(in: room)
         for pause in [0, 1, 2, 4] {
             if pause > 0 { try? await sleep(.seconds(pause)) }
-            guard asked == generation else { return }
+            guard asked == generation, emptied == emptyings[room] else { return }
             let stage: ExtensionCommandResult?
-            do {
-                stage = try await port.invokeExtensionCommand(command, room: nil)
-            } catch is NotWaiting {
-                stage = nil
-            } catch {
-                continue
-            }
+            do { stage = try await open(command) } catch { continue }
             if let stage { await abandon(stage, of: command) }
-            guard asked == generation else { return }
+            guard asked == generation, emptied == emptyings[room] else { return }
             for waiter in waiters where waiter.room == room && unsure.contains(waiter) {
                 if stage?.choice(for: waiter.account) != nil { unsure.remove(waiter) } else { drop(waiter) }
             }

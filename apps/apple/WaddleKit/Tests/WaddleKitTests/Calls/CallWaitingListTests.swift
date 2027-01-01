@@ -14,6 +14,8 @@ import Testing
     var failures = 0
     /// Runs when an answer arrives, before it is decided.
     var onAnswer: (@MainActor () -> Void)?
+    /// Runs while the list is on its way to us.
+    var onOpen: (@MainActor () -> Void)?
     private(set) var answers: [String] = []
     private(set) var opened = 0
     private(set) var abandoned = 0
@@ -24,6 +26,7 @@ import Testing
     func invokeExtensionCommand(_ command: ExtensionCommand, room: BareJID?) async throws -> ExtensionCommandResult {
         #expect(command.serviceJID == groupRoom.description && room == nil)
         opened += 1
+        onOpen?()
         if failures > 0 {
             failures -= 1
             throw PortError.timeout
@@ -164,6 +167,33 @@ import Testing
         await eventually { !shown(list).isEmpty }
         #expect(shown(list) == [carol])
         #expect(port.opened == 3)
+        list.clear()
+    }
+
+    /// The answer to an older question is about a call that has ended since.
+    @Test func aRoomsListFromBeforeTheCallEmptiedAgainIsNotTaken() async {
+        let list = filled()
+        list.callChanged(in: groupRoom, hasPeople: false)
+        port.onOpen = { list.callChanged(in: groupRoom, hasPeople: false) }
+        list.callChanged(in: groupRoom, hasPeople: true)
+        await eventually { port.abandoned == 1 }
+        await Task.yield()
+        #expect(shown(list) == [])
+        port.onOpen = nil
+        port.listed = [carol.account]
+        list.callChanged(in: groupRoom, hasPeople: true)
+        await eventually { !shown(list).isEmpty }
+        #expect(shown(list) == [carol])
+        list.clear()
+    }
+
+    @Test func aLostSecondLookSaysToTryAgain() async {
+        let list = filled()
+        port.refusal = NotWaiting()
+        port.onAnswer = { [port] in port.failures = 1 }
+        await list.answer(bob, .admit)
+        #expect(shown(list) == [bob, carol])
+        #expect(list.problem == "We couldn’t let in bob. Try again.")
         list.clear()
     }
 
