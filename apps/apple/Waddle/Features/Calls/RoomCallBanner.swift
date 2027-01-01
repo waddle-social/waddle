@@ -110,14 +110,23 @@ struct RoomCallBannerView: View {
         .accessibilityHidden(true)
     }
 
+    @ViewBuilder
     private var joinButton: some View {
-        Button(action: onJoin) {
-            Label(isWaiting ? "Waiting" : "Join", systemImage: isWaiting ? "hourglass" : "phone.fill")
+        if isWaiting {
+            Label("Waiting", systemImage: "hourglass")
+                .huddleText(Theme.Typography.label)
+                .foregroundStyle(Theme.Colors.liveText)
+                .accessibilityLabel(Text("Waiting to be let in"))
+                .help("Waiting to be let in")
+        } else {
+            Button(action: onJoin) {
+                Label("Join", systemImage: "phone.fill")
+            }
+            .buttonStyle(.huddle(.live, size: .small))
+            .disabled(!canJoin)
+            .accessibilityLabel(Text("Join call"))
+            .help("Join call")
         }
-        .buttonStyle(.huddle(.live, size: .small))
-        .disabled(!canJoin)
-        .accessibilityLabel(Text(isWaiting ? "Waiting to be let in" : "Join call"))
-        .help(isWaiting ? "Waiting to be let in" : "Join call")
     }
 
     private var people: String {
