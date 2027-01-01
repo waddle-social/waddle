@@ -38,6 +38,9 @@ url = { workspace = true }
 # Jingle IQ id mint on the hot call path.
 uuid = { version = "1.23", default-features = false, features = ["v4"] }
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
+
 [build-dependencies]
 uniffi = { version = "0.31", features = ["build"] }
 

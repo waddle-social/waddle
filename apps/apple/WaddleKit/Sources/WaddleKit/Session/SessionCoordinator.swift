@@ -221,8 +221,15 @@ public final class SessionCoordinator {
     /// A retry was due while the FFI connect call was still running.
     @ObservationIgnored private var retryWhenConnectSettles = false
     @ObservationIgnored private var attempt = 0
+    @ObservationIgnored var storyReadSync: Task<Void, Never>?
+    @ObservationIgnored var pendingStoryReadSync: Date?
     @ObservationIgnored var connectionEpoch = 0 {
-        didSet { threadHistory.interruptLoads() }
+        didSet {
+            threadHistory.interruptLoads()
+            storyReadSync?.cancel()
+            storyReadSync = nil
+            pendingStoryReadSync = nil
+        }
     }
 
     /// The clock presence reads; tests set it.

@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration};
 use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
+use waddle_xmpp_client::push::CommandDriver;
 
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::pubsub::{
@@ -34,8 +35,8 @@ use waddle_xmpp_core::xep0501::{
 };
 
 use crate::error::client_error_to_waddle;
-use crate::messaging_verbs::send_iq_with_timeout;
-use crate::{WaddleClient, WaddleError};
+use crate::messaging_verbs::{publish_ordered_private_pep, send_iq_with_timeout};
+use crate::{LiveSession, WaddleClient, WaddleError};
 
 /// One story. The caller decides whether it is still active by
 /// comparing `expires_ms` with the clock.
@@ -200,6 +201,20 @@ pub(crate) fn map_stories_reply(
 
 // ── Read state ───────────────────────────────────────────────────────────────
 
+/// Each publish replaces one whole item. Keep the first snapshot's
+/// discovery and publish together so a faster probe cannot overtake it.
+/// Queue time counts against the same two-IQ budget as an idle session.
+pub(crate) async fn publish_story_reads_with<C: CommandDriver>(
+    session: &LiveSession<C>,
+    account: &BareJid,
+    reads: &StoryReads,
+) -> Result<(), WaddleError> {
+    publish_ordered_private_pep(session, &session.story_writes, account, || {
+        build_story_reads_publish_iq(&fresh_iq_id(), reads)
+    })
+    .await
+}
+
 /// Parse FFI read entries into the typed read state.
 pub(crate) fn story_reads_from_ffi(reads: Vec<WaddleStoryRead>) -> Result<StoryReads, WaddleError> {
     let mut typed = StoryReads::default();
@@ -351,14 +366,11 @@ impl WaddleClient {
         reads: Vec<WaddleStoryRead>,
     ) -> Result<(), WaddleError> {
         let reads = story_reads_from_ffi(reads)?;
-        let Some(handle) = self.clone_handle().await else {
+        let Some(session) = self.clone_session().await else {
             return Err(WaddleError::NotConnected);
         };
-        let iq = build_story_reads_publish_iq(&fresh_iq_id(), &reads);
-        send_iq_with_timeout(&handle, iq)
-            .await
-            .map(|_| ())
-            .map_err(|e| client_error_to_waddle(&e))
+        let account = self.account_bare_jid()?;
+        publish_story_reads_with(&session, &account, &reads).await
     }
 
     /// XEP-0470: fetch the reaction counts on one story and which

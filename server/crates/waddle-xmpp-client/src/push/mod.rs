@@ -354,12 +354,37 @@ pub trait CommandDriver {
     /// Propagates disconnection, IQ timeout, stanza-error, or transport failures while awaiting the response.
     fn send_iq(&self, iq: Element)
         -> impl std::future::Future<Output = ClientResult<Element>> + '_;
+
+    /// Send an IQ that must not reach the wire once `retired` is true. A
+    /// driver that queues requests has to override this and check at the
+    /// handoff to its transport; the default only suits one that does not.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send_iq`].
+    #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
+    fn send_iq_unless_retired(
+        &self,
+        iq: Element,
+        retired: tokio::sync::watch::Receiver<bool>,
+    ) -> impl std::future::Future<Output = ClientResult<Element>> + '_ {
+        let _ = retired;
+        self.send_iq(iq)
+    }
 }
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 impl CommandDriver for ClientHandle {
     async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
         ClientHandle::send_iq(self, iq).await
+    }
+
+    async fn send_iq_unless_retired(
+        &self,
+        iq: Element,
+        retired: tokio::sync::watch::Receiver<bool>,
+    ) -> ClientResult<Element> {
+        ClientHandle::send_iq_unless_retired(self, iq, retired).await
     }
 }
 

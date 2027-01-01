@@ -9,6 +9,7 @@
 use jid::{BareJid, Jid};
 use minidom::Element;
 use uuid::Uuid;
+use waddle_xmpp_client::push::CommandDriver;
 
 use waddle_xmpp_client::error::STANZA_CONDITION_ITEM_NOT_FOUND;
 use waddle_xmpp_client::status_preference::{
@@ -19,8 +20,8 @@ use waddle_xmpp_client::ClientError;
 use waddle_xmpp_core::waddle_status_preference::{ManualStatus, StatusPreference};
 
 use crate::error::client_error_to_waddle;
-use crate::messaging_verbs::{account_bare_jid, send_iq_with_timeout};
-use crate::{WaddleClient, WaddleError};
+use crate::messaging_verbs::{account_bare_jid, publish_ordered_private_pep, send_iq_with_timeout};
+use crate::{LiveSession, WaddleClient, WaddleError};
 
 /// A status the user pinned by hand (ADR-010): an RFC 6121 §4.7.2.1
 /// `<show/>` value, or plain available.
@@ -118,16 +119,26 @@ impl WaddleClient {
         &self,
         preference: WaddleStatusPreference,
     ) -> Result<(), WaddleError> {
-        let Some(handle) = self.clone_handle().await else {
+        let Some(session) = self.clone_session().await else {
             return Err(WaddleError::NotConnected);
         };
-        let iq = build_status_preference_publish_iq(
+        let account = self.account_bare_jid()?;
+        publish_status_preference_with(&session, &account, preference).await
+    }
+}
+
+/// The body of [`WaddleClient::publish_status_preference`], over any driver
+/// so that a test sees the IQs it sends.
+pub(crate) async fn publish_status_preference_with<C: CommandDriver>(
+    session: &LiveSession<C>,
+    account: &BareJid,
+    preference: WaddleStatusPreference,
+) -> Result<(), WaddleError> {
+    publish_ordered_private_pep(session, &session.status_writes, account, || {
+        build_status_preference_publish_iq(
             &Uuid::new_v4().to_string(),
             &status_preference_from_ffi(preference),
-        );
-        send_iq_with_timeout(&handle, iq)
-            .await
-            .map(|_| ())
-            .map_err(|e| client_error_to_waddle(&e))
-    }
+        )
+    })
+    .await
 }

@@ -19,7 +19,9 @@ use super::{
 /// Build a disco#info IQ-get addressed to the entity and optional node.
 #[must_use]
 pub fn build_disco_info_iq(to: &str, node: Option<&str>) -> Element {
-    let id = format!("disco-info-{}", next_id());
+    // Unpredictable: a disco#info answer can decide whether private data is
+    // published (XEP-0223 §6), and replies are matched by id.
+    let id = format!("disco-info-{}", uuid::Uuid::new_v4());
     let mut query_builder = Element::builder("query", DISCO_INFO_NS);
     if let Some(n) = node {
         query_builder = query_builder.attr(minidom::rxml::xml_ncname!("node").to_owned(), n);

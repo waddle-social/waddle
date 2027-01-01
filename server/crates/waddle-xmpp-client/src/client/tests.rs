@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use futures::future::BoxFuture;
 use jid::{BareJid, FullJid};
@@ -19,10 +20,11 @@ use xmpp_parsers::iq::Iq;
 
 use crate::blocking::{build_block_list_iq, BlockingPush};
 use crate::bootstrap::{NS_BIND, NS_SASL, NS_STREAMS};
-use crate::command::XmppCommand;
+use crate::command::{IqResponder, XmppCommand};
 use crate::config::{AccessToken, ClientResource, OAuthBearerConfig, WebSocketConfig};
 use crate::error::ClientError;
 use crate::event::{ClientEvent, LifecycleEvent, MessageDeliveryEvent};
+use crate::push::CommandDriver;
 use crate::state::StreamId;
 use crate::state::{SessionBinding, SessionPhase, SessionSnapshot};
 use crate::stream_management::{SmResumeState, NS_SM};
@@ -145,7 +147,7 @@ async fn driver_resolves_iq_result_to_oneshot() {
     ));
 
     let (iq_tx, iq_rx) = oneshot::channel();
-    task.pending_iqs.insert("req-1".to_string(), iq_tx);
+    task.pending_iqs.insert("req-1".to_string(), iq_tx.into());
 
     let result_el = Element::builder("iq", crate::NS_CLIENT)
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "result")
@@ -171,7 +173,7 @@ async fn driver_resolves_iq_error_to_oneshot() {
     ));
 
     let (iq_tx, iq_rx) = oneshot::channel();
-    task.pending_iqs.insert("req-1".to_string(), iq_tx);
+    task.pending_iqs.insert("req-1".to_string(), iq_tx.into());
 
     let error_el = Element::builder("iq", crate::NS_CLIENT)
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "error")
@@ -227,7 +229,7 @@ async fn driver_cancels_unreplayable_iq_after_fresh_stream_fallback() {
     ));
     let (iq_tx, iq_rx) = oneshot::channel();
     task.pending_iqs
-        .insert("unreplayable-iq".to_string(), iq_tx);
+        .insert("unreplayable-iq".to_string(), iq_tx.into());
 
     task.dispatch_client_event(ClientEvent::IqCancelled {
         stanza_id: StanzaId::try_new("unreplayable-iq").unwrap(),
@@ -309,7 +311,7 @@ async fn xep0191_driver_acknowledges_and_broadcasts_only_the_trusted_push() {
     assert!(
         task.handle_command(XmppCommand::SendIq {
             stanza: Element::from(build_block_list_iq("list-1")),
-            responder,
+            responder: responder.into(),
         })
         .await
     );
@@ -770,6 +772,121 @@ async fn driver_cleans_up_failed_connects() {
     assert!(matches!(error, ClientError::TransportClosed));
 }
 
+// ── writes of a retired session ───────────────────────────────────────────
+
+fn publish_iq(id: &str) -> Element {
+    Element::builder("iq", crate::NS_CLIENT)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), id)
+        .build()
+}
+
+async fn drive_task_to_ready(task: &mut DriverTask) {
+    let open = TransportMessage::Open(StreamOpen::from_server(
+        "waddle.example".parse().expect("valid server JID"),
+    ));
+    task.runtime.queue_request(ClientRequest::Connect).unwrap();
+    task.apply_transport_event(TransportEvent::StateChanged(TransportState::Open))
+        .await;
+    for message in [
+        open.clone(),
+        TransportMessage::Element(pre_auth_features()),
+        TransportMessage::Element(Element::builder("success", NS_SASL).build()),
+        open,
+        TransportMessage::Element(post_auth_features()),
+        TransportMessage::Element(bind_result("bind-1")),
+    ] {
+        assert!(
+            task.apply_transport_event(TransportEvent::MessageReceived(message))
+                .await
+        );
+    }
+    assert_eq!(task.runtime.snapshot().client_state(), ClientState::Ready);
+}
+
+/// Queue one IQ under a fence, retire the session or not, and let the driver
+/// take the IQ while the caller has not run since. Returns whether it was sent.
+async fn sends_queued_iq(ready_first: bool, retire: bool) -> bool {
+    let shared = MockTransportShared::default();
+    let (mut task, commands, _events) =
+        make_driver_task(MockTransport::new(vec![], vec![], shared.clone()));
+    let handle = ClientHandle::from_parts(commands, task.events.clone(), task.state.clone());
+    let retired = watch::Sender::new(false);
+    if ready_first {
+        drive_task_to_ready(&mut task).await;
+    }
+    // Through the trait, whose default does not fence.
+    let mut write = Box::pin(CommandDriver::send_iq_unless_retired(
+        &handle,
+        publish_iq("write-1"),
+        retired.subscribe(),
+    ));
+    assert!(futures::poll!(write.as_mut()).is_pending());
+
+    let command = task.commands.try_recv().expect("the IQ is queued");
+    if ready_first {
+        retired.send_replace(retire);
+        assert!(task.handle_command(command).await);
+    } else {
+        // Before the session is up the driver holds the IQ back itself.
+        assert!(task.handle_command(command).await);
+        retired.send_replace(retire);
+        drive_task_to_ready(&mut task).await;
+    }
+
+    let sent = shared
+        .sent_messages()
+        .iter()
+        .any(|message| transport_message_id(message) == Some("write-1"));
+    // The driver answers a dropped IQ at once; the caller does not time out.
+    let answer = futures::poll!(write.as_mut());
+    assert_eq!(
+        matches!(answer, Poll::Ready(Err(ClientError::Disconnected))),
+        !sent
+    );
+    sent
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn driver_sends_no_queued_iq_of_a_retired_session() {
+    assert!(sends_queued_iq(true, false).await, "live: sent");
+    assert!(!sends_queued_iq(true, true).await, "retired: dropped");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn driver_sends_no_deferred_iq_of_a_retired_session() {
+    assert!(sends_queued_iq(false, false).await, "live: flushed");
+    assert!(!sends_queued_iq(false, true).await, "retired: dropped");
+}
+
+/// Retirement that starts during the handoff completes only after it, so no
+/// replacement session can go ahead of an IQ that is still being handed over.
+#[tokio::test(flavor = "current_thread")]
+async fn retirement_waits_for_an_iq_being_handed_to_the_transport() {
+    let retired = Arc::new(watch::Sender::new(false));
+    let (done, retirement_done) = std::sync::mpsc::channel();
+    let overtaken = Arc::new(Mutex::new(None));
+    let mut transport = MockTransport::new(vec![], vec![], MockTransportShared::default());
+    *transport.on_send.get_mut().unwrap() = Some(Box::new({
+        let (retired, overtaken) = (Arc::clone(&retired), Arc::clone(&overtaken));
+        move || {
+            std::thread::spawn(move || {
+                retired.send_replace(true);
+                let _ = done.send(());
+            });
+            let finished = retirement_done.recv_timeout(Duration::from_millis(200));
+            *overtaken.lock().unwrap() = Some(finished.is_ok());
+        }
+    }));
+    let (mut task, _commands, _events) = make_driver_task(transport);
+    let (reply, _answer) = oneshot::channel();
+    let responder = IqResponder::unless_retired(reply, retired.subscribe());
+
+    assert!(task.send_iq_command(publish_iq("write-1"), responder).await);
+
+    assert_eq!(*overtaken.lock().unwrap(), Some(false));
+}
+
 // ── mock transport infrastructure ─────────────────────────────────────────
 
 #[derive(Clone, Default)]
@@ -823,6 +940,8 @@ struct MockTransport {
     next_events: VecDeque<ClientResult<Option<TransportEvent>>>,
     shared: MockTransportShared,
     close_transport_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    /// Runs inside `send`, before the message counts as sent.
+    on_send: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl MockTransport {
@@ -836,6 +955,7 @@ impl MockTransport {
             next_events: next_events.into(),
             shared,
             close_transport_gate: None,
+            on_send: Mutex::default(),
         }
     }
 }
@@ -847,6 +967,9 @@ impl WebSocketTransport for MockTransport {
 
     fn send<'a>(&'a mut self, message: TransportMessage) -> BoxFuture<'a, ClientResult<()>> {
         Box::pin(async move {
+            if let Some(on_send) = self.on_send.get_mut().unwrap().take() {
+                on_send();
+            }
             self.shared
                 .sent_messages
                 .lock()
