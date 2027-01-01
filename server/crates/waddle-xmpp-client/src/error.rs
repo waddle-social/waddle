@@ -441,19 +441,29 @@ mod tests {
 
     #[test]
     fn a_knock_lifts_only_the_waiting_rooms_own_refusal() {
-        let refusal = |condition: &str| -> StanzaError {
-            let error: Element = format!(
-                "<iq xmlns='jabber:client' type='error' id='j1'><error type='auth'>\
-                 <forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>{condition}</error></iq>"
-            )
-            .parse()
-            .expect("refusal");
-            parse_stanza_error(&error)
+        use waddle_xmpp_core::waddle_call_admission::KnockRequired;
+        use xmpp_parsers::iq::Iq;
+        use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType};
+        let refusal = |condition: Option<Element>| {
+            let mut error = xmpp_parsers::stanza_error::StanzaError::new(
+                ErrorType::Auth,
+                DefinedCondition::Forbidden,
+                "en",
+                "Wait for a moderator.",
+            );
+            error.other = condition;
+            let iq = Iq::Error {
+                from: None,
+                to: None,
+                id: "j1".into(),
+                error,
+                payload: None,
+            };
+            parse_stanza_error(&iq.into())
         };
-        assert!(
-            refusal("<knock-required xmlns='urn:waddle:call-admission:0'/>").is_knock_required()
-        );
-        assert!(!refusal("<knock-required xmlns='urn:example:other'/>").is_knock_required());
-        assert!(!refusal("").is_knock_required());
+        let other = Element::builder(KNOCK_REQUIRED, "urn:example:other").build();
+        assert!(refusal(Some(KnockRequired.into())).is_knock_required());
+        assert!(!refusal(Some(other)).is_knock_required());
+        assert!(!refusal(None).is_knock_required());
     }
 }

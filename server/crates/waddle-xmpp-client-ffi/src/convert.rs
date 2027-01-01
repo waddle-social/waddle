@@ -1875,16 +1875,37 @@ mod tests {
 
     #[test]
     fn a_closed_wait_says_who_waited() {
+        use waddle_xmpp_core::waddle_call_notice::{
+            NoticeCode, NoticePayload, NoticeValue, NoticeValueName, NoticeValueText,
+        };
+        use xmpp_parsers::message::{Lang, Message, MessageType};
         let message = |account: &str| {
-            inbound_to_ffi(parse_message(&format!(
-                r#"<message xmlns="jabber:client" from="room@muc.example.test" to="a@example.test/mobile" type="normal">
-                   <body>No longer waiting</body>
-                   <notice xmlns="urn:waddle:call-notice:0" code="knock-closed">
-                     <value name="account">{account}</value>
-                     <value name="outcome">withdrawn</value>
-                   </notice>
-                 </message>"#
-            )))
+            let value = |name, text: &str| NoticeValue {
+                name,
+                value: NoticeValueText::new(text),
+            };
+            let mut message = Message::new_with_type(
+                MessageType::Normal,
+                Some("a@example.test/mobile".parse().expect("recipient")),
+            );
+            message.from = Some("room@muc.example.test".parse().expect("room"));
+            message
+                .bodies
+                .insert(Lang::new(), "No longer waiting".into());
+            message.payloads.push(
+                NoticePayload {
+                    code: NoticeCode::knock_closed(),
+                    values: vec![
+                        value(NoticeValueName::account(), account),
+                        value(NoticeValueName::outcome(), "withdrawn"),
+                    ],
+                }
+                .to_element(),
+            );
+            let Some(MessagingEvent::Message(message)) = messaging::parse(&message.into()) else {
+                panic!("expected Message variant");
+            };
+            inbound_to_ffi(*message)
         };
         let notice = message("bob@example.test")
             .call_notice
@@ -1899,28 +1920,34 @@ mod tests {
 
     #[test]
     fn a_held_call_marker_says_that_a_knock_lifts_it() {
-        let refused = |condition: &str| {
-            let stanza: Element = format!(
-                "<presence xmlns='jabber:client' type='error' from='room@muc.waddle.test/alice'>\
-                 <error type='auth'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>\
-                 <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>Wait for a moderator.</text>\
-                 {condition}</error></presence>"
-            )
-            .parse()
-            .expect("fixture parses");
+        use waddle_xmpp_core::waddle_call_admission::KnockRequired;
+        use xmpp_parsers::presence::{Presence, Type as PresenceType};
+        use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+        let refused = |condition: Option<Element>| {
+            let mut error = StanzaError::new(
+                ErrorType::Auth,
+                DefinedCondition::Forbidden,
+                "en",
+                "Wait for a moderator.",
+            );
+            error.other = condition;
+            let mut presence = Presence::new(PresenceType::Error);
+            presence.from = Some("room@muc.waddle.test/alice".parse().expect("occupant"));
+            presence.payloads.push(error.into());
+            let stanza = Element::from(presence);
             let Some(MessagingEvent::Presence(pres)) = messaging::parse(&stanza) else {
                 panic!("expected Presence variant");
             };
             presence_to_ffi(*pres)
         };
-        let held = refused("<knock-required xmlns='urn:waddle:call-admission:0'/>");
+        let held = refused(Some(KnockRequired.into()));
         assert!(held.knock_required);
         assert_eq!(
             held.muc_error_kind,
             Some(crate::WaddleMucPresenceErrorKind::Update)
         );
         assert_eq!(held.error_text.as_deref(), Some("Wait for a moderator."));
-        assert!(!refused("").knock_required);
+        assert!(!refused(None).knock_required);
     }
 
     #[test]
