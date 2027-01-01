@@ -12,6 +12,7 @@
 // unchanged and only rewrites `name` and `autojoin`.
 
 import { canonicalRoomJid } from "./remote-address";
+import { requirePublishOptions } from "./publish-options-support";
 import { stanzaErrorContext } from "./stanza-error-context";
 import {
   buildIqXml,
@@ -237,6 +238,9 @@ async function writeRoomBookmark(
     autojoin: change.autojoin,
     ...(existing?.stored ? { stored: existing.stored } : {}),
   };
+  // XEP-0223: the bookmark carries the room's nickname and password, so it is
+  // only written where the server honours the publish-options sent with it.
+  await requirePublishOptions(xmpp, ownBareJid, "the room bookmark");
   const id = crypto.randomUUID();
   try {
     await sendRawIq(xmpp, { xml: buildPublishRoomBookmarkIq(id, bookmark), id, to: ownBareJid, node: NS_BOOKMARKS });

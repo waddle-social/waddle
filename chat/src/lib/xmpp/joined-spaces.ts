@@ -29,6 +29,7 @@
 // a Space and its rooms is answered by their hosts every time.
 
 import { canonicalDomain, spaceNodeIri } from "./remote-address";
+import { serverHonorsPublishOptions } from "./publish-options-support";
 import { qualifiedSpaceKey } from "./qualified-identity";
 import { stanzaErrorContext } from "./stanza-error-context";
 import {
@@ -44,7 +45,6 @@ import {
 const NS_PUBSUB = "http://jabber.org/protocol/pubsub";
 const NS_DATAFORM = "jabber:x:data";
 const PUBLISH_OPTIONS_FORM = "http://jabber.org/protocol/pubsub#publish-options";
-const NS_DISCO_INFO = "http://jabber.org/protocol/disco#info";
 /** Payload namespace and PEP node of the list. */
 const NS_JOINED_SPACES = "urn:waddle:joined-spaces:0";
 
@@ -230,29 +230,17 @@ export function pepJoinedSpaceStore(xmpp: RawIqClient, ownBareJid: string): Join
    * own address; a failed or negative answer refuses the write.
    */
   let honorsPublishOptions: Promise<boolean> | null = null;
-  function serverHonorsPublishOptions(): Promise<boolean> {
-    honorsPublishOptions ??= (async () => {
-      try {
-        const id = crypto.randomUUID();
-        const response = await sendRawIq(xmpp, {
-          xml: buildIqXml({ type: "get", id, to: ownBareJid, payload: { name: "query", ns: NS_DISCO_INFO } }),
-          id,
-          to: ownBareJid,
-        });
-        const query = firstElementNS(parseXmlResponse(response), NS_DISCO_INFO, "query");
-        return query !== null
-          && childElements(query, "feature", NS_DISCO_INFO).some((feature) => feature.getAttribute("var") === PUBLISH_OPTIONS_FORM);
-      } catch {
-        // Not a definite answer: ask again on the next write.
-        honorsPublishOptions = null;
-        return false;
-      }
-    })();
+  function serverHonorsPublishOptionsOnce(): Promise<boolean> {
+    honorsPublishOptions ??= serverHonorsPublishOptions(xmpp, ownBareJid).then((honors) => {
+      // Not a definite "yes": ask again on the next write.
+      if (!honors) honorsPublishOptions = null;
+      return honors;
+    });
     return honorsPublishOptions;
   }
 
   async function put(preference: JoinedSpacePreference): Promise<void> {
-    if (!(await serverHonorsPublishOptions())) {
+    if (!(await serverHonorsPublishOptionsOnce())) {
       throw new Error("The server does not advertise publish-options, so the joined-space list is not stored on it.");
     }
     const id = crypto.randomUUID();

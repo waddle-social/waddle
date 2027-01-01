@@ -26,6 +26,9 @@ const STANZA_CONDITION_UNEXPECTED_REQUEST: &str = "unexpected-request";
 #[derive(Default)]
 pub(super) struct BookmarkBook {
     items: Option<HashMap<BareJid, BookmarkItem>>,
+    /// The account's server was seen to honour publish-options. Only a
+    /// definite yes is kept, so a failed or negative answer is asked again.
+    private_storage_ok: bool,
 }
 
 impl BookmarkBook {
@@ -125,11 +128,36 @@ impl BookmarkBook {
         self.publish(driver, item).await
     }
 
+    /// XEP-0223: a bookmark holds the room nickname and password, so it is
+    /// written only where the account's server advertises PEP and
+    /// publish-options (XEP-0223 §5, §6). Asked of the account itself with no
+    /// `to`, the equivalent of XEP-0163 §6.1's own-bare-JID query.
+    pub(super) async fn require_private_storage<D: CommandDriver>(
+        &mut self,
+        driver: &D,
+    ) -> ClientResult<()> {
+        if self.private_storage_ok {
+            return Ok(());
+        }
+        let honoured = crate::private_storage::account_stores_private_data(driver).await?;
+        if !honoured {
+            return Err(ClientError::StanzaError(crate::error::StanzaError {
+                error_type: crate::error::StanzaErrorType::Cancel,
+                condition: "feature-not-implemented".to_owned(),
+                text: Some("server does not advertise PEP with pubsub#publish-options".to_owned()),
+                application_condition: None,
+            }));
+        }
+        self.private_storage_ok = true;
+        Ok(())
+    }
+
     async fn publish<D: CommandDriver>(
         &mut self,
         driver: &D,
         item: BookmarkItem,
     ) -> ClientResult<()> {
+        self.require_private_storage(driver).await?;
         let iq = build_publish_bookmark_iq(&item, &format!("bookmark-{}", next_id()));
         driver.send_iq(iq).await?;
         self.items

@@ -88,6 +88,8 @@ pub(super) struct Server {
     pub unsubscribe_error: Option<String>,
     /// The error condition a subscribe is answered with, if any.
     pub subscribe_error: Option<String>,
+    /// The account's own server does not advertise publish-options (XEP-0223).
+    pub account_without_publish_options: bool,
     /// Every IQ received, in order.
     pub iqs: Vec<Element>,
     /// Every bare stanza received, in order.
@@ -246,6 +248,29 @@ fn result(children: Vec<Element>) -> Element {
 impl Server {
     fn answer(&mut self, iq: &Element) -> ClientResult<Element> {
         if let Some(query) = iq.get_child("query", DISCO_INFO_NS) {
+            if iq.attr("to").is_none() {
+                // The account itself: PEP, with publish-options unless a test removes it.
+                let mut children = vec![el(
+                    "identity",
+                    DISCO_INFO_NS,
+                    &[("category", "pubsub"), ("type", "pep")],
+                    vec![],
+                )];
+                if !self.account_without_publish_options {
+                    children.push(el(
+                        "feature",
+                        DISCO_INFO_NS,
+                        &[("var", "http://jabber.org/protocol/pubsub#publish-options")],
+                        vec![],
+                    ));
+                }
+                return Ok(el(
+                    "iq",
+                    CLIENT_NS,
+                    &[("type", "result")],
+                    vec![el("query", DISCO_INFO_NS, &[], children)],
+                ));
+            }
             return self.disco_info(iq, query);
         }
         if let Some(query) = iq.get_child("query", DISCO_ITEMS_NS) {

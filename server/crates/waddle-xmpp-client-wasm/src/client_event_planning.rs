@@ -255,11 +255,21 @@ impl WaddleClient {
                     password: None,
                     extensions: Vec::new(),
                 };
-                send_iq_command(
+                // XEP-0223: the bookmark is private data, so it is written only where the
+                // account's server honours publish-options. Without it the room is still
+                // created and used; it is just not in the bookmark list.
+                let reply = send_iq_command(
                     inner.clone(),
-                    build_publish_bookmark_iq(&bookmark, &Uuid::new_v4().to_string()),
+                    waddle_xmpp_client::private_storage::account_disco_iq(),
                 )
                 .await?;
+                if waddle_xmpp_client::private_storage::advertises_private_storage(&reply) {
+                    send_iq_command(
+                        inner.clone(),
+                        build_publish_bookmark_iq(&bookmark, &Uuid::new_v4().to_string()),
+                    )
+                    .await?;
+                }
                 Ok::<(), JsValue>(())
             }
             .await;
