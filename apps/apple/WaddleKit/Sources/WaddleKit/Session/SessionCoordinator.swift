@@ -38,6 +38,8 @@ public final class SessionCoordinator {
     /// Who waits before entering a room's call, for the rooms whose
     /// information was opened.
     public internal(set) var waitingRoomLevels: [BareJID: WaitingRoomLevel] = [:]
+    /// How often each room was asked for its level.
+    @ObservationIgnored var waitingRoomReads: [BareJID: Int] = [:]
     /// Who waits to be let into the calls that we moderate.
     public let callWaitingList: CallWaitingList
     public let timelines: TimelineStore

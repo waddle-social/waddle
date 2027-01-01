@@ -110,11 +110,20 @@ extension SessionCoordinator {
         guard calls.state == .inGroup(call), stage.raiseChoices.contains(level) else { throw PortError.rejected }
         var submission = stage
         submission.form = stage.form?.setting([level.rawValue], for: "level")
-        return try await submitExtensionCommand(command, continuing: submission, action: .complete, room: nil)
+        do {
+            return try await submitExtensionCommand(command, continuing: submission, action: .complete, room: nil)
+        } catch RaiseRefusal.alreadyHigher {
+            // The room keeps the form open for another level: give it back.
+            _ = try? await submitExtensionCommand(command, continuing: stage, action: .cancel, room: nil)
+            throw RaiseRefusal.alreadyHigher
+        }
     }
 
     public func startRoomHostCommand(_ command: RoomHostCommand, in call: GroupCall) async throws -> ExtensionCommandResult {
-        guard try await offeredHostCommands(for: call).contains(command) else { throw PortError.rejected }
+        guard try await offeredHostCommands(for: call).contains(command) else {
+            if command == .raiseWaitingRoom { throw RaiseRefusal.notOffered }
+            throw PortError.rejected
+        }
         let epoch = connectionEpoch
         let stage = try await runExtensionCommand(command.command(in: call.room), room: nil)
         guard !Task.isCancelled, epoch == connectionEpoch, calls.state == .inGroup(call) else { throw PortError.notConnected }

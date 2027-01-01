@@ -162,6 +162,31 @@ struct RoomHostTests {
         ])
         _ = try await session.finishRaise(in: call, stage: stage, level: nil)
         #expect(port.submissions.last?.action == .cancel)
+
+        // Another moderator was first: the form is given back, and the button is stale.
+        port.submitFailure = RaiseRefusal.alreadyHigher
+        let sent = port.submissions.count
+        await #expect(throws: RaiseRefusal.alreadyHigher) { try await session.finishRaise(in: call, stage: stage, level: .everyone) }
+        #expect(port.submissions.dropFirst(sent).map(\.action) == [.complete, .cancel])
+        port.roomCommandNodes = []
+        await #expect(throws: RaiseRefusal.notOffered) { try await session.startRoomHostCommand(.raiseWaitingRoom, in: call) }
+    }
+
+    /// The change is announced while the first question is still out.
+    @Test func aLevelChangedWhileItIsReadIsReadAgain() async {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        port.waitingRoomLevel = .outsiders
+        port.onWaitingRoomLevelRead = {
+            port.onWaitingRoomLevelRead = nil
+            port.waitingRoomLevel = .everyone
+            session.handle(.roomConfigurationChanged(groupRoom))
+            for _ in 0..<50 { await Task.yield() }
+        }
+        await session.readWaitingRoomLevel(of: groupRoom)
+        await eventually { session.waitingRoomLevels[groupRoom] == .everyone }
+        #expect(session.waitingRoomLevels == [groupRoom: .everyone])
     }
 
     @Test func theRoomsLevelIsReadAgainWhenItsConfigurationChanged() async {

@@ -382,7 +382,8 @@ private struct RoomHostActions: View {
                     raise = result
                 } else {
                     _ = try? await session.finishRaise(in: call, stage: result, level: nil)
-                    throw RaiseRefusal.notOffered
+                    // Otherwise our role changed meanwhile, and what is offered is being asked again.
+                    if result.raiseChoices.isEmpty { throw RaiseRefusal.notOffered }
                 }
             } else if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
                 if offered.contains(.remove) {
