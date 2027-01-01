@@ -80,8 +80,9 @@ on the SFU, or while its admission marker is less than two minutes old
 seat). An older unjoined binding stays live and joinable until the reaper ends
 it, but does not hold a slot. Signaling does not check the room limit itself: a
 replica's own registry knows neither the other replicas' calls nor which calls
-are unjoined. A token withheld after its publication committed, because the
-requester's role or connection changed, leaves the binding to the two-minute
+are unjoined. A token withheld after its publication committed (the requester's
+role or connection changed, visitors were switched off, or a displaced
+session's retirement could not be stored) leaves the binding to the two-minute
 rule.
 
 For a reused MUC call name, owner-side terminal cleanup precedes the XEP-0272

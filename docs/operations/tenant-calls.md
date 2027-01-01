@@ -159,8 +159,8 @@ no participant is registered. Call-setup metrics count it as
   nobody joins it. The count is taken in the same database transaction that records the new call,
   so calls started at the same instant, on any replica, cannot exceed the
   limit. A start that fails before its join token is issued frees its slot at
-  once. A call nobody has joined stops counting two minutes after its last
-  join token was issued. It is not ended: a person who joins it later on a
+  once. A call nobody has joined stops counting two minutes after the last
+  attempt to join it was admitted. It is not ended: a person who joins it later on a
   still valid token gets in, and it counts again from then on. Late joins can
   therefore take a tenant over its limit; no new call starts until it is
   below the limit again.
