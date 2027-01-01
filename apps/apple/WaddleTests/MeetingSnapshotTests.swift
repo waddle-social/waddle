@@ -39,7 +39,10 @@ final class MeetingSnapshotTests: XCTestCase {
         let visit = visit(sample, MeetingLink(eventID: "critique"), at: "2027-03-03T14:20:00+01:00")
         let following = Task { await visit.follow() }
         defer { following.cancel() }
-        while visit.state.isOpen { try await Task.sleep(for: .milliseconds(20)) }
+        let open = visit.state
+        for _ in 0..<250 where visit.state.isOpen { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertFalse(visit.state.isOpen)
+        XCTAssertEqual(MeetingCopy.announcement(from: open, to: visit.state), "The meeting has ended.")
         try await assertSheet(sample, visit)
     }
 

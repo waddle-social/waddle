@@ -66,6 +66,25 @@ struct MeetingVisitTests {
         #expect(port.joined.isEmpty)
     }
 
+    /// Until the room has answered, the calendar's word stands.
+    @Test func aFailedReadOfTheRoomIsTriedOnceMoreAtOnce() async {
+        session.status.connection = .online
+        let event = meeting(at: now)
+        let room = event.workspaceRoom!
+        port.calendar.list = .success([event])
+        port.roomServiceResult = .success(BareJID(localpart: nil, domain: room.domain)!)
+        port.archivedRooms = [room]
+        port.failingArchivedReads = 1
+        let visit = visit()
+        let following = Task { await visit.follow() }
+        defer { following.cancel() }
+        await eventually { port.archivedRequests.count == 1 }
+        #expect(visit.state.isOpen)
+        await eventually { visit.state == .archived(event) }
+        #expect(visit.state == .archived(event))
+        #expect(port.archivedRequests == [room, room])
+    }
+
     /// An event can name any room: another server's is not asked.
     @Test func aRoomOnAnotherServerIsNotAskedWhetherItIsArchived() async {
         session.status.connection = .online

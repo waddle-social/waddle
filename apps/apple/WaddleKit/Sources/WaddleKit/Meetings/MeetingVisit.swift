@@ -65,15 +65,24 @@ public final class MeetingVisit {
                 Task { [session] in await session.lookUpMeetingCalls(in: room) }
             }
             if let room = event?.workspaceRoom, room != archivedRoom {
-                Task {
-                    if await session.isMeetingRoomArchived(room) == true { archivedRoom = room }
-                }
+                Task { await askWhetherArchived(room) }
             }
             let pause = link.eventID != nil && event == nil && needsCalendar
                 ? 0.25
                 : min(Self.longestPause, state.nextChange(in: timeZone)?.timeIntervalSince(now) ?? Self.longestPause)
             try? await Task.sleep(for: .seconds(max(pause, 0.02)))
         }
+    }
+
+    /// A read that fails is tried once more, as the next look may be
+    /// `longestPause` away.
+    private func askWhetherArchived(_ room: BareJID) async {
+        var answer = await session.isMeetingRoomArchived(room)
+        if answer == nil {
+            try? await Task.sleep(for: .seconds(1))
+            answer = await session.isMeetingRoomArchived(room)
+        }
+        if answer == true { archivedRoom = room }
     }
 
     /// Asks again after `unavailable`.
