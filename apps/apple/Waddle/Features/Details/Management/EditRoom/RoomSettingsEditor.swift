@@ -18,6 +18,7 @@ final class RoomSettingsEditor {
     var name = ""
     var summary = ""
     var pinPermission: PinPermission?
+    var waitingRoom: WaitingRoomLevel?
     private(set) var isSaving = false
     private(set) var saveError: String?
 
@@ -38,7 +39,8 @@ final class RoomSettingsEditor {
 
     var patch: RoomSettingsPatch {
         guard let settings else { return RoomSettingsPatch() }
-        return RoomSettingsPatch.changes(from: settings, name: name, summary: summary, pinPermission: pinPermission)
+        return RoomSettingsPatch.changes(
+            from: settings, name: name, summary: summary, pinPermission: pinPermission, waitingRoom: waitingRoom)
     }
 
     var isNameMissing: Bool {
@@ -79,5 +81,6 @@ final class RoomSettingsEditor {
         name = settings.name ?? ""
         summary = settings.summary ?? ""
         pinPermission = settings.pinPermission
+        waitingRoom = settings.waitingRoom
     }
 }

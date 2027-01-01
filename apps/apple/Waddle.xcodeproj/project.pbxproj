@@ -95,6 +95,7 @@
 		0E6B32C3B6D4F99101206777 /* CallWaitCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F8794B5D8B929EEF12666B2 /* CallWaitCard.swift */; };
 		0E6F167B65576305DBD2EA05 /* EncryptedFileDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = F68718ABC269E7FE0832170C /* EncryptedFileDownloader.swift */; };
 		0E762B39CF401C25F2991258 /* MediaGalleryPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA6832A1164A987A4B779BCC /* MediaGalleryPresentation.swift */; };
+		0EB215BF20ED0E88B0A4F483 /* WaitingRoomLevelCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D141803A253B1BF2DDC5B2A /* WaitingRoomLevelCopy.swift */; };
 		0EC039A2869E923100121994 /* ProfileAvailabilityOption.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB8BD216820ED9BAEB871364 /* ProfileAvailabilityOption.swift */; };
 		0EDA31347807811D64C1EE11 /* AuthModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = B16D87BBE11A6EE95142654E /* AuthModels.swift */; };
 		0F27ED894AA1B407A310D41C /* TimelineFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FE0B5E6573EE48B15C3FDC1 /* TimelineFeed.swift */; };
@@ -634,6 +635,7 @@
 		6402D1E2051C80272A766136 /* StoryComposerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B0FAACD816C6A978A19A66D /* StoryComposerSheet.swift */; };
 		641F7B16A2615FEBFE18C715 /* PeerDetailsSection.swift in Sources */ = {isa = PBXBuildFile; fileRef = E570A12B625BCB30023E6AB0 /* PeerDetailsSection.swift */; };
 		64241006E77CB2C2D60A0C62 /* RemoteServerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A871311370494C044C613BA /* RemoteServerSheet.swift */; };
+		644BCC22ED233EE0EF014CA8 /* WaitingRoomLevelCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D141803A253B1BF2DDC5B2A /* WaitingRoomLevelCopy.swift */; };
 		64571B910A1B5EDCAF96F1DB /* NavigationRowChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E389D8FF37A6F61A5761275 /* NavigationRowChrome.swift */; };
 		645DE17F5C5CDC420FCE3059 /* ConversationToolbar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 424F4321DD2A384763B772FD /* ConversationToolbar.swift */; };
 		6461208CF231C7AA41FE1F26 /* HomeSectionParts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ACA35073D34DAEDD5155BE0 /* HomeSectionParts.swift */; };
@@ -1544,6 +1546,7 @@
 		EA6A267E30CDBF99D5A1E2FB /* ActiveSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD63885DC174BA8CAFCAC91E /* ActiveSession.swift */; };
 		EA89504CEAA2B0E85766831B /* MessageBodyPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = A331106DBF9EDA28874DF486 /* MessageBodyPresentation.swift */; };
 		EA8C8D394A310B06BEF95F09 /* CallSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C96D4A8F84579AC13A78DC5A /* CallSettingsView.swift */; };
+		EA96AF617F6048C9D099504F /* WaitingRoomLevelCopy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D141803A253B1BF2DDC5B2A /* WaitingRoomLevelCopy.swift */; };
 		EAABCD4DA80ED1616F3AD6D4 /* AtkinsonHyperlegibleMono.ttf in Resources */ = {isa = PBXBuildFile; fileRef = 608DAEE7A80A5519229564DA /* AtkinsonHyperlegibleMono.ttf */; };
 		EAD3959A8ED6FA6F0A44D9D8 /* MemberPermissions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92341C99BBB49D538EC5376C /* MemberPermissions.swift */; };
 		EB0BF49902BACD300F264343 /* CallStageModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA86BA5170F32EC30A1D804C /* CallStageModel.swift */; };
@@ -1916,6 +1919,7 @@
 		6B34B35A475BC2B2BA5034D9 /* EventsMonthAgenda.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsMonthAgenda.swift; sourceTree = "<group>"; };
 		6B43F1415E0FF5F7685033CE /* ComposerEmojiButton.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComposerEmojiButton.swift; sourceTree = "<group>"; };
 		6C1289B6FE84F6D52E149FB2 /* AdminSheetList.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminSheetList.swift; sourceTree = "<group>"; };
+		6D141803A253B1BF2DDC5B2A /* WaitingRoomLevelCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitingRoomLevelCopy.swift; sourceTree = "<group>"; };
 		6DA3C5E96F1D87DEAE5EEFB5 /* EventsCopy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventsCopy.swift; sourceTree = "<group>"; };
 		6DC9776C06EC9C735E95BE71 /* CallStageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallStageView.swift; sourceTree = "<group>"; };
 		6DE47B97F9F49E6B8DDC381D /* AdminSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdminSectionView.swift; sourceTree = "<group>"; };
@@ -2450,6 +2454,7 @@
 				B9B8ACADA64F08100F9A70DA /* LiveCallsList.swift */,
 				0D647ED03AFE3A20784943F9 /* RoomCallBanner.swift */,
 				DCF434E6AEFA6BF5F8F7C957 /* SelfMuteMarker.swift */,
+				6D141803A253B1BF2DDC5B2A /* WaitingRoomLevelCopy.swift */,
 				B65B5283C379A0FDF7ECC7E1 /* Stage */,
 			);
 			path = Calls;
@@ -4312,6 +4317,7 @@
 				B34BDF3EFBEB5E5A683BA4A6 /* WaddleApp.swift in Sources */,
 				5E8F6B82D60AA012464E9DA0 /* WaddleCommands.swift in Sources */,
 				1ABBF7654572D788D3A7BD00 /* WaddleTokens.swift in Sources */,
+				EA96AF617F6048C9D099504F /* WaitingRoomLevelCopy.swift in Sources */,
 				2918BF577390529B004A3E52 /* WithheldMediaCard.swift in Sources */,
 				7C10D162D5E9069717486492 /* waddle_xmpp_client.swift in Sources */,
 			);
@@ -4776,6 +4782,7 @@
 				83E9C6ABA0EB46623FADA386 /* WaddleApp.swift in Sources */,
 				C7387183DFD79EA4DA9D440D /* WaddleCommands.swift in Sources */,
 				4F3AD14F424B28ABAAC60D61 /* WaddleTokens.swift in Sources */,
+				644BCC22ED233EE0EF014CA8 /* WaitingRoomLevelCopy.swift in Sources */,
 				F29466044CF3119FCEE38C13 /* WithheldMediaCard.swift in Sources */,
 				B2E047DDF48E7A0D188C24E8 /* waddle_xmpp_client.swift in Sources */,
 			);
@@ -5371,6 +5378,7 @@
 				6788BA30B6D638AA1394B525 /* WaddleApp.swift in Sources */,
 				E2251A92756F306038DB1872 /* WaddleCommands.swift in Sources */,
 				9E3509A7546C4654530CD1C5 /* WaddleTokens.swift in Sources */,
+				0EB215BF20ED0E88B0A4F483 /* WaitingRoomLevelCopy.swift in Sources */,
 				6E87287C3C1EDF2E55A0B99C /* WithheldMediaCard.swift in Sources */,
 				908D61E5D7DB47674BDBB209 /* waddle_xmpp_client.swift in Sources */,
 			);

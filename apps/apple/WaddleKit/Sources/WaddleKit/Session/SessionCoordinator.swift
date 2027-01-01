@@ -35,6 +35,9 @@ public final class SessionCoordinator {
     public internal(set) var status: SessionStatus = .init()
     public var connection: ConnectionStatus { status.connection }
     public let calls: CallStore
+    /// Who waits before entering a room's call, for the rooms whose
+    /// information was opened.
+    public internal(set) var waitingRoomLevels: [BareJID: WaitingRoomLevel] = [:]
     /// Who waits to be let into the calls that we moderate.
     public let callWaitingList: CallWaitingList
     public let timelines: TimelineStore
@@ -530,6 +533,7 @@ public final class SessionCoordinator {
         presence.clear()
         calls.groupPresence.clear()
         callWaitingList.clear()
+        waitingRoomLevels.removeAll()
         calls.elsewhere.clear()
         roomBots.clear()
         typing.clear()
@@ -711,6 +715,7 @@ public final class SessionCoordinator {
             if !isStopped { blockList.apply(change) }
         case let .roomConfigurationChanged(room):
             readPinPermissionAgain(of: room)
+            readWaitingRoomLevelAgain(of: room)
         case let .remoteSpace(change):
             guard !isStopped else { return }
             remoteServers.apply(change)

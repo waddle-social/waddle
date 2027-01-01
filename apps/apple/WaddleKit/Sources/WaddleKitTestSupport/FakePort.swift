@@ -388,6 +388,8 @@ final class FakePort: XmppPort {
         roomSettingsRequests.append(room)
         return try roomSettingsResult.get()
     }
+    var waitingRoomLevel: WaitingRoomLevel?
+    func fetchRoomWaitingRoomLevel(of room: BareJID) async throws -> WaitingRoomLevel? { waitingRoomLevel }
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws {
         roomSettingsUpdates.append((room, patch))
         await holdDirectoryVerb("updateRoomSettings")

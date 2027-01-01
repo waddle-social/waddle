@@ -30,6 +30,14 @@ struct RoomSettingsPatchTests {
         let patch = RoomSettingsPatch.changes(from: settings, name: "General", summary: "Chat", pinPermission: .anyone)
         #expect(patch.isEmpty)
     }
+    @Test func aWaitingRoomIsSentOnlyWhenOfferedAndChanged() {
+        func patch(from level: WaitingRoomLevel?, to draft: WaitingRoomLevel?) -> RoomSettingsPatch {
+            .changes(from: RoomSettings(name: "General", waitingRoom: level), name: "General", summary: "", pinPermission: nil, waitingRoom: draft)
+        }
+        #expect(patch(from: .outsiders, to: .everyone) == RoomSettingsPatch(waitingRoom: .everyone))
+        #expect(patch(from: .outsiders, to: .outsiders).isEmpty)
+        #expect(patch(from: nil, to: .everyone).isEmpty)
+    }
     @Test func emptyNameIsOmittedWhileEmptySummaryClears() {
         let settings = RoomSettings(name: "General", summary: "Chat", pinPermission: .anyone)
         let patch = RoomSettingsPatch.changes(from: settings, name: " \n", summary: " \n", pinPermission: nil)

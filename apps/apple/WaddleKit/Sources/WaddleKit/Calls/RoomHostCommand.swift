@@ -5,6 +5,8 @@ public enum RoomHostCommand: String, Sendable {
     case remove = "urn:waddle:call:remove:0"
     case lock = "urn:waddle:call:lock:0"
     case unlock = "urn:waddle:call:unlock:0"
+    /// Raises who waits, for this call only.
+    case raiseWaitingRoom = "urn:waddle:call:waiting-room:0"
 
     private var title: String {
         switch self {
@@ -12,6 +14,7 @@ public enum RoomHostCommand: String, Sendable {
         case .remove: "Remove from call"
         case .lock: "Lock call"
         case .unlock: "Unlock call"
+        case .raiseWaitingRoom: "Raise the waiting room"
         }
     }
 
@@ -31,6 +34,14 @@ public struct RoomHostRefusal: Error, Equatable, Sendable {
     public init(reason: String) {
         self.reason = reason
     }
+}
+
+/// Why the room did not raise who waits for a call.
+public enum RaiseRefusal: Error, Equatable, Sendable {
+    /// Another moderator raised it above the level asked for.
+    case alreadyHigher
+    /// The call ended, or nothing above the level in force is left.
+    case notOffered
 }
 
 extension SessionCoordinator {
@@ -77,7 +88,31 @@ public extension ExtensionCommandResult {
     }
 }
 
+public extension ExtensionCommandResult {
+    /// The levels the room offers for this call, all above the one in force.
+    var raiseChoices: [WaitingRoomLevel] {
+        guard actions.contains(.complete), let form = pendingForm, form.blockedField == nil,
+              let field = form.field("level"), field.type == .listSingle else { return [] }
+        return WaitingRoomLevel.allCases.filter { level in field.options.contains { $0.value == level.rawValue } }
+    }
+}
+
 extension SessionCoordinator {
+    /// Raises the call to `level`, or gives the form back when nil. The
+    /// form names the call, so a raise never lands on a later one.
+    public func finishRaise(
+        in call: GroupCall, stage: ExtensionCommandResult, level: WaitingRoomLevel?
+    ) async throws -> ExtensionCommandResult {
+        let command = RoomHostCommand.raiseWaitingRoom.command(in: call.room)
+        guard let level else {
+            return try await submitExtensionCommand(command, continuing: stage, action: .cancel, room: nil)
+        }
+        guard calls.state == .inGroup(call), stage.raiseChoices.contains(level) else { throw PortError.rejected }
+        var submission = stage
+        submission.form = stage.form?.setting([level.rawValue], for: "level")
+        return try await submitExtensionCommand(command, continuing: submission, action: .complete, room: nil)
+    }
+
     public func startRoomHostCommand(_ command: RoomHostCommand, in call: GroupCall) async throws -> ExtensionCommandResult {
         guard try await offeredHostCommands(for: call).contains(command) else { throw PortError.rejected }
         let epoch = connectionEpoch

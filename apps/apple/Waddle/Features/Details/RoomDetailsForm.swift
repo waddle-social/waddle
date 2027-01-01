@@ -43,9 +43,24 @@ struct RoomDetailsForm: View {
                     navigation.sheet = .search(.room(room))
                 }
             }
+            if let level = session.waitingRoomLevels[room] {
+                Section {
+                    VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+                        Text("Call waiting room: \(level.title)")
+                            .huddleText(Theme.Typography.body)
+                            .foregroundStyle(Theme.Colors.fg)
+                        Text(level.hint)
+                            .huddleText(Theme.Typography.caption)
+                            .foregroundStyle(Theme.Colors.fgMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
             RoomExitSection(actions: actions, exiting: management.exiting, onSelect: management.select)
         }
         .huddleForm()
+        .task(id: session.connection == .online) { await session.readWaitingRoomLevel(of: room) }
         .navigationDestination(for: RoomDetailsDestination.self, destination: detailsDestination)
         .roomManagementDialogs(management, name: session.directory.title(for: .room(room)), groupMembers: groupMembers)
     }

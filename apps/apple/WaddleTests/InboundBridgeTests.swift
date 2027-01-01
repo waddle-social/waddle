@@ -12,6 +12,18 @@ final class InboundBridgeTests: XCTestCase {
             errorCondition: nil, errorType: nil, errorText: nil, handRaised: false, muted: false, muji: nil)
     }
 
+    func testARefusedRaiseSaysWhichKindOnlyForThatCommand() {
+        func mapped(_ condition: String, _ node: String) -> Error {
+            FFIXmppPort.commandError(WaddleError.Stanza(condition: condition, text: "From the server."), node: node)
+        }
+        let raise = RoomHostCommand.raiseWaitingRoom.rawValue
+        XCTAssertEqual(mapped("not-acceptable", raise) as? RaiseRefusal, .alreadyHigher)
+        XCTAssertEqual(mapped("item-not-found", raise) as? RaiseRefusal, .notOffered)
+        XCTAssertEqual(mapped("forbidden", raise) as? RoomHostRefusal, RoomHostRefusal(reason: "From the server."))
+        XCTAssertTrue(mapped("item-not-found", WaitAnswer.admit.rawValue) is NotWaiting)
+        XCTAssertEqual(mapped("item-not-found", RoomHostCommand.lock.rawValue) as? PortError, .rejected)
+    }
+
     /// The core fills `muc` in with a conventional name when it found none.
     func testTheRoomServiceIsTheOneTheServerListed() {
         var services = WaddleAccountServices(

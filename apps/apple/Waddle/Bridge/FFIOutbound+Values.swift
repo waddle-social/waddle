@@ -6,7 +6,16 @@ extension FFIOutbound {
         WaddleRoomConfigPatch(
             membersOnly: nil, publicRoom: nil, persistentRoom: nil,
             name: patch.name, description: patch.summary, forum: nil,
-            pinPermission: patch.pinPermission.map(pinPermission))
+            pinPermission: patch.pinPermission.map(pinPermission),
+            waitingRoom: patch.waitingRoom.map(waitingRoomLevel))
+    }
+
+    static func waitingRoomLevel(_ level: WaitingRoomLevel) -> WaddleWaitingRoomLevel {
+        switch level {
+        case .off: return .off
+        case .outsiders: return .outsiders
+        case .everyone: return .everyone
+        }
     }
 
     static func pinPermission(_ permission: PinPermission) -> WaddlePinPermission {

@@ -53,6 +53,11 @@ extension FFIXmppPort {
         return FFIInbound.roomSettings(config)
     }
 
+    func fetchRoomWaitingRoomLevel(of room: BareJID) async throws -> WaitingRoomLevel? {
+        try await mappingPortErrors { try await client.roomWaitingRoomLevel(roomJid: room.description) }
+            .map(FFIInbound.waitingRoomLevel)
+    }
+
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws {
         try await mappingPortErrors {
             try await client.submitRoomConfig(roomJid: room.description, patch: FFIOutbound.roomSettingsPatch(patch))

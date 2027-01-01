@@ -50,6 +50,19 @@ final class RoomManagementSnapshotTests: XCTestCase {
         try await assertScreenSnapshot(of: sample.host(Self.details(.room(SampleSession.design))), size: Self.details)
     }
 
+    /// Everyone reads who waits before a call; only the owner can change it.
+    func testDetailsForAMemberOfARoomWithAWaitingRoom() async throws {
+        let sample = SampleSession()
+        sample.coordinator.directory.upsert(Channel(
+            roomJID: SampleSession.design, name: "design",
+            summary: "Critique, drafts and the identity work.", position: 3, spaceID: "hq"
+        ))
+        sample.port.waitingRoomLevel = .outsiders
+        sample.coordinator.waitingRoomLevels[SampleSession.design] = .outsiders
+        sample.join(SampleSession.design, as: .member, role: .participant)
+        try await assertScreenSnapshot(of: sample.host(Self.details(.room(SampleSession.design))), size: Self.details)
+    }
+
     // MARK: - Rooms you left
 
     func testRoomsYouLeft() async throws {
@@ -134,6 +147,13 @@ final class RoomManagementSnapshotTests: XCTestCase {
             phase: .loaded(RoomSettings(name: "design", summary: nil))
         )
         editor.name = "Design reviews"
+        try await assertEditRoom(editor)
+    }
+
+    func testEditRoomWithAWaitingRoom() async throws {
+        let editor = RoomSettingsEditor(
+            room: SampleSession.design,
+            phase: .loaded(RoomSettings(name: "design", summary: nil, waitingRoom: .outsiders)))
         try await assertEditRoom(editor)
     }
 
