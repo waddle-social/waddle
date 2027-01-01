@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use minidom::Element;
 use thiserror::Error;
+use waddle_xmpp_core::waddle_call_admission::{KNOCK_REQUIRED, NS_CALL_ADMISSION};
 
 use crate::bootstrap::{RequiredStreamFeature, SaslFailureCondition};
 use crate::push::PushRegistrationError;
@@ -245,6 +246,19 @@ pub struct StanzaError {
     pub application_condition: Option<ApplicationCondition>,
 }
 
+impl StanzaError {
+    /// Whether a room call refused us only until a moderator lets us in
+    /// ([`crate::call_admission`]).
+    #[must_use]
+    pub fn is_knock_required(&self) -> bool {
+        self.application_condition
+            .as_ref()
+            .is_some_and(|condition| {
+                condition.namespace == NS_CALL_ADMISSION && condition.name == KNOCK_REQUIRED
+            })
+    }
+}
+
 /// Application-specific error condition child (RFC 6120 §8.3.4),
 /// identified by its element name and namespace.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,5 +437,23 @@ mod tests {
         assert_eq!(err.error_type, StanzaErrorType::Unknown);
         assert_eq!(err.condition, "unknown");
         assert_eq!(err.text, None);
+    }
+
+    #[test]
+    fn a_knock_lifts_only_the_waiting_rooms_own_refusal() {
+        let refusal = |condition: &str| -> StanzaError {
+            let error: Element = format!(
+                "<iq xmlns='jabber:client' type='error' id='j1'><error type='auth'>\
+                 <forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>{condition}</error></iq>"
+            )
+            .parse()
+            .expect("refusal");
+            parse_stanza_error(&error)
+        };
+        assert!(
+            refusal("<knock-required xmlns='urn:waddle:call-admission:0'/>").is_knock_required()
+        );
+        assert!(!refusal("<knock-required xmlns='urn:example:other'/>").is_knock_required());
+        assert!(!refusal("").is_knock_required());
     }
 }

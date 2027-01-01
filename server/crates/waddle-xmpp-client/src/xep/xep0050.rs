@@ -30,15 +30,29 @@ pub enum RoomCallCommand {
     Lock,
     /// Allow new participants into the current call again.
     Unlock,
+    /// Let in somebody who waits to join the current call.
+    Admit,
+    /// Turn away somebody who waits to join the current call.
+    Deny,
+    /// Make more people wait, for the current call only.
+    RaiseWaitingRoom,
 }
 
 impl RoomCallCommand {
     /// Accept only exact XEP-0050 nodes with a supported wire contract.
     #[must_use]
     pub fn parse(node: &str) -> Option<Self> {
-        [Self::MuteAll, Self::Remove, Self::Lock, Self::Unlock]
-            .into_iter()
-            .find(|command| command.as_wire_str() == node)
+        [
+            Self::MuteAll,
+            Self::Remove,
+            Self::Lock,
+            Self::Unlock,
+            Self::Admit,
+            Self::Deny,
+            Self::RaiseWaitingRoom,
+        ]
+        .into_iter()
+        .find(|command| command.as_wire_str() == node)
     }
 
     /// The node used for discovery and command execution.
@@ -49,6 +63,9 @@ impl RoomCallCommand {
             Self::Remove => "urn:waddle:call:remove:0",
             Self::Lock => "urn:waddle:call:lock:0",
             Self::Unlock => "urn:waddle:call:unlock:0",
+            Self::Admit => "urn:waddle:call:admit:0",
+            Self::Deny => "urn:waddle:call:deny:0",
+            Self::RaiseWaitingRoom => "urn:waddle:call:waiting-room:0",
         }
     }
 }
@@ -268,6 +285,12 @@ mod tests {
             ("urn:waddle:call:remove:0", RoomCallCommand::Remove),
             ("urn:waddle:call:lock:0", RoomCallCommand::Lock),
             ("urn:waddle:call:unlock:0", RoomCallCommand::Unlock),
+            ("urn:waddle:call:admit:0", RoomCallCommand::Admit),
+            ("urn:waddle:call:deny:0", RoomCallCommand::Deny),
+            (
+                "urn:waddle:call:waiting-room:0",
+                RoomCallCommand::RaiseWaitingRoom,
+            ),
         ] {
             assert_eq!(RoomCallCommand::parse(node), Some(command));
             assert_eq!(command.as_wire_str(), node);

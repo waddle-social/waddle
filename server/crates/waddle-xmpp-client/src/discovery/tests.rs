@@ -1961,6 +1961,35 @@ mod room_discovery {
         assert_eq!(channels[0].pin_permission, None);
     }
 
+    #[test]
+    fn room_info_says_who_waits_before_joining_a_call() {
+        use crate::xep::xep0045_owner::WaitingRoomLevel;
+        for (value, expected) in [
+            (Some("everyone"), Some(WaitingRoomLevel::Everyone)),
+            (Some("nobody"), None),
+            (None, None),
+        ] {
+            let value = value.map_or_else(String::new, |value| {
+                format!(
+                    "<field var='{{urn:waddle:roomconfig}}waitingroom' type='text-single'>\
+                     <value>{value}</value></field>"
+                )
+            });
+            let info: Element = format!(
+                "<iq xmlns='jabber:client' type='result' from='team@muc.example.org' id='i1'>\
+                 <query xmlns='http://jabber.org/protocol/disco#info'>\
+                 <x xmlns='jabber:x:data' type='result'>\
+                 <field var='FORM_TYPE' type='hidden'><value>urn:waddle:room:0</value></field>\
+                 {value}</x></query></iq>"
+            )
+            .parse()
+            .expect("room info");
+            let info = crate::discovery::parse_disco_info_result(&info, "team@muc.example.org")
+                .expect("disco#info");
+            assert_eq!(info.waiting_room(), expected);
+        }
+    }
+
     /// A deployment with two listed rooms, whose own-bookmarks query is
     /// answered by `bookmarks`.
     async fn discover_with_bookmarks(
