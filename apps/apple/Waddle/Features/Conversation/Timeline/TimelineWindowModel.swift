@@ -25,6 +25,7 @@ final class TimelineWindowModel {
 
         let generation: Int
         let destination: Destination
+        var cancelsOnDrag = false
     }
 
     // Synchronization runs during body evaluation, which already has the new inputs.
@@ -67,6 +68,10 @@ final class TimelineWindowModel {
     /// also during a scroll. A marker that does not move reports nothing, so whatever needs
     /// to know where it is after a scroll reads this instead of waiting for a report.
     @ObservationIgnored private var liveMarkerSample: (onScreen: Bool, near: Bool)?
+    /// The sample before the latest one. A fill step that finds the marker just off screen may
+    /// follow again only if the marker was on screen right before: the list drifted after the
+    /// app's own follow. A reader who scrolled away reports a far sample first.
+    @ObservationIgnored private var liveMarkerBefore: (onScreen: Bool, near: Bool)?
     /// Set on entering live mode until the list has come to rest at the live edge. A plain
     /// stack is first laid out from its top, where the older end would look "reached".
     @ObservationIgnored private var landingAttempts: Int?
@@ -75,8 +80,15 @@ final class TimelineWindowModel {
     @ObservationIgnored private(set) var awaitsLazyStack = false
     @ObservationIgnored private var hasDeferredTarget = false
     private static let maxLandingAttempts = 5
-    /// Follows repeated because the last one came to rest just short of the end.
-    @ObservationIgnored private var shortFollows = 0
+    /// Short landings and drift share one limit until the fill advances.
+    /// Visibility alone is not progress: the marker can drift off again.
+    @ObservationIgnored private var fillRetries = 0
+    /// The reader's finger is down or the list is coasting from a flick. A scroll the app started
+    /// does not count.
+    @ObservationIgnored private var isUserScrolling = false
+    /// The reader has scrolled since the marker was last seen on screen, so a marker that is now
+    /// just off screen is where they left it, not where the layout drifted to.
+    @ObservationIgnored private var userScrolledSinceMarkerOnScreen = false
     /// The keyboard-selected row as of the last update. Live mode starts over with the newest
     /// rows only, which would drop an older selection and make the keyboard pick another row.
     @ObservationIgnored private var keyboardSelection: String?
@@ -95,7 +107,7 @@ final class TimelineWindowModel {
     var renderedRange: Range<Int> { mode == .live ? projection.range : window.range }
     var chunks: [TimelineChunks.Chunk] { projection.partition.chunks }
     var canFillLive: Bool {
-        mode == .live && liveEndsReady && liveMarkerSample?.onScreen == true
+        mode == .live && !isUserScrolling && liveEndsReady && liveMarkerSample?.onScreen == true
             && projection.range.lowerBound > window.range.lowerBound
     }
     var liveEndsReady: Bool { landingAttempts == nil && !isScrollPending }
@@ -208,6 +220,7 @@ final class TimelineWindowModel {
         historyHeaderBlocksReentry = false
         historyHeaderVisible = nil
         landingAttempts = 0
+        fillRetries = 0
         awaitsLazyMarker = false
         liveMarkerGeneration = nil
         liveMarkerSample = nil
@@ -266,14 +279,15 @@ final class TimelineWindowModel {
 
     func liveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String? = nil) {
         guard mode == .live else { return }
+        liveMarkerBefore = liveMarkerSample
         liveMarkerSample = (onScreen, near)
-        if onScreen || !near { shortFollows = 0 }
         // Acted on now if nothing is moving the list, else when that scroll ends.
         guard !isScrollPending else { return }
         applyLiveMarker(onScreen: onScreen, near: near, generation: completedScrollGeneration, focused: focused)
     }
 
     private func applyLiveMarker(onScreen: Bool, near: Bool, generation: Int, focused: String?) {
+        if onScreen && !isUserScrolling { userScrolledSinceMarkerOnScreen = false }
         let wasLanding = landingAttempts != nil
         if let attempts = landingAttempts {
             if near {
@@ -305,6 +319,7 @@ final class TimelineWindowModel {
             schedule(.follow(animated: false))
             invalidation += 1
         }
+        requestFillStep()
     }
 
     func estimateFirstPaint(viewport: Double, height: Double, count: Int) {
@@ -322,10 +337,76 @@ final class TimelineWindowModel {
     }
 
     func advanceLiveFill(range: Range<Int>, revision: UInt64) {
-        guard canFillLive, !resolving,
-              range == projection.range, revision == self.revision, let index = previousIndex else { return }
+        guard !resolving, range == projection.range, revision == self.revision, let index = previousIndex else { return }
+        guard canFillLive else {
+            followAgainAfterDrift()
+            return
+        }
+        // An idle fill starts a new app-initiated follow, even if the marker
+        // has stayed visible since the last drag and never reported again.
+        userScrolledSinceMarkerOnScreen = false
+        fillRetries = 0
         projection.fill(in: window.range, index: index)
-        schedule(.follow(animated: false))
+        schedule(.follow(animated: false), cancelsOnDrag: true)
+        invalidation += 1
+    }
+
+    /// The fill is normally driven by the view, which asks for a step when its body sees the list
+    /// at rest with the marker on screen. SwiftUI can skip that onChange when the geometry report
+    /// that makes the list fillable arrives in the same update, and nothing would ask again.
+    /// Ask from the model too, on a later main-queue turn and only for the projection that is
+    /// current now. If the view's own request ran first, the range has changed and this one is
+    /// ignored; the view's request takes no range, so it can still run after this one.
+    private func requestFillStep() {
+        guard canFillLive, let revision else { return }
+        let range = projection.range
+        Task { @MainActor [weak self] in
+            self?.advanceLiveFill(range: range, revision: revision)
+        }
+    }
+
+    /// Fed from the scroll phase while the reader drags or coasts (iOS 18 and macOS 15 and later;
+    /// earlier releases never call it).
+    func userScroll(_ active: Bool) {
+        guard isUserScrolling != active else { return }
+        isUserScrolling = active
+        if active {
+            userScrolledSinceMarkerOnScreen = true
+            // SwiftUI can redeliver a queued follow on the next turn. Invalidate
+            // it now so even a delivery after release cannot move the reader.
+            if scroll?.cancelsOnDrag == true {
+                scroll = nil
+                // A sample deferred by the queued scroll will no longer be
+                // applied at completion. Restore both edge and visibility.
+                if mode == .live, !isScrollPending, let sample = liveMarkerSample {
+                    setAtLiveEdge(sample.near)
+                    isMarkerOnScreen = sample.onScreen
+                }
+                scrollUpdate += 1
+            }
+        } else {
+            // The queued step may have run during the drag. Geometry need
+            // not change again when the reader lets go.
+            requestFillStep()
+        }
+    }
+
+    /// A fill step is requested while the marker is on screen. If the marker is just off screen
+    /// when the step runs, and the sample before it had the marker on screen, the list came to
+    /// rest a little short of the end after the follow (a layout settling after rows were added
+    /// above). Nothing else would resume the fill, so follow again, as a finished follow does.
+    /// A reader who has scrolled away reports a far sample first and is left alone. One who has
+    /// scrolled at all since the marker was on screen is left alone too, and the fill pauses
+    /// until the marker is back on screen. Without the scroll phase there is no telling a small
+    /// nudge from a drift, so such a reader can be followed, at most `maxLandingAttempts` times
+    /// per fill step.
+    private func followAgainAfterDrift() {
+        guard mode == .live, !isUserScrolling, !userScrolledSinceMarkerOnScreen, liveEndsReady,
+              projection.range.lowerBound > window.range.lowerBound,
+              let sample = liveMarkerSample, sample.near, !sample.onScreen,
+              liveMarkerBefore?.onScreen == true, fillRetries < Self.maxLandingAttempts else { return }
+        fillRetries += 1
+        schedule(.follow(animated: false), cancelsOnDrag: true)
         invalidation += 1
     }
 
@@ -545,9 +626,10 @@ final class TimelineWindowModel {
         // With the Xcode 26.1 SDK a follow made right after rows were added above can rest a
         // little short of the end. The fill needs the end itself on screen, so follow again.
         if mode == .live, finished.destination == .follow(animated: false), !isScrollPending, landingAttempts == nil,
-           let sample = liveMarkerSample, sample.near, !sample.onScreen, shortFollows < Self.maxLandingAttempts {
-            shortFollows += 1
-            schedule(.follow(animated: false))
+           !isUserScrolling, !userScrolledSinceMarkerOnScreen,
+           let sample = liveMarkerSample, sample.near, !sample.onScreen, fillRetries < Self.maxLandingAttempts {
+            fillRetries += 1
+            schedule(.follow(animated: false), cancelsOnDrag: true)
         }
         if mode == .live, !isScrollPending, let sample = liveMarkerSample {
             applyLiveMarker(
@@ -555,6 +637,7 @@ final class TimelineWindowModel {
             )
         }
         if mode == .live { scrollUpdate += 1 } else { invalidation += 1 }
+        requestFillStep()
     }
 
     private func hasScroll(where matches: (Scroll.Destination) -> Bool) -> Bool {
@@ -614,6 +697,7 @@ final class TimelineWindowModel {
             return
         }
         if hasNewNewest, !wasAway, focus == nil, !hasIncomingScroll, followsOnly {
+            fillRetries = 0
             unseenCount = 0
             // Not left to the scroll view: with the macOS 26 SDK it does not keep its end when
             // rows are added, and a list can open with its newest rows not yet laid out.
@@ -647,10 +731,11 @@ final class TimelineWindowModel {
         isArrivingAtLatest = true
         deferredKeyboardTarget = nil
         unseenCount = 0
+        fillRetries = 0
         schedule(.latest)
     }
 
-    private func schedule(_ destination: Scroll.Destination) {
+    private func schedule(_ destination: Scroll.Destination, cancelsOnDrag: Bool = false) {
         isMarkerOnScreen = false
         switch destination {
         case .latest, .follow: break
@@ -659,6 +744,6 @@ final class TimelineWindowModel {
             landingAttempts = nil
         }
         generation += 1
-        scroll = Scroll(generation: generation, destination: destination)
+        scroll = Scroll(generation: generation, destination: destination, cancelsOnDrag: cancelsOnDrag)
     }
 }
