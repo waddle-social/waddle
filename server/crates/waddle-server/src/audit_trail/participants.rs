@@ -307,7 +307,7 @@ fn active_binding(
 /// How long an admitted participant who has not joined keeps a seat, and a
 /// call nobody has joined its room slot: the grace the SFU registry gives a
 /// registered participant to appear.
-pub(crate) const PENDING_SEAT_MS: i64 = waddle_sfu::RECONCILE_GRACE_SECONDS * 1000;
+pub(crate) const PENDING_JOIN_MS: i64 = waddle_sfu::RECONCILE_GRACE_SECONDS * 1000;
 
 /// Accepted joins hold a seat until they depart. A join receipt that could
 /// not be ordered, and an admission with no observation of its own
@@ -906,7 +906,7 @@ impl AuditTrailStore {
         now_ms: i64,
     ) -> Result<Vec<Identity>, AuditTrailError> {
         let id = binding.id.to_string();
-        let pending_since = now_ms.saturating_sub(PENDING_SEAT_MS);
+        let pending_since = now_ms.saturating_sub(PENDING_JOIN_MS);
         let mut rows = tx.query(
             SEATS_TAKEN_SQL,
             crate::db_params![id.as_str(), pending_since, id.as_str(), pending_since],
@@ -919,7 +919,7 @@ impl AuditTrailStore {
     /// How many participants hold a seat in the call, not counting
     /// `admitting`: those the SFU reported joined and not departed, and those
     /// admitted or seen in an unordered join receipt within
-    /// [`PENDING_SEAT_MS`] of the binding's latest admission. This is the
+    /// [`PENDING_JOIN_MS`] of the binding's latest admission. This is the
     /// count every replica shares. It is bounded, not exact: a join the SFU
     /// has not yet reported after the pending window is missed, which is why
     /// the room also carries the limit as its cap on the SFU.

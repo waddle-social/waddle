@@ -3275,20 +3275,7 @@ async fn detached_maintenance_checks_attachment_before_querying_closed_database(
 #[tokio::test]
 async fn simultaneous_starts_on_two_replicas_cannot_exceed_the_room_limit() {
     let db = Database::in_memory("binding-room-limit").await.expect("db");
-    let mut replicas = Vec::new();
-    for _ in 0..2 {
-        let (descriptor, handle) = provider("wss://provider.example.test/");
-        let router = Arc::new(SfuRouter::new(
-            Some((*handle).clone()),
-            Arc::new(NoDedicated),
-        ));
-        let replica = authority(db.clone(), router);
-        replica
-            .select_current(Some((&descriptor, handle)), 10, 50)
-            .await
-            .expect("select");
-        replicas.push(replica);
-    }
+    let replicas = two_replicas(&db).await;
     let starter = AuditActor::Service(AuditService::SignalingCleanup);
     let start = |replica: usize, room: &str, now_ms: i64| {
         let (replica, room, starter) = (&replicas[replica], call(room), &starter);
@@ -3428,7 +3415,14 @@ async fn a_call_nobody_joined_stops_counting_after_two_minutes_and_counts_again_
     let unjoined = start_only_call(&starter, &room, 11).await.expect("start");
     // Two minutes run from the latest join token, not from the start.
     assert_eq!(
-        take_seat(&starter, &unjoined, 50_000, &[alice.clone()], None).await,
+        take_seat(
+            &starter,
+            &unjoined,
+            50_000,
+            std::slice::from_ref(&alice),
+            None
+        )
+        .await,
         Ok(())
     );
     assert!(refused_by_the_room_limit(

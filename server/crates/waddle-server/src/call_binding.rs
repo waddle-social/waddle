@@ -15,7 +15,7 @@ use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid
 use waddle_xmpp::muc::WaitingRoomLevel;
 
 use crate::audit_trail::{
-    AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin, PENDING_SEAT_MS,
+    AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin, PENDING_JOIN_MS,
 };
 use crate::call_teardown_outbox::CallTeardownIntentId;
 use crate::call_waiting_room::{refusal, AccountStanding, AdmissionGate, WaitingRoomRefusal};
@@ -263,6 +263,15 @@ pub struct CallBinding {
     /// share the same wall-clock millisecond. Fences a late absence probe
     /// against a newer admission of the same durable incarnation.
     pub last_admitted_at_ms: i64,
+}
+
+impl CallBinding {
+    /// Whether the admission that started the call is still its only one:
+    /// every later one, a committed token publication included, moves the
+    /// marker past the start time.
+    pub(crate) fn only_started(&self) -> bool {
+        self.last_admitted_at_ms == self.started_at_ms
+    }
 }
 
 /// Who waits for a moderator before entering a call (#3336).
@@ -538,7 +547,7 @@ impl CallBindingStore {
         tx: &mut WriteTransaction<'_, '_>,
         now_ms: i64,
     ) -> Result<u64, CallBindingError> {
-        let pending_since = now_ms.saturating_sub(PENDING_SEAT_MS);
+        let pending_since = now_ms.saturating_sub(PENDING_JOIN_MS);
         let mut counted = tx.query(
             "SELECT COUNT(*) FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND (observed_room_sid IS NOT NULL OR last_admitted_at_ms > ?)",
             crate::db_params![pending_since],
@@ -1189,9 +1198,8 @@ impl CallBindingStore {
         Ok(changed)
     }
 
-    /// End a binding no token was ever issued for. Every admission after the
-    /// one that created it moves the marker past the start time, a committed
-    /// publication included, so the match proves nobody else was let in.
+    /// End a binding no token was ever issued for. The statement matches
+    /// [`CallBinding::only_started`], so nobody else can have been let in.
     pub(crate) fn end_unpublished(
         tx: &mut WriteTransaction<'_, '_>,
         binding_id: BindingId,

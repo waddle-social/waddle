@@ -265,6 +265,14 @@ pub struct PreparedJinglePublication {
     pub direct_completion: Option<DirectPublicationCompletion>,
 }
 
+impl PreparedJinglePublication {
+    /// Whether the events carry a join token. A negotiation that issued none
+    /// only answers the requester, and has nothing to complete.
+    pub fn issued_token(&self) -> bool {
+        self.muji_completion.is_some() || self.direct_completion.is_some()
+    }
+}
+
 impl From<Vec<OutboundEvent>> for PreparedJinglePublication {
     fn from(events: Vec<OutboundEvent>) -> Self {
         Self {
@@ -413,8 +421,9 @@ impl PreparedJingle {
         }
     }
 
-    /// Run ownership and quota checks before provider preparation and keep
-    /// the grant for [`Self::resume`]. A disabled tenant may continue only an
+    /// Run ownership and participant checks before provider preparation and
+    /// keep the grant for [`Self::resume`]. The room limit is the binding
+    /// store's, which answers when it starts the call. A disabled tenant may continue only an
     /// existing binding; the durable authority still enforces that binding's
     /// drain deadline. The grant's token lifetime is the policy's at this
     /// check.
@@ -423,7 +432,7 @@ impl PreparedJingle {
         let Some(identity) = self.mint_identity() else {
             return Ok(());
         };
-        let mut policy = *ctx.calls;
+        let mut policy = ctx.calls.without_room_limit();
         policy.enabled |= existing;
         self.grant = Some(policy.authorize(
             &*self.handler.sfu,

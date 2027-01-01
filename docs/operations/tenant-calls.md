@@ -22,7 +22,7 @@ after a restart or a manifest reload.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | `false` refuses new call bindings; existing bound calls may join while their provider drains. |
-| `maxConcurrentRooms` | the deployment default | Most calls of the tenant in progress at once. At least 1. |
+| `maxConcurrentRooms` | the deployment default | Most calls of the tenant at once, not counting those nobody joined ([how it is counted](#how-the-quota-is-enforced)). At least 1. |
 | `maxParticipantsPerRoom` | the deployment default | Most participants in one room call. At least 2: a call has two parties. |
 | `tokenTtlSeconds` | the SFU's lifetime | Join-token lifetime, 30 to 3600 seconds. |
 
@@ -155,8 +155,8 @@ no participant is registered. Call-setup metrics count it as
 
 ## How the quota is enforced
 
-- **Room limit.** A call counts from the moment it starts until it ends. The
-  count is taken in the same database transaction that records the new call,
+- **Room limit.** A call counts from the moment it starts until it ends, unless
+  nobody joins it. The count is taken in the same database transaction that records the new call,
   so calls started at the same instant, on any replica, cannot exceed the
   limit. A start that fails before its join token is issued frees its slot at
   once. A call nobody has joined stops counting two minutes after its last

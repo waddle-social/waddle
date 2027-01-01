@@ -1,5 +1,6 @@
 //! #3604: a call start that fails after its binding was written does not
-//! hold one of the tenant's room slots.
+//! hold one of the tenant's room slots, and a call nobody joins holds its
+//! slot for two minutes.
 
 use std::sync::Arc;
 
@@ -7,20 +8,26 @@ use minidom::Element;
 use waddle_server::audit_trail::{
     AuditActor, AuditResult, AuditService, CallAuditEvent, CallEndReason,
 };
+use waddle_server::call_binding::CallBinding;
+use waddle_server::call_binding_authority::CallBindingAuthority;
+use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
-use waddle_server::test_support::reload_tenants;
-use waddle_sfu::CallId;
+use waddle_server::test_support::{account_resources, reload_tenants};
+use waddle_sfu::{CallId, Identity, SfuRouter, SfuService};
 use waddle_ws_test_support::iq::{send_iq, send_stanza};
 use waddle_ws_test_support::WsXmppClient;
 use waddle_xmpp::ns::JABBER_CLIENT;
 use waddle_xmpp::xep::xep0167::MediaKind;
 use xmpp_parsers::jingle::Action;
+use xmpp_parsers::stanza_error::DefinedCondition;
 
 use crate::co_hosted_tenant_federation::Client;
 
 use super::participant_notices::{full_jid, join_call, join_call_response};
-use super::visitor_room_calls::{contents, home, owner, third, Visit, ROOM};
-use super::{audit_records, jingle_iq};
+use super::visitor_room_calls::{
+    contents, home, join_with_the_writer_held, owner, refusal, third, Visit, HOME, OWNER, ROOM,
+};
+use super::{audit_records, jingle_iq, provider};
 
 /// The owning tenant with room for a single call.
 fn one_call(visitors: bool) -> TenantManifestSpec {
@@ -112,4 +119,89 @@ async fn a_failed_start_ends_as_cancelled_and_leaves_the_room_ready_for_others()
 
     join_call(&mut alice, "host").await;
     assert_ne!(visit.binding().await.id, failed);
+}
+
+#[tokio::test]
+async fn a_start_refused_its_token_does_not_hold_the_only_slot() {
+    let visit = Visit::start(&one_call(true)).await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
+    let mut carol = visit.fixture.client("carol").await;
+    let call = CallId::try_new(ROOM).expect("room call");
+
+    // LiveKit reports the device while its request waits for the writer, so
+    // the registration the token was prepared for is no longer the current one.
+    let (_bob, answer) = join_with_the_writer_held(&visit, |writer| async {
+        let account = format!("bob@{HOME}").parse().expect("account");
+        let devices = account_resources(&visit.fixture.state, &account).await;
+        let [device] = devices.as_slice() else {
+            panic!("one device of Bob: {devices:?}");
+        };
+        visit
+            .fixture
+            .manager
+            .router()
+            .register_call_participant(&call, &Identity::from_jid(device.clone()));
+        drop(writer);
+    })
+    .await;
+    assert_eq!(
+        refusal(answer),
+        (
+            DefinedCondition::Forbidden,
+            "occupant session changed during authorization; please retry".to_owned()
+        )
+    );
+
+    call_directly(&mut alice, &mut carol, "after-no-token").await;
+}
+
+/// A call of the room started `ago_ms` ago on another replica, which this
+/// server routes as well. Nobody has joined it.
+async fn unjoined_call(visit: &Visit, ago_ms: i64) -> CallBinding {
+    let (_, sfu, _) = provider();
+    let replica = CallBindingAuthority::new(
+        visit.fixture.database.clone(),
+        Arc::new(SfuRouter::new(
+            Some((*sfu).clone()),
+            Arc::clone(&visit.fixture.state.deps.app_state.tenant_resolver) as _,
+        )),
+        OWNER.parse().expect("domain"),
+        Some(format!("muc.{OWNER}").parse().expect("MUC domain")),
+    );
+    replica
+        .recover(|_| Some(Arc::clone(&sfu)))
+        .await
+        .expect("the tenant's SFU");
+    let call = CallId::try_new(ROOM).expect("room call");
+    let binding = replica
+        .bind_authorized_with_actor(
+            &call,
+            waddle_server::time::now_ms() - ago_ms,
+            AdmissionRequest {
+                identities: &[],
+                gate: AdmissionGate::Room(AccountStanding::Moderator),
+            },
+            &AuditActor::Service(AuditService::SignalingCleanup),
+            Some(1),
+        )
+        .await
+        .expect("start the call");
+    let manager = &visit.fixture.manager;
+    manager.refresh().await.expect("see the other replica");
+    assert_eq!(manager.router().binding_id(&call), Some(binding.id));
+    binding
+}
+
+#[tokio::test]
+async fn a_call_nobody_joined_gives_its_slot_to_the_next_one_and_can_still_be_joined() {
+    let visit = Visit::start(&one_call(true)).await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
+    let mut carol = visit.fixture.client("carol").await;
+    let unjoined = unjoined_call(&visit, 121_000).await;
+
+    call_directly(&mut alice, &mut carol, "next").await;
+
+    // The room's call was not ended, and joining it takes no free slot.
+    join_call(&mut alice, "late").await;
+    assert_eq!(visit.binding().await.id, unjoined.id);
 }

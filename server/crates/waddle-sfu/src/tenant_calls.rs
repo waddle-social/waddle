@@ -54,6 +54,17 @@ impl TenantCallsPolicy {
         }
     }
 
+    /// This policy where the call binding store holds the room limit. It
+    /// counts the tenant's calls in the transaction that starts one, across
+    /// replicas and without those nobody joined; a process knows neither.
+    #[must_use]
+    pub fn without_room_limit(self) -> Self {
+        Self {
+            max_concurrent_rooms: None,
+            ..self
+        }
+    }
+
     /// Whether `identity` may be minted a token for `call_id` on the tenant
     /// with the given account and optional MUC domains. Checks follow the
     /// order of [`CallsDenial`]. The counts are read from `sfu`, which

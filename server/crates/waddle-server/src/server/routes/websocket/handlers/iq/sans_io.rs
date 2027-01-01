@@ -134,6 +134,13 @@ async fn room_moderator(
     )
 }
 
+/// Why a publication rolled back, with what the requester is told.
+enum Unpublished {
+    Refused(StanzaError),
+    /// The negotiation ran but issued no join token.
+    NoToken(Vec<waddle_xmpp::protocol::OutboundEvent>),
+}
+
 /// Publish a prepared negotiation, and end the call it started if that fails,
 /// so that a failed start does not hold one of its tenant's room slots.
 async fn publish_prepared_binding(
@@ -462,8 +469,7 @@ async fn bind_and_publish(
             ));
         }
     };
-    // Joining an incumbent moves its admission marker past its start.
-    if binding.last_admitted_at_ms == binding.started_at_ms {
+    if binding.only_started() {
         *unpublished = Some(binding.clone());
     }
     if !permit.is_active() || manager.router().binding_id(&call_id) != Some(binding.id) {
@@ -635,7 +641,7 @@ async fn bind_and_publish(
         (room, language, state.deps.occupant_id_secret.clone())
     });
     let tenant_resolver = std::sync::Arc::clone(&state.deps.app_state.tenant_resolver);
-    // The writer needs `None` to roll back admission. Carry the stanza error
+    // The writer needs `None` to roll back admission. Carry the answer
     // separately so it survives that rollback.
     let (refusal_tx, mut refusal_rx) = tokio::sync::oneshot::channel();
     let published = manager
@@ -662,7 +668,7 @@ async fn bind_and_publish(
                         });
                         if let Some(error) = closed {
                             prepared.fail(CallSetupFailureReason::NotAuthorized);
-                            let _ = refusal_tx.send(error);
+                            let _ = refusal_tx.send(Unpublished::Refused(error));
                             return None;
                         }
                         let ctx = ProtocolStanzaContext {
@@ -698,12 +704,16 @@ async fn bind_and_publish(
                         };
                         let Some(mut notice_events) = notice_events else {
                             prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
-                            let _ = refusal_tx.send(service_unavailable_iq_error(
+                            let _ = refusal_tx.send(Unpublished::Refused(service_unavailable_iq_error(
                                 "active consent notices unavailable; please retry",
-                            ));
+                            )));
                             return None;
                         };
                         let mut publication = prepared.resume(&ctx, binding_id, sfu);
+                        if !publication.issued_token() {
+                            let _ = refusal_tx.send(Unpublished::NoToken(publication.events));
+                            return None;
+                        }
                         if publication.muji_completion.is_some() {
                             notice_events.append(&mut publication.events);
                             publication.events = notice_events;
@@ -736,7 +746,10 @@ async fn bind_and_publish(
             });
         }
         Ok(None) => match refusal_rx.try_recv() {
-            Ok(error) => error,
+            Ok(Unpublished::Refused(error)) => error,
+            Ok(Unpublished::NoToken(answer)) => {
+                return Ok(BoundPublication::refused(answer, ctx.media_capabilities));
+            }
             Err(_) => {
                 return Err(vec![build_iq_error_xml_typed(
                     reply.id,

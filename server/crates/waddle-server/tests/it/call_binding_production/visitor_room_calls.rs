@@ -388,7 +388,7 @@ async fn jingle(
 }
 
 /// The condition and text of a refusal.
-fn refusal(answer: Iq) -> (DefinedCondition, String) {
+pub(super) fn refusal(answer: Iq) -> (DefinedCondition, String) {
     let Iq::Error { error, .. } = answer else {
         panic!("expected a refusal: {answer:?}");
     };
@@ -1331,7 +1331,7 @@ async fn a_switch_turned_off_during_the_setup_wins() {
 }
 
 /// Keeps the writer of a database busy until it is dropped.
-struct HeldWriter {
+pub(super) struct HeldWriter {
     _release: mpsc::Sender<()>,
 }
 
@@ -1360,7 +1360,7 @@ impl HeldWriter {
 
 /// Bob asks to join while the owner's writer is held, from the last question
 /// to the SFU until `meanwhile` drops it.
-async fn join_with_the_writer_held<F: Future<Output = ()>>(
+pub(super) async fn join_with_the_writer_held<F: Future<Output = ()>>(
     visit: &Visit,
     meanwhile: impl FnOnce(HeldWriter) -> F,
 ) -> (Client, Iq) {
