@@ -400,7 +400,7 @@ export function buildChannelTimelineFromMamResults(params: {
   // two identical archive hits can't both collapse into it.
   const synthesizedRows = existing.filter((message) => message.synthesizedId);
   for (const raw of regularMessages) {
-    const mapped = mapLiveRoomMessageToTimeline(session, raw, (id) => byId.get(id));
+    const mapped = mapLiveRoomMessageToTimeline(session, raw);
     const tm = mapped.isRetracted
       ? retractTimelineMessage(mapped, mapped.retractionId)
       : mapped;

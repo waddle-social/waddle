@@ -2,9 +2,9 @@ import { describe, expect, mock, test } from "bun:test";
 import { effectScope, nextTick } from "vue";
 import {
   useThreadComposer,
-  type ThreadReplyTarget,
   type ThreadSendOverride,
 } from "../src/components/chat/composables/use-thread-composer";
+import type { ReplyTarget } from "../src/components/chat/reply-quote";
 import type { TimelineMessage } from "../src/lib/chat-ui";
 
 function message(partial: Partial<TimelineMessage> & { id: string }): TimelineMessage {
@@ -31,7 +31,7 @@ function makeHarness(options: {
       _markup: unknown,
       _references: unknown,
       _files: unknown,
-      _replyTo: ThreadReplyTarget | undefined,
+      _replyTo: ReplyTarget | undefined,
       _override: ThreadSendOverride,
       _linkPreview: unknown,
       _done: (ok: boolean, error?: string) => void,
@@ -83,7 +83,7 @@ describe("useThreadComposer", () => {
     const root = message({ id: "root-1", author: "alice" });
     const { composer, emitSend, settle, stop } = makeHarness({ rootMessage: root });
     composer.beginReplyInThread(message({ id: "reply-1", author: "bob", body: "reply body" }));
-    expect(composer.replyingTo.value).toEqual({ id: "reply-1", author: "bob", body: "reply body" });
+    expect(composer.replyingTo.value).toEqual({ id: "reply-1", author: "bob", body: "reply body", preview: "reply body" });
     composer.onSend("hi", [], []);
     expect(emitSend.mock.calls[0]?.[4]).toEqual({ id: "reply-1", author: "bob", body: "reply body" });
     settle(true);
