@@ -6,6 +6,7 @@ use super::{
     service_unavailable_iq_error, stanza_to_xml, warn, ConnectionPhase, FullJid, IqConnState,
     IqHandlerContext, Jid, ProtocolStanzaContext, Session, Stanza, WebSocketState, CARBONS_NS,
 };
+use crate::call_binding::CallBinding;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
@@ -133,17 +134,51 @@ async fn room_moderator(
     )
 }
 
+/// Publish a prepared negotiation, and end the call it started if that fails,
+/// so that a failed start does not hold one of its tenant's room slots.
+async fn publish_prepared_binding(
+    state: &WebSocketState,
+    reply: IqHandlerContext<'_>,
+    iq: &xmpp_parsers::iq::Iq,
+    ctx: ProtocolStanzaContext<'_>,
+    registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
+    prepared: PreparedJingle,
+) -> Result<BoundPublication, Vec<String>> {
+    let mut unpublished = None;
+    let outcome = bind_and_publish(
+        state,
+        reply,
+        iq,
+        ctx,
+        registry_owner,
+        prepared,
+        &mut unpublished,
+    )
+    .await;
+    if let (Some(binding), Some(manager)) =
+        (unpublished, state.deps.app_state.call_binding_manager())
+    {
+        if let Err(error) = manager.end_unpublished(&binding).await {
+            warn!(binding_id = %binding.id, %error, "could not end a call whose start failed");
+        }
+    }
+    outcome
+}
+
 /// Complete the already-validated Jingle negotiation after the durable
 /// authority commits its call incarnation. No media preparation or mint
 /// occurs for an unauthorized negotiation; the synchronous continuation
 /// is guarded by both the exact binding and the connection permit.
-async fn publish_prepared_binding(
+/// `unpublished` holds the binding this request created until its
+/// publication commits.
+async fn bind_and_publish(
     state: &WebSocketState,
     reply: IqHandlerContext<'_>,
     iq: &xmpp_parsers::iq::Iq,
     mut ctx: ProtocolStanzaContext<'_>,
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
     mut prepared: PreparedJingle,
+    unpublished: &mut Option<CallBinding>,
 ) -> Result<BoundPublication, Vec<String>> {
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return Err(fail_prepared(
@@ -427,6 +462,10 @@ async fn publish_prepared_binding(
             ));
         }
     };
+    // Joining an incumbent moves its admission marker past its start.
+    if binding.last_admitted_at_ms == binding.started_at_ms {
+        *unpublished = Some(binding.clone());
+    }
     if !permit.is_active() || manager.router().binding_id(&call_id) != Some(binding.id) {
         return Err(fail_prepared(
             prepared,
@@ -680,6 +719,7 @@ async fn publish_prepared_binding(
             return Ok(BoundPublication::refused(refusal, ctx.media_capabilities));
         }
         Ok(Some(Ok(publication))) => {
+            *unpublished = None;
             if let Some(completion) = publication.direct_completion {
                 completion.complete();
             }

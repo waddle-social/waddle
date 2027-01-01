@@ -1175,6 +1175,27 @@ impl CallBindingStore {
         Ok(changed)
     }
 
+    /// End a binding no token was ever issued for. Every admission after the
+    /// one that created it moves the marker past the start time, a committed
+    /// publication included, so the match proves nobody else was let in.
+    pub(crate) fn end_unpublished(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding_id: BindingId,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let changed = tx.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=started_at_ms",
+            crate::db_params![now_ms, binding_id.to_string()],
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
+    }
+
     /// Retire a drained provider only after all its bindings have ended.
     /// The record remains available for delayed teardown references.
     pub fn retire_provider(
