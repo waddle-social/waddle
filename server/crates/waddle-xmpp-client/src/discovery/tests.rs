@@ -1743,7 +1743,9 @@ mod room_discovery {
     use super::super::DiscoveryExt;
     use super::bookmark_merge::{bookmark, bookmarks_response, disco_info_response, stanza_error};
     use super::{DiscoveredChannel, Element, SpaceNode, BOOKMARKS_NS, MUC_NS};
-    use crate::xep::xep0045_owner::{WaitingRoomLevel, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM};
+    use crate::xep::xep0045_owner::{
+        WaitingRoomLevel, FIELD_ARCHIVED, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM,
+    };
     use crate::xep::xep0402::BookmarkItem;
     use crate::xep::xep0492::{merge_notify_into_extensions, NotifyMode, RichPushSummary};
 
@@ -1982,20 +1984,8 @@ mod room_discovery {
 
     #[test]
     fn room_info_says_whether_the_room_is_archived() {
-        for (field, expected) in [
-            ("<field var='{urn:waddle:roomconfig}archived' type='boolean'><value>1</value></field>", true),
-            ("<field var='{urn:waddle:roomconfig}archived' type='boolean'><value>0</value></field>", false),
-            ("", false),
-        ] {
-            let info: Element = format!(
-                "<iq xmlns='jabber:client' type='result' from='team@muc.example.org' id='i1'>\
-                 <query xmlns='http://jabber.org/protocol/disco#info'>\
-                 <x xmlns='jabber:x:data' type='result'>\
-                 <field var='FORM_TYPE' type='hidden'><value>urn:waddle:room:0</value></field>\
-                 {field}</x></query></iq>"
-            )
-            .parse()
-            .expect("room info");
+        for (value, expected) in [(Some("1"), true), (Some("0"), false), (None, false)] {
+            let info = room_info_with(FIELD_ARCHIVED, value);
             let info = crate::discovery::parse_disco_info_result(&info, "team@muc.example.org")
                 .expect("disco#info");
             assert_eq!(info.is_archived(), expected);
