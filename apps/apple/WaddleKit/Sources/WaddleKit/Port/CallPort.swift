@@ -59,7 +59,7 @@ public struct CallRelayRefusal: Error {
 }
 
 /// Acknowledgement precedes the separate Jingle session-accept.
-public enum GroupCallInitiation: Sendable {
+public enum GroupCallInitiation: Hashable, Sendable {
     case acknowledged, refused(GroupCallRefusal), failed
 }
 
