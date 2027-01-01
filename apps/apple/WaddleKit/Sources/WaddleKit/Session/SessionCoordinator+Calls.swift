@@ -49,8 +49,12 @@ extension SessionCoordinator {
     }
 
     func stopCalls() async {
-        if calls.state != .idle {
-            await waitForCallTeardown { [calls] in await calls.hangUp() }
+        if calls.state != .idle || calls.wait.needsConnection {
+            await waitForCallTeardown { [calls] in
+                async let withdrawn: Void = calls.wait.withdraw()
+                if calls.state != .idle { await calls.hangUp() }
+                await withdrawn
+            }
         }
         // Fence suspended sends before disconnect can suspend too; a late
         // terminate must never send a finish on the next signed-in session.

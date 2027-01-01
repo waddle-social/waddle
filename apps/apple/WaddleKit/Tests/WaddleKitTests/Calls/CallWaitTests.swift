@@ -369,4 +369,16 @@ import Testing
         #expect(session.directory.directConversations.isEmpty)
         session.calls.clear()
     }
+
+    @Test func signingOutTakesTheKnockBack() async {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port, handlesCalls: true)
+        session.start()
+        port.knockAnswers = [.success(.waiting(until: Date().addingTimeInterval(300)))]
+        session.calls.wait.hold(HeldCall(room: groupRoom, media: callAudio))
+        await eventually { session.calls.wait.held?.phase == .waiting }
+        await session.stop()
+        #expect(port.knockRequests == ["knock", "withdraw"])
+        #expect(session.calls.wait.held == nil)
+    }
 }

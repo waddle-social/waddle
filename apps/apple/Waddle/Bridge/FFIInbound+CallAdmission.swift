@@ -17,6 +17,11 @@ extension FFIInbound {
         }
     }
 
+    /// A server's text, unless it is blank.
+    static func shownText(_ text: String?) -> String? {
+        text.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
+    }
+
     static func knockRefusal(_ error: any Error) -> KnockRefusal {
         guard case WaddleError.Stanza(let condition, let text) = error else { return .unanswered }
         switch condition {
@@ -24,8 +29,10 @@ extension FFIInbound {
         case "not-allowed": return .deniedForCall
         case "policy-violation": return .askedTooOften
         case "resource-constraint": return .tooManyWaiting
-        case "forbidden": return .refused(text.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 })
-        default: return .unanswered
+        // The room is not ready; the same question may be answered later.
+        case "service-unavailable", "internal-server-error", "remote-server-timeout": return .unanswered
+        // Everything else is the error a join would get.
+        default: return .refused(shownText(text))
         }
     }
 }

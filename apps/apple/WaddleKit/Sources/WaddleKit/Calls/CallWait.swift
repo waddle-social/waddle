@@ -74,7 +74,8 @@ import Observation
     @ObservationIgnored private var deadline: Date?
     @ObservationIgnored private var isStreamLost = false
     /// A join refused right after we were let in must not knock for ever.
-    @ObservationIgnored private var isJoiningAdmitted = false
+    /// The generation that such a join began in, while it runs.
+    @ObservationIgnored private var joiningAdmitted: Int?
     @ObservationIgnored private var askedAfterAdmission = false
 
     init(port: any CallPort, ownJID: @escaping @MainActor () -> JID?) {
@@ -87,8 +88,11 @@ import Observation
         held.map { $0.call.room == room && ($0.phase == .asking || $0.phase == .waiting) } ?? false
     }
 
-    /// Another call keeps an admitted one from starting.
-    public var isBusyElsewhere: Bool { isBusy() }
+    /// No other call is in the way of one that let us in.
+    public var canJoinAdmitted: Bool { !isBusy() }
+
+    /// The account must stay connected: an answer or a join is still to come.
+    public var needsConnection: Bool { held.map { $0.phase.isOpen || $0.phase == .admitted } ?? false }
 
     // MARK: What the person does
 
@@ -105,7 +109,7 @@ import Observation
 
     /// Joins a call that let us in while another one was going on.
     public func joinAdmitted() {
-        guard let held, held.phase == .admitted, !isBusy() else { return }
+        guard let held, held.phase == .admitted, canJoinAdmitted else { return }
         enter(held.call)
     }
 
@@ -122,7 +126,7 @@ import Observation
     func hold(_ call: HeldCall) {
         // Asking elsewhere takes back the earlier knock.
         if let held, held.phase.isOpen, held.call.room != call.room { takeBack(held.call.room) }
-        askedAfterAdmission = isJoiningAdmitted
+        askedAfterAdmission = joiningAdmitted != nil
         start(call)
     }
 
@@ -134,6 +138,13 @@ import Observation
     /// We are leaving the room, and its call with it.
     func cancel(in room: BareJID) {
         if held?.call.room == room { cancel() }
+    }
+
+    /// Before the stream closes for good: nobody should let in somebody who left.
+    func withdraw() async {
+        guard let held, held.phase.isOpen else { return }
+        move(to: nil)
+        try? await port.withdrawKnock(in: held.call.room)
     }
 
     func clear() {
@@ -315,11 +326,11 @@ import Observation
         stopAsking()
         held?.phase = .joining
         let entered = generation
-        isJoiningAdmitted = true
+        joiningAdmitted = entered
         Task { [weak self] in
             await self?.join(call) { [weak self] in self?.generation == entered }
             guard let self else { return }
-            isJoiningAdmitted = false
+            if joiningAdmitted == entered { joiningAdmitted = nil }
             if generation == entered { end(.admitted) }
         }
     }

@@ -35,7 +35,7 @@ extension FFIInbound {
 
     /// A refusal in the server's own words, when it gave any.
     static func groupCallRefusal(_ text: String?) -> GroupCallRefusal? {
-        text.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : .explained($0) }
+        shownText(text).map(GroupCallRefusal.explained)
     }
 
     /// XEP-0045 `<x xmlns='…muc#user'/>` payload, present when any of its

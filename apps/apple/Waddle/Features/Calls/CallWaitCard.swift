@@ -21,7 +21,7 @@ struct CallWaitCard: View {
                     phase: held.phase,
                     roomName: owner.session.directory.title(for: .room(held.call.room)),
                     tenant: owner.tenant,
-                    canJoin: !wait.isBusyElsewhere,
+                    canJoin: wait.canJoinAdmitted,
                     announcesChanges: !isInSheet,
                     dismiss: wait.cancel, join: wait.joinAdmitted, askAgain: wait.askAgain
                 )

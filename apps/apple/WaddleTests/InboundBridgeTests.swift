@@ -85,7 +85,7 @@ final class InboundBridgeTests: XCTestCase {
         XCTAssertEqual(waiting, .waiting(until: Date(timeIntervalSince1970: 1_798_804_800)))
         for (condition, expected) in [
             ("item-not-found", KnockRefusal.callEnded), ("not-allowed", .deniedForCall), ("policy-violation", .askedTooOften),
-            ("resource-constraint", .tooManyWaiting), ("forbidden", .refused("Locked.")), ("service-unavailable", .unanswered),
+            ("resource-constraint", .tooManyWaiting), ("forbidden", .refused("Locked.")), ("registration-required", .refused("Locked.")), ("service-unavailable", .unanswered),
         ] {
             XCTAssertEqual(FFIInbound.knockRefusal(WaddleError.Stanza(condition: condition, text: "Locked.")), expected)
         }
