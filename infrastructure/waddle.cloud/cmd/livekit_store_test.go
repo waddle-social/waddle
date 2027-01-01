@@ -238,6 +238,43 @@ func TestLivekitStoreScriptRefusesAnUnknownProbe(t *testing.T) {
 	}
 }
 
+// Flux drops the final newline of a file that ends a manifest, which a local
+// render keeps. The settings that store.sh adds must still get their own lines.
+func TestLivekitStoreStartsWithoutTheFinalNewlineOfItsConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(dir+"/"+name, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects := renderLivekitObjects(t, livekitStoreOn...)
+	name, _ := livekitStoreScripts(t, objects)
+	files := livekitObject[corev1.ConfigMap](t, objects, name).Data
+	static := strings.TrimRight(files["valkey.conf"], "\n")
+	write("static.conf", static)
+	write("store.sh", strings.NewReplacer("/etc/store/valkey.conf", dir+"/static.conf", "/data/", dir+"/").Replace(files["store.sh"]))
+	write("valkey-cli", "#!/bin/sh\nexit 1\n")
+	write("valkey-server", "#!/bin/sh\ncat \"$1\"\n")
+
+	serve := exec.Command("sh", dir+"/store.sh", "serve")
+	serve.Env = []string{
+		"PATH=" + dir + ":" + os.Getenv("PATH"), "POD_NAME=tenant-a-store-0", "POD_NAMESPACE=livekit-test", "STORE=tenant-a-store",
+		"STORE_PRIMARY_NAME=tenant-a", "STORE_PASSWORD=x", "STORE_SENTINEL_PASSWORD=y", "STORE_MAX_MEMORY=128mb",
+	}
+	out, err := serve.CombinedOutput()
+	if err != nil {
+		t.Fatalf("serve: %v\n%s", err, out)
+	}
+	lines := strings.Split(string(out), "\n")
+	last := static[strings.LastIndex(static, "\n")+1:]
+	for _, want := range []string{last, "port 6379", "requirepass x"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("the configuration has no line %q:\n%s", want, out)
+		}
+	}
+}
+
 // The passwords reach the pods from the named Secret and appear nowhere else.
 func TestLivekitStorePasswordsComeFromTheSecret(t *testing.T) {
 	for name, pod := range livekitStorePods(t, "store.auth.passwordKey=data-key", "store.auth.sentinelPasswordKey=sentinel-key") {

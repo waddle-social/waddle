@@ -80,6 +80,8 @@ serve() {
   primary=${primary:-$(host "$STORE-0")}
   {
     cat /etc/store/valkey.conf
+    # Flux can drop the final newline of the file.
+    echo
     echo "port $port"
     echo "maxmemory $STORE_MAX_MEMORY"
     echo "requirepass $STORE_PASSWORD"
