@@ -58,6 +58,10 @@ extension FFIXmppPort {
             .map(FFIInbound.waitingRoomLevel)
     }
 
+    func isRoomArchived(_ room: BareJID) async throws -> Bool {
+        try await mappingPortErrors { try await client.roomIsArchived(roomJid: room.description) }
+    }
+
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws {
         try await mappingPortErrors {
             try await client.submitRoomConfig(roomJid: room.description, patch: FFIOutbound.roomSettingsPatch(patch))

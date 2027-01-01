@@ -388,6 +388,12 @@ final class FakePort: XmppPort {
         roomSettingsRequests.append(room)
         return try roomSettingsResult.get()
     }
+    var archivedRooms: Set<BareJID> = []
+    private(set) var archivedRequests: [BareJID] = []
+    func isRoomArchived(_ room: BareJID) async throws -> Bool {
+        archivedRequests.append(room)
+        return archivedRooms.contains(room)
+    }
     var waitingRoomLevel: WaitingRoomLevel?
     func fetchRoomWaitingRoomLevel(of room: BareJID) async throws -> WaitingRoomLevel? { waitingRoomLevel }
     func updateRoomSettings(_ patch: RoomSettingsPatch, of room: BareJID) async throws {

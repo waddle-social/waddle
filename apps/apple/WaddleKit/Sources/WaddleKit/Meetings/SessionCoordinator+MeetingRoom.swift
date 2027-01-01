@@ -33,11 +33,21 @@ extension SessionCoordinator {
     /// Asks whether the room's server has calls, without joining the room.
     /// Only for rooms the account may go into, as an event can name any.
     func lookUpMeetingCalls(in room: BareJID) async {
-        guard connection == .online, !isStopped else { return }
-        if directory.channel(for: room) == nil {
-            guard room.localpart != nil, (try? await port.roomService())?.domain == room.domain else { return }
-        }
+        guard await mayAskMeetingRoom(room) else { return }
         await discoverGroupCallService(in: room)
+    }
+
+    /// Nil when the room could not be asked.
+    func isMeetingRoomArchived(_ room: BareJID) async -> Bool? {
+        guard await mayAskMeetingRoom(room) else { return nil }
+        return try? await port.isRoomArchived(room)
+    }
+
+    private func mayAskMeetingRoom(_ room: BareJID) async -> Bool {
+        guard connection == .online, !isStopped else { return false }
+        if directory.channel(for: room) != nil { return true }
+        guard room.localpart != nil else { return false }
+        return (try? await port.roomService())?.domain == room.domain
     }
 
     private func isInAnotherCall(than room: BareJID) -> Bool {

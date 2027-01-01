@@ -97,6 +97,11 @@ struct MeetingSheet: View {
                 calendarButton
                 openButton("Open room", .secondary)
             }
+        case let .archived(event):
+            details(MeetingCopy(state, at: visit.now, calendar: calendar), title: event.title, on: nil, of: event) {
+                calendarButton
+                openButton("Open room", .secondary)
+            }
         }
     }
 

@@ -5,7 +5,7 @@ use waddle_xmpp_core::roster::RosterItem;
 
 use crate::messaging::MucAffiliation;
 use crate::xep::xep0045_owner::{
-    RoomPinPermission, WaitingRoomLevel, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM,
+    RoomPinPermission, WaitingRoomLevel, FIELD_ARCHIVED, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM,
 };
 use crate::xep::xep0402::BookmarkItem;
 use crate::xep::xep0492::{surface_bookmark_notify, NotifyMode};
@@ -74,6 +74,16 @@ impl DiscoInfoResult {
     pub fn waiting_room(&self) -> Option<WaitingRoomLevel> {
         self.form_value(super::WADDLE_ROOM_METADATA_FORM_TYPE, FIELD_WAITING_ROOM)
             .and_then(WaitingRoomLevel::from_form_value)
+    }
+
+    /// Whether the room is closed to new activity, from the same form. Only a
+    /// room made for a meeting says so; any other reads as open.
+    #[must_use]
+    pub fn is_archived(&self) -> bool {
+        matches!(
+            self.form_value(super::WADDLE_ROOM_METADATA_FORM_TYPE, FIELD_ARCHIVED),
+            Some("1" | "true")
+        )
     }
 
     /// The room's current name, from its `conference` identity (XEP-0045 §6.4).

@@ -1075,6 +1075,13 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func requestUploadSlot(serviceJid: String, filename: String, size: UInt64, contentType: String) async  -> WaddleUploadSlot?
 
     /**
+     * Whether `room_jid`, a meeting's room, is archived: still readable, but
+     * closed to messages and calls. From the same disco#info; a room that
+     * does not say is open.
+     */
+    func roomIsArchived(roomJid: String) async throws  -> Bool
+
+    /**
      * Who may pin in `room_jid`, read again from its disco#info (the room
      * metadata form every occupant can read). For a room's XEP-0045
      * §10.2.1 configuration-change notice. `Ok(None)`: the room did not
@@ -3457,6 +3464,28 @@ open func requestUploadSlot(serviceJid: String, filename: String, size: UInt64, 
             liftFunc: FfiConverterOptionTypeWaddleUploadSlot.lift,
             errorHandler: nil
 
+        )
+}
+
+    /**
+     * Whether `room_jid`, a meeting's room, is archived: still readable, but
+     * closed to messages and calls. From the same disco#info; a room that
+     * does not say is open.
+     */
+open func roomIsArchived(roomJid: String)async throws  -> Bool  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_is_archived(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_i8,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_i8,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_i8,
+            liftFunc: FfiConverterBool.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
         )
 }
 
@@ -27786,6 +27815,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_request_upload_slot() != 21902) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_is_archived() != 22011) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_pin_permission() != 20947) {

@@ -1990,6 +1990,28 @@ mod room_discovery {
         }
     }
 
+    #[test]
+    fn room_info_says_whether_the_room_is_archived() {
+        for (field, expected) in [
+            ("<field var='{urn:waddle:roomconfig}archived' type='boolean'><value>1</value></field>", true),
+            ("<field var='{urn:waddle:roomconfig}archived' type='boolean'><value>0</value></field>", false),
+            ("", false),
+        ] {
+            let info: Element = format!(
+                "<iq xmlns='jabber:client' type='result' from='team@muc.example.org' id='i1'>\
+                 <query xmlns='http://jabber.org/protocol/disco#info'>\
+                 <x xmlns='jabber:x:data' type='result'>\
+                 <field var='FORM_TYPE' type='hidden'><value>urn:waddle:room:0</value></field>\
+                 {field}</x></query></iq>"
+            )
+            .parse()
+            .expect("room info");
+            let info = crate::discovery::parse_disco_info_result(&info, "team@muc.example.org")
+                .expect("disco#info");
+            assert_eq!(info.is_archived(), expected);
+        }
+    }
+
     /// A deployment with two listed rooms, whose own-bookmarks query is
     /// answered by `bookmarks`.
     async fn discover_with_bookmarks(

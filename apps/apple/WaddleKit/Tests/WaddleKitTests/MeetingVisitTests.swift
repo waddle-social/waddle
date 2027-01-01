@@ -49,6 +49,37 @@ struct MeetingVisitTests {
         #expect(visit.state == .notFound)
     }
 
+    /// Whatever the calendar says, there is nothing to join in a closed room.
+    @Test func anArchivedRoomIsSaidAndItsCallNotJoined() async {
+        session.status.connection = .online
+        let event = meeting(at: now)
+        let room = event.workspaceRoom!
+        port.calendar.list = .success([event])
+        port.roomServiceResult = .success(BareJID(localpart: nil, domain: room.domain)!)
+        port.archivedRooms = [room]
+        let visit = visit()
+        let following = Task { await visit.follow() }
+        defer { following.cancel() }
+        await eventually { visit.state == .archived(event) }
+        #expect(visit.state == .archived(event))
+        await visit.enter(.joiningCall) { _ in Issue.record("An archived room has no call") }
+        #expect(port.joined.isEmpty)
+    }
+
+    /// An event can name any room: another server's is not asked.
+    @Test func aRoomOnAnotherServerIsNotAskedWhetherItIsArchived() async {
+        session.status.connection = .online
+        let event = meeting(at: now)
+        port.calendar.list = .success([event])
+        port.roomServiceResult = .success(BareJID(localpart: nil, domain: "rooms.elsewhere.test")!)
+        let visit = visit()
+        let following = Task { await visit.follow() }
+        defer { following.cancel() }
+        await eventually { visit.state.isOpen }
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(port.archivedRequests.isEmpty)
+    }
+
     /// The calendar on screen may be older than the link.
     @Test func aLinkThatNamesNoEventIsNotFoundAtOnce() {
         let visit = MeetingVisit(MeetingLink(eventID: nil), in: session, timeZone: .gmt) { [now] in now }

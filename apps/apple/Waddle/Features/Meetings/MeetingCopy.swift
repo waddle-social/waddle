@@ -31,6 +31,9 @@ struct MeetingCopy {
         case let .ended(_, date):
             kicker = "Ended"
             body = date == nil ? "This meeting has no dates left." : "This meeting has ended."
+        case .archived:
+            kicker = "Archived"
+            body = "This meeting is over. This room is archived. You can read it, but nothing new can be added."
         }
     }
 
@@ -40,7 +43,7 @@ struct MeetingCopy {
         case (.upcoming, .open(_, _, hasStarted: false)): "The meeting is open. You can join now."
         case (.upcoming, .open(_, _, hasStarted: true)), (.open(_, _, hasStarted: false), .open(_, _, hasStarted: true)):
             "The meeting has started."
-        case (.open, .ended), (.open, .upcoming): "The meeting has ended."
+        case (.open, .ended), (.open, .upcoming), (.upcoming, .archived), (.open, .archived): "The meeting has ended."
         case (.upcoming, .notFound), (.open, .notFound): "The meeting was cancelled."
         default: nil
         }
