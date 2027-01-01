@@ -180,13 +180,29 @@ extension FFIXmppPort {
                 roomJid: room.description, mixerJid: mixer.description, initiatorFullJid: initiator.description,
                 sid: sid, video: video)
             return .acknowledged
-        } catch WaddleError.Stanza(condition: "forbidden", text: let reason?) where !reason.allSatisfy(\.isWhitespace) {
-            return .refused(reason)
-        } catch WaddleError.KnockRequired(text: let reason?) where !reason.allSatisfy(\.isWhitespace) {
-            return .refused(reason)
+        } catch WaddleError.KnockRequired {
+            return .refused(.knockRequired)
+        } catch WaddleError.Stanza(condition: "forbidden", text: let text) {
+            return FFIInbound.groupCallRefusal(text).map(GroupCallInitiation.refused) ?? .failed
         } catch {
             BridgeLog.debug("muji session initiate failed: \(error)")
             return .failed
+        }
+    }
+
+    func knock(in room: BareJID) async throws -> KnockStatus {
+        try await FFIInbound.knockAnswer { try await client.knock(roomJid: room.description) }
+    }
+
+    func knockStatus(in room: BareJID) async throws -> KnockStatus {
+        try await FFIInbound.knockAnswer { try await client.knockStatus(roomJid: room.description) }
+    }
+
+    func withdrawKnock(in room: BareJID) async throws {
+        do {
+            try await client.withdrawKnock(roomJid: room.description)
+        } catch {
+            throw FFIInbound.knockRefusal(error)
         }
     }
 

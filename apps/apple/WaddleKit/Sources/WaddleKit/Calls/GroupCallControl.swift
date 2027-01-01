@@ -16,6 +16,8 @@
     /// Bounded, session-local correlation for accepts first arriving after cancellation.
     var abandonedAccepts: [String: BareJID] = [:]
     private var abandonedOrder: [String] = []
+    /// The attempt whose call marker the room turned down, and why.
+    var markerRefusal: (sid: String, refusal: GroupCallRefusal?)?
     var presenceTail: Task<Void, Never>?
 
     init(echoTimeout: Duration, peersTimeout: Duration, acceptTimeout: Duration) {
@@ -27,6 +29,7 @@
     func clear() {
         let pending = accepts.values
         accepts.removeAll()
+        markerRefusal = nil
         abandonedAccepts.removeAll()
         abandonedOrder.removeAll()
         for lookup in mixerLookups.values { lookup.cancel() }

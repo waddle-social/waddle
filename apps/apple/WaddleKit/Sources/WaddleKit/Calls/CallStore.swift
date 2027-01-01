@@ -6,6 +6,8 @@ import Observation
     public let groupPresence = GroupCallPresence()
     /// The 1:1 calls our other devices are in.
     public let elsewhere = CallsElsewhere()
+    /// Our place in a room call's waiting room.
+    public let wait: CallWait
     /// The emoji rising on the stage of the call in the slot.
     public let reactions = CallReactions()
     /// Our optimistic choice; room echoes never overwrite local intent.
@@ -161,11 +163,13 @@ import Observation
         self.sessionTimeout = sessionTimeout
         self.unansweredTimeout = unansweredTimeout
         self.port = port
+        self.wait = CallWait(port: port, ownJID: ownJID)
         self.ownJID = ownJID
         self.ownBareJID = ownBareJID
         self.newSid = newSid
         self.now = now
         self.report = report
+        wait.isBusy = { [weak self] in self.map { $0.state.isLive || $0.isLineBusy } ?? true }
         if let media {
             self.mediaSession = CallSessionController(
                 media: media, fetchExternalServices: { [weak self] room in
@@ -380,6 +384,7 @@ import Observation
         roomsWithoutCallService.removeAll()
         groupPresence.clear()
         elsewhere.clear()
+        wait.clear()
         reactions.clear()
         setGroupMarkers(hand: false, muted: false, confirmedMute: false)
         effectTask?.cancel()

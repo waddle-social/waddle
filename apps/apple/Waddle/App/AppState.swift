@@ -179,7 +179,7 @@ final class AppState {
                 Task { await self.settleShownAccount() }
             },
             // A call ends with its connection.
-            isPinned: { $0.coordinator.calls.state.isLive },
+            isPinned: { $0.coordinator.calls.state.isLive || $0.coordinator.calls.wait.held?.phase.isOpen == true },
             // A call push waits on these: its call arrives on their stream.
             held: { [weak self] in self?.calls.heldAccounts ?? [] }
         ))

@@ -51,7 +51,13 @@ final class FakePort: XmppPort {
     var groupCallMixerLookupFails = false
     /// The mixer each group session IQ was addressed to, in order.
     var groupMixersAddressed: [BareJID] = []
-    var groupJoinRefusal: String?
+    var groupJoinRefusal: GroupCallRefusal?
+    /// Every question about a knock, in order: `knock`, `read`, `withdraw`.
+    var knockRequests: [String] = []
+    /// Answers to `knock` and `read`, used up in order; the last one stays.
+    var knockAnswers: [Result<KnockStatus, KnockRefusal>] = [.failure(.unanswered)]
+    /// Runs once a question is recorded, before its answer.
+    var onKnockRequest: (@MainActor (String) -> Void)?
 
     /// Device tokens offered for registration, in order.
     var pushRegistrationRequests: [String] = []

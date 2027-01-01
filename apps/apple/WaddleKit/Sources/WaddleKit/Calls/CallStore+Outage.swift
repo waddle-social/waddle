@@ -33,6 +33,7 @@ extension CallStore {
     func streamLost() {
         isStreamLost = true
         groupPresence.streamLost()
+        wait.streamLost()
         abandonSetup()
         guard outageTask == nil, state.isEstablished, let sid = state.sid else { return }
         outageTask = Task { [weak self, outageTiming] in
@@ -51,6 +52,7 @@ extension CallStore {
         isStreamLost = false
         outageTask?.cancel()
         outageTask = nil
+        wait.streamReady()
         let endings = owedEndings
         owedEndings = []
         let epoch = generation
@@ -80,6 +82,7 @@ extension CallStore {
     /// again, nor the answer to a ring.
     func signInRejected() {
         abandonSetup()
+        wait.clear()
         if state.isEstablished, let sid = state.sid { endForOutage(sid: sid) }
         if case .incoming(let call) = state { transition(.ended(sid: call.sid, reason: .error)) }
     }

@@ -21,6 +21,15 @@ public protocol CallPort: AnyObject, Sendable {
     ) async -> GroupCallInitiation
     func sendGroupCallSessionTerminate(in room: BareJID, mixer: BareJID, sid: String) async -> Bool
 
+    /// `urn:waddle:call-admission:0`: asks `room` to let us into its call;
+    /// while already waiting, moves the wait to this device. Each throws a
+    /// `KnockRefusal`.
+    func knock(in room: BareJID) async throws -> KnockStatus
+    /// Where our knock stands, without knocking.
+    func knockStatus(in room: BareJID) async throws -> KnockStatus
+    /// Stops waiting, on every device of the account.
+    func withdrawKnock(in room: BareJID) async throws
+
     /// `urn:waddle:in-call:0`: to the device we are in a call of two with,
     /// or to a room for everyone in its call.
     func sendInCallReaction(_ emoji: String, to destination: CallReactionLedger.Destination) async -> Bool
@@ -51,7 +60,7 @@ public struct CallRelayRefusal: Error {
 
 /// Acknowledgement precedes the separate Jingle session-accept.
 public enum GroupCallInitiation: Sendable {
-    case acknowledged, refused(String), failed
+    case acknowledged, refused(GroupCallRefusal), failed
 }
 
 /// The Rust core builds Muji contents; leaving drops every in-call marker.

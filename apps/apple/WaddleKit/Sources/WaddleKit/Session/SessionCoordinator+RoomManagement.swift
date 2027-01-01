@@ -158,6 +158,7 @@ extension SessionCoordinator {
             await joinTails[room]?.value
             // A session restarted meanwhile owns the call slot now.
             guard isCurrent(generation) else { throw PortError.notConnected }
+            calls.wait.cancel(in: room)
             if calls.groupSlotHolds(room) { await calls.hangUp() }
             // A hang-up from a moment ago may still be waiting to send.
             await calls.settleGroupPresence()
@@ -228,6 +229,7 @@ extension SessionCoordinator {
         directory.remove(room)
         directoryMutations.append(.remove(room))
         unread.clearRoom(room)
+        calls.wait.clear(for: room)
         // The huddle in this room, not whatever call holds the slot by the
         // time the hang-up runs: the check and the hang-up's claim of the
         // slot run with no wait between them.

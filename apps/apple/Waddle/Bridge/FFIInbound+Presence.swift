@@ -25,6 +25,19 @@ extension FFIInbound {
         )
     }
 
+    /// The room turned down an update of our presence. While we are joining
+    /// its call, this is the only answer to our call marker.
+    static func presenceUpdateRefused(_ presence: WaddlePresence) -> XmppEvent? {
+        guard presence.mucErrorKind == .update, let room = jid(presence.from)?.bare else { return nil }
+        return .presenceUpdateRefused(
+            room: room, presence.knockRequired ? .knockRequired : groupCallRefusal(presence.errorText))
+    }
+
+    /// A refusal in the server's own words, when it gave any.
+    static func groupCallRefusal(_ text: String?) -> GroupCallRefusal? {
+        text.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : .explained($0) }
+    }
+
     /// XEP-0045 `<x xmlns='…muc#user'/>` payload, present when any of its
     /// parts crossed the boundary.
     static func occupant(_ presence: WaddlePresence) -> WirePresence.Occupant? {

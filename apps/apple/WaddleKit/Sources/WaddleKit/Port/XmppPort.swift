@@ -47,6 +47,9 @@ public enum XmppEvent: Sendable {
     case disconnected
     case message(WireMessage)
     case presence(WirePresence)
+    /// The room turned down our presence update: while we are joining its
+    /// call, that is our call marker. Nil without a reason to show.
+    case presenceUpdateRefused(room: BareJID, GroupCallRefusal?)
     case call(CallEvent)
     /// XEP-0198 acknowledged the outbound stanza with this client id.
     case deliveryAcked(stanzaID: String)
