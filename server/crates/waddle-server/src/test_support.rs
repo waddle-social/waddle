@@ -2311,3 +2311,10 @@ pub async fn carbon_authority_intents_for_test(
         .await
         .map(|(_, intents)| intents)
 }
+
+/// The messages whose frame receipts the ingress authority of the tenant at
+/// `domain` retains and has not stored yet.
+pub fn retained_frame_receipts(state: &WebSocketState, domain: &str) -> usize {
+    let tenant = state.tenant_for_domain(domain).expect("a served tenant");
+    state.ingress_for(&tenant).retained_frame_receipts()
+}

@@ -283,6 +283,7 @@ pub mod xep0191_ingress_recovery;
 pub mod xep0191_s2s_account_blocking_ws;
 pub mod xep0198_account_retirement_ws;
 pub mod xep0198_attached_resume_ws;
+pub mod xep0198_co_hosted_resume_receipts;
 pub mod xep0198_durable_detached_delivery;
 pub mod xep0198_durable_ws;
 pub mod xep0198_enable_binding_ws;
