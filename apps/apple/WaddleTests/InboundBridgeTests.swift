@@ -12,17 +12,20 @@ final class InboundBridgeTests: XCTestCase {
             errorCondition: nil, errorType: nil, errorText: nil, handRaised: false, muted: false, muji: nil)
     }
 
-    /// A full call, a server at its limit and one without calls each say so.
+    /// A full call and a server at its limit each say so; a fault of the
+    /// server does not show its own wording.
     func testARefusedJoinKeepsTheServersReason() {
-        for condition in ["forbidden", "resource-constraint", "service-unavailable"] {
+        for condition in ["forbidden", "resource-constraint"] {
             XCTAssertEqual(
                 FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: condition, text: "the call room is full")),
                 .refused(.explained("the call room is full")))
             XCTAssertEqual(FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: condition, text: nil)), .failed)
         }
         XCTAssertEqual(FFIInbound.groupCallInitiation(failed: WaddleError.KnockRequired(text: nil)), .refused(.knockRequired))
-        XCTAssertEqual(
-            FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: "internal-server-error", text: "internal error")), .failed)
+        for condition in ["service-unavailable", "internal-server-error"] {
+            XCTAssertEqual(
+                FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: condition, text: "call unavailable; please retry")), .failed)
+        }
         XCTAssertEqual(FFIInbound.groupCallInitiation(failed: WaddleError.NotConnected), .failed)
     }
 
