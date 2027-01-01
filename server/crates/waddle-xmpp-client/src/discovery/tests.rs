@@ -1743,6 +1743,7 @@ mod room_discovery {
     use super::super::DiscoveryExt;
     use super::bookmark_merge::{bookmark, bookmarks_response, disco_info_response, stanza_error};
     use super::{DiscoveredChannel, Element, SpaceNode, BOOKMARKS_NS, MUC_NS};
+    use crate::xep::xep0045_owner::{WaitingRoomLevel, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM};
     use crate::xep::xep0402::BookmarkItem;
     use crate::xep::xep0492::{merge_notify_into_extensions, NotifyMode, RichPushSummary};
 
@@ -1853,13 +1854,13 @@ mod room_discovery {
             ]
         );
     }
-    /// A room's disco#info whose Waddle room-metadata form (XEP-0128) says
-    /// who may pin; `None` leaves the field out.
-    fn room_info_with_pin_permission(value: Option<&str>) -> Element {
+    /// A room's disco#info whose Waddle room-metadata form (XEP-0128) has the
+    /// field `name`; `None` leaves the field out.
+    fn room_info_with(name: &str, value: Option<&str>) -> Element {
         use xmpp_parsers::data_forms::{DataForm, DataFormType, Field, FieldType};
         let fields = value
             .map(|value| Field {
-                var: Some(crate::xep::xep0045_owner::FIELD_PIN_PERMISSION.to_string()),
+                var: Some(name.to_string()),
                 type_: FieldType::TextSingle,
                 label: None,
                 required: false,
@@ -1908,13 +1909,13 @@ mod room_discovery {
                     ));
                 }
                 Some("open@muc.example.com") => {
-                    return Ok(room_info_with_pin_permission(Some("anyone")));
+                    return Ok(room_info_with(FIELD_PIN_PERMISSION, Some("anyone")));
                 }
                 Some("plain@muc.example.com") => {
-                    return Ok(room_info_with_pin_permission(None));
+                    return Ok(room_info_with(FIELD_PIN_PERMISSION, None));
                 }
                 Some("bookmarked@muc.example.com") => {
-                    return Ok(room_info_with_pin_permission(Some("admins-only")));
+                    return Ok(room_info_with(FIELD_PIN_PERMISSION, Some("admins-only")));
                 }
                 target => panic!("unexpected discovery target: {target:?}"),
             };
@@ -1947,7 +1948,8 @@ mod room_discovery {
     #[tokio::test(flavor = "current_thread")]
     async fn discovers_space_channel_pin_permission() {
         let channels =
-            discover_test_space_channels(Ok(room_info_with_pin_permission(Some("anyone")))).await;
+            discover_test_space_channels(Ok(room_info_with(FIELD_PIN_PERMISSION, Some("anyone"))))
+                .await;
         assert_eq!(
             channels[0].pin_permission,
             Some(crate::xep::xep0045_owner::RoomPinPermission::Anyone)
@@ -1956,34 +1958,22 @@ mod room_discovery {
 
     #[tokio::test(flavor = "current_thread")]
     async fn an_unknown_pin_permission_is_unknown() {
-        let channels =
-            discover_test_space_channels(Ok(room_info_with_pin_permission(Some("everyone")))).await;
+        let channels = discover_test_space_channels(Ok(room_info_with(
+            FIELD_PIN_PERMISSION,
+            Some("everyone"),
+        )))
+        .await;
         assert_eq!(channels[0].pin_permission, None);
     }
 
     #[test]
     fn room_info_says_who_waits_before_joining_a_call() {
-        use crate::xep::xep0045_owner::WaitingRoomLevel;
         for (value, expected) in [
             (Some("everyone"), Some(WaitingRoomLevel::Everyone)),
             (Some("nobody"), None),
             (None, None),
         ] {
-            let value = value.map_or_else(String::new, |value| {
-                format!(
-                    "<field var='{{urn:waddle:roomconfig}}waitingroom' type='text-single'>\
-                     <value>{value}</value></field>"
-                )
-            });
-            let info: Element = format!(
-                "<iq xmlns='jabber:client' type='result' from='team@muc.example.org' id='i1'>\
-                 <query xmlns='http://jabber.org/protocol/disco#info'>\
-                 <x xmlns='jabber:x:data' type='result'>\
-                 <field var='FORM_TYPE' type='hidden'><value>urn:waddle:room:0</value></field>\
-                 {value}</x></query></iq>"
-            )
-            .parse()
-            .expect("room info");
+            let info = room_info_with(FIELD_WAITING_ROOM, value);
             let info = crate::discovery::parse_disco_info_result(&info, "team@muc.example.org")
                 .expect("disco#info");
             assert_eq!(info.waiting_room(), expected);
