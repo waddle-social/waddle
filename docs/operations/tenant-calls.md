@@ -776,10 +776,10 @@ Waddle and LiveKit mint TURN credentials with the same lifetime.
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.7.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.7.1**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.7.0 | Companion ticket |
+| Component | Version in 0.7.1 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.14.1 | included |
 | coturn | 4.19.2, off by default | #1447 |
@@ -858,7 +858,7 @@ coturn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.7.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.7.1 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
 Pass the values file on every upgrade too, or use `--reset-then-reuse-values`.
