@@ -3,11 +3,14 @@
 # LiveKit keeps its rooms in the store and removes a room when it closes. An SFU
 # that was killed leaves its rooms there, and LiveKit goes on listing their
 # participants: Waddle would show them in a call for good. This release has one
-# SFU, so no room is open while it starts. Recordings and revoked tokens stay.
+# SFU, so no room is open while it starts, unless a replaced pod still waits for
+# its calls to end: see README.md. Recordings and revoked tokens stay.
 #
 # The image has no Valkey client. Both data pods get the commands, and only the
 # primary can carry them out. Without a primary the SFU cannot start anyway.
 set -eu
+# This is the container's first process, which ignores SIGTERM by default.
+trap 'exit 143' TERM
 script="
   for _, name in ipairs({'nodes', 'rooms', 'room_internal', 'room_node_map',
       'room_lock:*', 'room_participants:*', 'agent_dispatch:*', 'agent_job:*'}) do

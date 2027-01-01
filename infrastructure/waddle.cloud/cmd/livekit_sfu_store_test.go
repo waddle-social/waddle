@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bufio"
 	"os"
 	"os/exec"
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -78,6 +80,61 @@ func TestLivekitSFUIsConnectedToItsStore(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the SFU reads %v, want %v", got, want)
+	}
+}
+
+// A pod that waits for the store runs the script as its first process, which
+// ignores SIGTERM unless it handles it. It would wait on for hours after it was
+// deleted, and then start as a second SFU.
+func TestLivekitSFUStopsWhileItWaitsForItsStore(t *testing.T) {
+	sfu := livekitSFUContainer(t, renderLivekitObjects(t, livekitStoreOn...), "tenant-a")
+	start := exec.Command("sh", "-c", sfu.Command[2])
+	// Without hosts to ask, it waits.
+	start.Env = []string{"PATH=" + os.Getenv("PATH"), "STORE_HOSTS=", "LIVEKIT_REDIS_PASSWORD=x"}
+	out, err := start.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := start.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || !strings.Contains(line, "waiting") {
+		t.Fatalf("expected it to wait, got %q, %v", line, err)
+	}
+	if err := start.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	_ = start.Wait()
+	if code := start.ProcessState.ExitCode(); code != 143 {
+		t.Errorf("SIGTERM ended it with code %d, want its own exit with 143", code)
+	}
+}
+
+// Every signal message passes through the store. LiveKit closes the connection
+// of a participant after 7.5 s without an answer, and a failover takes as long.
+func TestLivekitSFUWithAStoreKeepsItsParticipantsConnected(t *testing.T) {
+	for _, test := range []struct {
+		name, want string
+		overrides  []string
+	}{
+		{"without a store", "", nil},
+		{"with a store", "90s", livekitStoreOn},
+		{"its own value", "20s", append([]string{"livekit.signal_relay.retry_timeout=20s"}, livekitStoreOn...)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var config struct {
+				SignalRelay struct {
+					RetryTimeout string `json:"retry_timeout"`
+				} `json:"signal_relay"`
+			}
+			data := livekitObject[corev1.ConfigMap](t, renderLivekitObjects(t, test.overrides...), "ConfigMap/tenant-a").Data
+			if err := yaml.Unmarshal([]byte(data["config.yaml"]), &config); err != nil {
+				t.Fatal(err)
+			}
+			if got := config.SignalRelay.RetryTimeout; got != test.want {
+				t.Errorf("retry_timeout is %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
@@ -167,6 +224,12 @@ esac
 	sent := read("sent")
 	if !strings.HasPrefix(sent, "AUTH pass.word\r\n") {
 		t.Errorf("no login in %q", sent)
+	}
+	// Everything that LiveKit's RedisStore.DeleteRoom and its router keep for a room.
+	for _, forgotten := range []string{"nodes", "rooms", "room_internal", "room_node_map", "room_lock:*", "room_participants:*", "agent_dispatch:*", "agent_job:*"} {
+		if !strings.Contains(sent, "'"+forgotten+"'") {
+			t.Errorf("%s stays in the store, sent %q", forgotten, sent)
+		}
 	}
 	for _, kept := range []string{"egress", "token_revocation", "FLUSH"} {
 		if strings.Contains(sent, kept) {

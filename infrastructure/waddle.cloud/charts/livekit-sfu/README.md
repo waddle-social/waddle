@@ -361,9 +361,13 @@ With `store.enabled`, the chart puts the store's `redis` block in the SFU's
 configuration, its passwords in the environment, and opens the SFU's network
 policy to the store. Three things are different from an SFU without a store:
 
-- **Calls go on without the store, new joins do not.** Media never passes
-  through the store. Joins and changes in a running call, such as a new screen
-  share, wait for it or fail.
+- **Calls go on for 90 s without the store, new joins do not.** Media never
+  passes through it. Joins do, and so does every signal message of a running
+  call, such as a new screen share: those wait. By default LiveKit closes the
+  connection of a participant after 7.5 s of that. Waddle's web client then
+  reconnects, and after 50 s without the store it lost its video for 27 s. So the
+  chart sets `livekit.signal_relay.retry_timeout` to `90s`, with which the same
+  client did not notice 60 s without the store.
 - **Readiness and liveness ask `GET /metrics`** on the `prometheus` port. `/`
   answers 200 only while the SFU gets its own pings back through the store: it
   failed for 7 s in a failover, and for as long as the store was stopped
@@ -378,6 +382,17 @@ policy to the store. Three things are different from an SFU without a store:
   would show them in a call for good. The SFU waits for a primary that can
   delete them. Recordings and revoked tokens are kept. This is only right with
   one SFU for each store, so #1536 has to replace it.
+
+**Replace the SFU pod only when no call is running.** A replaced pod waits up to 5
+hours for its calls to end, next to the new one, on the same store. If someone
+joins the same call on the new pod, the old pod deletes that call's entries when
+its own side ends, and Waddle removes the people who are in it.
+
+**After more than about 30 s without the store, people can stay listed.** The SFU
+tries only for a while to remove someone who leaves. In a test of 60 s, one
+participant stayed listed until their call ended. After a failover, and after
+25 to 30 s without the store, nobody did. If Waddle shows someone in a call who
+is not there, restart the SFU when no call is running.
 
 When the primary hangs or its node disappears, the SFU's connections for
 messages wait for it without a time limit, even after the replica is promoted.
