@@ -20,6 +20,7 @@ use minidom::Element;
 use waddle_server::db::{DatabasePool, Value};
 use waddle_server::test_support::{make_deployment_owner, retained_frame_receipts};
 use waddle_xmpp::stream_management::SM_NS;
+use xmpp_parsers::message::{Id, Lang, Message, MessageType};
 
 use crate::co_hosted_tenant_federation::{Client, Server, ARRIVES};
 use crate::tenant_owned_support::{body, count, online, TenantOwned, TENANT, TENANT_HOST};
@@ -85,20 +86,11 @@ async fn a_resumed_guest_settles_the_receipts_of_the_rooms_tenant() {
         GUEST,
     )
     .await;
-    alice
-        .send(
-            Element::builder("message", "jabber:client")
-                .attr(attr!("to"), ROOM)
-                .attr(attr!("type"), "groupchat")
-                .attr(attr!("id"), "while-away")
-                .append(
-                    Element::builder("body", "jabber:client")
-                        .append(TEXT)
-                        .build(),
-                )
-                .build(),
-        )
-        .await;
+    let mut said = Message::new(Some(ROOM.parse().expect("room JID")));
+    said.type_ = MessageType::Groupchat;
+    said.id = Some(Id("while-away".to_owned()));
+    said.bodies.insert(Lang::new(), TEXT.to_owned());
+    alice.send(said.into()).await;
     appears(
         &tenant,
         "SELECT count(*) FROM sm_unacked \
