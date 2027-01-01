@@ -17,6 +17,8 @@ extension SessionCoordinator {
         connection == .online && !isStopped && !calls.state.isLive && !calls.isLineBusy
             && !isFenced(room) && !directory.hasLeft(room)
             && !calls.roomsWithoutCallService.contains(room)
+            // We have asked already: asking again would only move the wait.
+            && !calls.wait.isWaiting(for: room)
     }
 
     /// A live list can offer Join once the room's own mixer is known.
@@ -47,8 +49,12 @@ extension SessionCoordinator {
     }
 
     func stopCalls() async {
-        if calls.state != .idle {
-            await waitForCallTeardown { [calls] in await calls.hangUp() }
+        if calls.state != .idle || calls.wait.needsConnection {
+            await waitForCallTeardown { [calls] in
+                async let withdrawn: Void = calls.wait.withdraw()
+                if calls.state != .idle { await calls.hangUp() }
+                await withdrawn
+            }
         }
         // Fence suspended sends before disconnect can suspend too; a late
         // terminate must never send a finish on the next signed-in session.
@@ -129,6 +135,14 @@ extension SessionCoordinator {
         // Discovery can suspend while the last participant leaves the call.
         guard stillLive(), canJoinLiveRoomCall(in: room) else { return .unavailable }
         return await startGroupCall(in: room, video: false, whileAvailable: stillLive) ? .joined : .failed
+    }
+
+    /// The room let us into its call. After a reconnect we may still be on
+    /// our way back into the room itself.
+    func joinHeldCall(_ call: HeldCall, while isWanted: @escaping @MainActor () -> Bool) async {
+        if !presence.joinedRooms.contains(call.room) { _ = await presence.waitForRoomJoin(call.room) }
+        guard isWanted() else { return }
+        await joinGroupCall(in: call.room, video: call.media.video)
     }
 
     private func startGroupCall(in room: BareJID, video: Bool, whileAvailable: @escaping @MainActor () -> Bool) async -> Bool {

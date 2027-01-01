@@ -33,6 +33,7 @@ final class FFIEventListener: WaddleEventListener {
             if let room = FFIInbound.roomConfigurationChange(message) { return .roomConfigurationChanged(room) }
             return FFIInbound.wireMessage(message, mediaOrigin: linkPreviewMediaOrigin).map(XmppEvent.message)
         case let .presence(presence):
+            if let refused = FFIInbound.presenceUpdateRefused(presence) { return refused }
             return FFIInbound.wirePresence(presence).map(XmppEvent.presence)
         case .mamResult:
             // Pages come back from the fetch and search calls.

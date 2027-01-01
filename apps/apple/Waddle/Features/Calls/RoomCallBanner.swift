@@ -19,6 +19,7 @@ struct RoomCallBanner: View {
                         displayName: { session.names.displayName(of: $0) }
                     ),
                     canJoin: session.canJoinGroupCall(in: room),
+                    isWaiting: calls.wait.isWaiting(for: room),
                     onJoin: { Task { await session.joinGroupCall(in: room, video: false) } }
                 )
                 .transition(.opacity)
@@ -34,6 +35,8 @@ struct RoomCallBannerView: View {
     let rows: [GroupCallRosterRow]
     /// No other call is in the slot and the session is online.
     var canJoin = true
+    /// We have asked to join and wait to be let in.
+    var isWaiting = false
     let onJoin: @MainActor () -> Void
 
     /// Faces drawn before the count says the rest.
@@ -107,14 +110,23 @@ struct RoomCallBannerView: View {
         .accessibilityHidden(true)
     }
 
+    @ViewBuilder
     private var joinButton: some View {
-        Button(action: onJoin) {
-            Label("Join", systemImage: "phone.fill")
+        if isWaiting {
+            Label("Waiting", systemImage: "hourglass")
+                .huddleText(Theme.Typography.label)
+                .foregroundStyle(Theme.Colors.liveText)
+                .accessibilityLabel(Text("Waiting to be let in"))
+                .help("Waiting to be let in")
+        } else {
+            Button(action: onJoin) {
+                Label("Join", systemImage: "phone.fill")
+            }
+            .buttonStyle(.huddle(.live, size: .small))
+            .disabled(!canJoin)
+            .accessibilityLabel(Text("Join call"))
+            .help("Join call")
         }
-        .buttonStyle(.huddle(.live, size: .small))
-        .disabled(!canJoin)
-        .accessibilityLabel(Text("Join call"))
-        .help("Join call")
     }
 
     private var people: String {

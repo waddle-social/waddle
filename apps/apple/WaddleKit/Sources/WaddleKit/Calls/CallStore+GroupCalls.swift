@@ -16,12 +16,14 @@ extension CallStore {
         let mixer = try? await groupCallMixer(for: room)
         guard generation == lookupEpoch, !state.isLive, !isLineBusy, whileAvailable() else { return false }
         guard let mixer else {
+            wait.clear(for: room)
             return refuseGroupJoin("muji session initiate failed: the room's server has no call service")
         }
         let attempt = GroupCallAttempt(room: room, sid: nextGroupSid(), media: media, nick: nick)
         let epoch = generation
         cancelTimers()
         transition(.joiningGroup(attempt))
+        wait.clear(for: room)
         setGroupMarkers(hand: false, muted: !media.audio, confirmedMute: !media.audio)
         groupControl.advertisedHand = false
         let identity = ownJID()
@@ -100,6 +102,15 @@ extension CallStore {
         groupPresence.apply(presence, ignoringCallMarker: isLateOwnEcho(presence))
     }
 
+    /// The room turned down our presence while we are joining its call. The
+    /// marker goes out first (XEP-0272), so this is where a join the room
+    /// does not let in stops: no echo of it will come.
+    func groupMarkerRefused(in room: BareJID, _ refusal: GroupCallRefusal?) {
+        guard case .joiningGroup(let attempt) = state, attempt.room == room else { return }
+        groupControl.markerRefusal = (attempt.sid, refusal)
+        groupPresence.cancelPreparationWaiters(in: room, nick: attempt.nick)
+    }
+
     private func isLateOwnEcho(_ presence: WirePresence) -> Bool {
         guard presence.groupCall?.media != nil, !groupSlotHolds(presence.from.bare),
             let occupant = presence.occupant else { return false }
@@ -111,7 +122,9 @@ extension CallStore {
         canWitnessLocalStart: @escaping @MainActor () -> Bool
     ) async -> Bool {
         guard await prepareGroup(attempt, identity: identity, epoch: epoch, whileAvailable: whileAvailable) else {
-            return await rollbackGroup(attempt, identity: identity, message: "muc call preparation failed", epoch: epoch)
+            let refused = groupControl.markerRefusal.flatMap { $0.sid == attempt.sid ? $0.refusal : nil }
+            return await rollbackGroup(
+                attempt, identity: identity, message: "muc call preparation failed", epoch: epoch, refusal: refused)
         }
         let published = await groupControl.serializePresence { [self] in
             // Joining an existing call must still target it after preparation suspends.
@@ -159,9 +172,9 @@ extension CallStore {
         case .acknowledged: break
         case .failed, .refused:
             cancelGroupAccept(attempt.sid)
-            let explanation: String? = if case .refused(let text) = sent { text } else { nil }
+            let refused: GroupCallRefusal? = if case .refused(let refusal) = sent { refusal } else { nil }
             return await rollbackGroup(
-                attempt, identity: identity, message: "muji session initiate failed", epoch: epoch, refusal: explanation)
+                attempt, identity: identity, message: "muji session initiate failed", epoch: epoch, refusal: refused)
         }
         let join = await waiter.wait(timeout: groupControl.acceptTimeout)
         guard generation == epoch else { return false }
@@ -212,14 +225,23 @@ extension CallStore {
     }
 
     private func rollbackGroup(
-        _ attempt: GroupCallAttempt, identity: JID?, message: String, epoch: Int, refusal: String? = nil
+        _ attempt: GroupCallAttempt, identity: JID?, message: String, epoch: Int, refusal: GroupCallRefusal? = nil
     ) async -> Bool {
         guard groupStillPending(attempt, epoch: epoch), case .joiningGroup(let claimed) = state else { return false }
+        cancelTimers()
+        switch refusal {
+        case .knockRequired:
+            // Not an ending: the wait takes over from here.
+            exitCause = .cleared
+            transition(.idle)
+            wait.hold(HeldCall(room: attempt.room, media: attempt.media))
+            await teardownGroup(.joiningGroup(claimed), identity: identity, epoch: epoch)
+            return false
         // Nobody chose this ending, so it stays on show: tapping Join must
         // not look like nothing happened.
-        cancelTimers()
-        let reason = refusal.map(CallEndReason.refused) ?? .error
-        transition(.ended(sid: attempt.sid, reason: reason))
+        case .explained(let text): transition(.ended(sid: attempt.sid, reason: .refused(text)))
+        case nil: transition(.ended(sid: attempt.sid, reason: .error))
+        }
         await teardownGroup(.joiningGroup(claimed), identity: identity, epoch: epoch)
         reportError(message, epoch: epoch)
         return false

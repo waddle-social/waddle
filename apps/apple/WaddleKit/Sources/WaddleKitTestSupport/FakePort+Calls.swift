@@ -87,6 +87,17 @@ extension FakePort {
         return await recordCall(.groupTerminate(room, sid))
     }
 
+    func knock(in room: BareJID) async throws -> KnockStatus { try answerKnock("knock") }
+    func knockStatus(in room: BareJID) async throws -> KnockStatus { try answerKnock("read") }
+    func withdrawKnock(in room: BareJID) async throws { knockRequests.append("withdraw") }
+
+    private func answerKnock(_ question: String) throws -> KnockStatus {
+        knockRequests.append(question)
+        let answer = knockAnswers.count > 1 ? knockAnswers.removeFirst() : knockAnswers[0]
+        onKnockRequest?(question)
+        return try answer.get()
+    }
+
     func accountCallMixer() async throws -> BareJID? {
         BareJID(parsing: accountCallMixerJID)
     }

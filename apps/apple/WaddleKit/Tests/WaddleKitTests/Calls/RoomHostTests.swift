@@ -60,7 +60,7 @@ struct RoomHostTests {
     @Test func refusedJoinUsesTheMixersExplanationAndClearsPresence() async throws {
         let f = GroupFixture()
         let text = "A moderator locked this call. You can join when it is unlocked."
-        f.port.groupJoinRefusal = text
+        f.port.groupJoinRefusal = .explained(text)
         let joining = await f.toInitiate()
         #expect(await !joining.value)
         guard case .ended("g1", let reason) = f.store.state else {

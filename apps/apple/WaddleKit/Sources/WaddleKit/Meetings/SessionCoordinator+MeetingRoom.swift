@@ -27,7 +27,7 @@ extension SessionCoordinator {
         await discoverGroupCallService(in: room)
         if isInAnotherCall(than: room) { return .inAnotherCall }
         if calls.roomsWithoutCallService.contains(room) { return .noCalls }
-        return calls.state.isInGroupCall(in: room) || canJoinGroupCall(in: room) ? nil : .failed
+        return calls.state.isInGroupCall(in: room) || calls.wait.isWaiting(for: room) || canJoinGroupCall(in: room) ? nil : .failed
     }
 
     /// Asks whether the room's server has calls, without joining the room.

@@ -12,6 +12,14 @@ struct CallDock: View {
     var isInSheet = false
 
     var body: some View {
+        VStack(spacing: 0) {
+            dock
+            CallWaitCard(isInSheet: isInSheet)
+        }
+    }
+
+    @ViewBuilder
+    private var dock: some View {
         if let app, let owner = app.calls.session, owner.coordinator !== shown, owner.coordinator.calls.state.isLive {
             SessionCallDock(isInSheet: isInSheet, elsewhere: .init(tenant: owner.account.tenant) {
                 Task { await app.switchAccount(to: owner.account.key) }

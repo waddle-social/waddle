@@ -137,10 +137,12 @@ final class GroupCallDockSnapshotTests: XCTestCase {
 
     // MARK: - Room banner
 
-    private func assertBanner(_ rows: [GroupCallRosterRow], testName: String = #function, line: UInt = #line) {
+    private func assertBanner(
+        _ rows: [GroupCallRosterRow], canJoin: Bool = true, isWaiting: Bool = false, testName: String = #function, line: UInt = #line
+    ) {
         assertHuddleSnapshot(
             precision: 0.97,
-            of: RoomCallBannerView(rows: rows, onJoin: Self.noAction),
+            of: RoomCallBannerView(rows: rows, canJoin: canJoin, isWaiting: isWaiting, onJoin: Self.noAction),
             width: Self.phone,
             testName: testName,
             line: line
@@ -149,6 +151,10 @@ final class GroupCallDockSnapshotTests: XCTestCase {
 
     func testRoomBannerWithTwoPeople() {
         assertBanner([Self.mika, Self.ana])
+    }
+
+    func testRoomBannerWhileWaitingToBeLetIn() {
+        assertBanner([Self.mika, Self.ana], canJoin: false, isWaiting: true)
     }
 
     func testRoomBannerWithManyPeople() {

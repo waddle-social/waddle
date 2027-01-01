@@ -55,6 +55,43 @@ final class InboundBridgeTests: XCTestCase {
         XCTAssertEqual(FFIInbound.wirePresence(raw)?.kind, .error(condition: "not-acceptable"))
     }
 
+    /// The server answers a refused call marker with this error alone.
+    func testARefusedPresenceUpdateSaysWhetherAKnockHelps() throws {
+        func refused(_ change: (inout WaddlePresence) -> Void) -> XmppEvent? {
+            var raw = roomPresence(statusCodes: [], destroyed: false)
+            raw.presenceType = "error"
+            raw.errorCondition = "forbidden"
+            raw.mucErrorKind = .update
+            change(&raw)
+            return FFIInbound.presenceUpdateRefused(raw)
+        }
+        let room = try XCTUnwrap(BareJID(parsing: "general@muc.waddle.test"))
+        for (event, expected) in [
+            (refused { $0.errorText = "Wait to be let in."; $0.knockRequired = true }, GroupCallRefusal?.some(.knockRequired)),
+            (refused { $0.errorText = "A moderator locked this call." }, .some(.explained("A moderator locked this call."))),
+            (refused { $0.errorText = " " }, nil),
+        ] {
+            guard case .presenceUpdateRefused(room, let refusal)? = event else {
+                XCTFail("An update refusal crosses the bridge")
+                continue
+            }
+            XCTAssertEqual(refusal, expected)
+        }
+        XCTAssertNil(refused { $0.mucErrorKind = .join })
+    }
+
+    func testAKnocksAnswerCrossesTheBridge() async throws {
+        let waiting = try await FFIInbound.knockAnswer { .waiting(expiresAt: "2027-01-01T12:00:00Z") }
+        XCTAssertEqual(waiting, .waiting(until: Date(timeIntervalSince1970: 1_798_804_800)))
+        for (condition, expected) in [
+            ("item-not-found", KnockRefusal.callEnded), ("not-allowed", .deniedForCall), ("policy-violation", .askedTooOften),
+            ("resource-constraint", .tooManyWaiting), ("forbidden", .refused("Locked.")), ("registration-required", .refused("Locked.")), ("service-unavailable", .unanswered),
+        ] {
+            XCTAssertEqual(FFIInbound.knockRefusal(WaddleError.Stanza(condition: condition, text: "Locked.")), expected)
+        }
+        XCTAssertEqual(FFIInbound.knockRefusal(WaddleError.Timeout), .unanswered)
+    }
+
     /// XEP-0045 §10.9 Example 205: a destruction may carry no status code,
     /// and is still a room presence that says the room is gone.
     func testARoomsDestructionCrossesTheBridge() throws {

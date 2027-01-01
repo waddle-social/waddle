@@ -323,6 +323,7 @@ public final class SessionCoordinator {
         timelines.onArchiveTrimmed = { [weak self] conversation, cursor in
             self?.history.rewind(conversation, toOlderCursor: cursor)
         }
+        calls.wait.join = { [weak self] call, isWanted in await self?.joinHeldCall(call, while: isWanted) }
         if handlesCalls {
             calls.onStateChanged = { [weak self] previous, current in
                 guard previous.isEstablished || current.isEstablished else { return }
@@ -649,6 +650,8 @@ public final class SessionCoordinator {
             _ = receiveCall(event)
         case let .message(message):
             route(message)
+        case let .presenceUpdateRefused(room, refusal):
+            calls.groupMarkerRefused(in: room, refusal)
         case let .presence(wirePresence):
             names.record(wirePresence.displayName, for: wirePresence.occupant?.realJID?.bare)
             updatePlanningAccess(from: wirePresence)
@@ -796,7 +799,7 @@ public final class SessionCoordinator {
         // where the outbound id and addresses are checked together.
         guard message.type != .error else { return }
         if let notice = message.callNotice {
-            if calls.receiveNotice(notice) || notice.isDirectEndNotice { return }
+            if calls.wait.receive(notice) || calls.receiveNotice(notice) || notice.isDirectEndNotice { return }
             // A late personal notice from an actual room is never a DM.
             if notice.isPersonalRoomNotice,
                directory.isRoom(notice.from) || presence.joinedRooms.contains(notice.from) { return }
