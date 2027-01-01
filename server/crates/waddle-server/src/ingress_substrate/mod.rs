@@ -34,7 +34,8 @@ pub(crate) use authority::{
     advance_frontier_in_write, flush_checkpoint_in_prepared_transaction, flush_checkpoint_in_write,
     load_envelope_in_prepared_transaction, load_envelope_in_write,
     load_stream_checkpoint_in_prepared_transaction, lookup_wire_binding_in_write,
-    receipts_complete_in_write, record_receipt_in_write, record_room_envelope_in_write,
+    receipts_complete_in_write, record_owed_receipt_pooled, record_receipt_in_write,
+    record_room_envelope_in_write,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

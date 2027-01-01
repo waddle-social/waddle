@@ -220,7 +220,7 @@ impl ExecutionReport {
         let started = tokio::time::Instant::now();
         tokio::time::timeout(budget, async {
             for key in &self.frame_completion_receipts {
-                writer.record(message_key, key).await?;
+                writer.record_written_frame(message_key, key).await?;
             }
             Ok::<(), IngressUowError>(())
         })

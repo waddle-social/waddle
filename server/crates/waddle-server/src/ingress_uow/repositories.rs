@@ -1271,6 +1271,19 @@ impl EffectReceiptRepository {
             .await
             .map_err(Into::into)
     }
+
+    /// [`Self::record_receipt_pooled`] when `db` holds the intent the receipt
+    /// settles; `false`, with nothing recorded, when it does not.
+    pub(crate) async fn record_owed_receipt_pooled(
+        db: &Database,
+        message_key: MessageKey,
+        kind: EffectReceiptKind,
+        hash: &[u8; 32],
+    ) -> Result<bool, IngressUowError> {
+        ingress_substrate::record_owed_receipt_pooled(db, message_key, kind, hash)
+            .await
+            .map_err(Into::into)
+    }
 }
 
 /// Reconciliation preserves committed authority while repairing missing effects.

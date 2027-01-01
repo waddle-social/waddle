@@ -984,6 +984,32 @@ pub async fn record_receipt_pooled(
     .await
 }
 
+/// [`record_receipt_pooled`] of a receipt this database may not owe: recorded
+/// when the intent it settles is stored here, and otherwise `false`. The
+/// receipts of a retained frame outlive the message they name, and a frame
+/// from another tenant names a message of that tenant's database.
+pub(crate) async fn record_owed_receipt_pooled(
+    db: &Database,
+    key: MessageKey,
+    kind: EffectReceiptKind,
+    hash: &[u8; 32],
+) -> Result<bool, IngressSubstrateError> {
+    let hash = *hash;
+    waddle_db::settled::write_committed(db, discard_database_error, move |tx| {
+        let owed = tx
+            .query_one(INTENT_EXISTS_SQL, record_receipt_params(key, kind, &hash))
+            .map_err(discard_database_error)?
+            .is_some();
+        if owed {
+            record_receipt_in_write(tx, key, kind, &hash)?;
+        }
+        Ok(owed)
+    })
+    .await
+}
+
+const INTENT_EXISTS_SQL: &str = "SELECT 1 FROM ingress_effect_intents WHERE message_key = ? AND kind = ? AND semantic_identity_hash = ?";
+
 const RECORD_RECEIPT_SQL: &str = "INSERT INTO ingress_effect_receipts (message_key, kind, semantic_identity_hash) VALUES (?, ?, ?) ON CONFLICT (message_key, kind, semantic_identity_hash) DO NOTHING";
 
 fn record_receipt_params(
