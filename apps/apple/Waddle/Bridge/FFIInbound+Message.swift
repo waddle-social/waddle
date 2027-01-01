@@ -68,7 +68,7 @@ extension FFIInbound {
             wire.callNotice = CallServiceNotice(
                 code: notice.code, from: sender, to: recipient,
                 isBroadcast: message.messageType == "groupchat", text: text,
-                initiator: bareJID(notice.initiator), sid: notice.sid
+                initiator: bareJID(notice.initiator), sid: notice.sid, account: bareJID(notice.account)
             )
         }
         wire.chatState = message.chatState.map(chatState)

@@ -348,6 +348,9 @@ struct GroupCallPreparationKey: Hashable {
         announcements.removeAll()
     }
 
+    /// The first person is in a room's call (true), or the last one left.
+    @ObservationIgnored var onCallChanged: (@MainActor (BareJID, Bool) -> Void)?
+
     /// The local mixer may stay connected. A new stream cannot attest to
     /// what happened to the room's advertisements during the gap.
     func streamLost() {
@@ -386,10 +389,12 @@ struct GroupCallPreparationKey: Hashable {
     private func publish(_ room: BareJID) {
         guard let entries = active[room], !entries.isEmpty else {
             active[room] = nil
-            if participants.removeValue(forKey: room) != nil, announcements[room]?.awaitsLocalEcho != true {
+            let hadPeople = participants.removeValue(forKey: room) != nil
+            if hadPeople, announcements[room]?.awaitsLocalEcho != true {
                 announcements[room]?.endPeriod()
             }
             if media[room] != nil { media[room] = nil }
+            if hadPeople { onCallChanged?(room, false) }
             return
         }
         var projected: [GroupCallParticipant] = []
@@ -405,8 +410,10 @@ struct GroupCallPreparationKey: Hashable {
                 projected.append(entry)
             }
         }
+        let isNew = participants[room] == nil
         if participants[room] != projected { participants[room] = projected }
         let aggregate = CallMedia(audio: true, video: entries.contains { $0.media.video })
         if media[room] != aggregate { media[room] = aggregate }
+        if isNew { onCallChanged?(room, true) }
     }
 }

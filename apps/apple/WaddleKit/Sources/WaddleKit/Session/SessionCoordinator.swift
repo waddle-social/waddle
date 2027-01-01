@@ -35,6 +35,8 @@ public final class SessionCoordinator {
     public internal(set) var status: SessionStatus = .init()
     public var connection: ConnectionStatus { status.connection }
     public let calls: CallStore
+    /// Who waits to be let into the calls that we moderate.
+    public let callWaitingList: CallWaitingList
     public let timelines: TimelineStore
     public let directory: DirectoryStore
     public let presence: PresenceStore
@@ -280,6 +282,7 @@ public final class SessionCoordinator {
         self.connectBudget = connectBudget
         let names = DisplayNameStore(lookup: { [port] in port.displayName(of: $0) })
         self.names = names
+        self.callWaitingList = CallWaitingList(port: port, ownJID: account.fullJID) { [names] in names.name(of: $0) }
         let directory = DirectoryStore(names: names)
         self.directory = directory
         // A person on another server has no name here until their
@@ -323,6 +326,7 @@ public final class SessionCoordinator {
         timelines.onArchiveTrimmed = { [weak self] conversation, cursor in
             self?.history.rewind(conversation, toOlderCursor: cursor)
         }
+        calls.groupPresence.onCallChanged = { [callWaitingList] in callWaitingList.callChanged(in: $0, hasPeople: $1) }
         calls.wait.join = { [weak self] call, isWanted in await self?.joinHeldCall(call, while: isWanted) }
         if handlesCalls {
             calls.onStateChanged = { [weak self] previous, current in
@@ -525,6 +529,7 @@ public final class SessionCoordinator {
         directory.clear()
         presence.clear()
         calls.groupPresence.clear()
+        callWaitingList.clear()
         calls.elsewhere.clear()
         roomBots.clear()
         typing.clear()
@@ -639,6 +644,7 @@ public final class SessionCoordinator {
             sentPresence = nil
             presence.clear()
             calls.streamLost()
+            callWaitingList.clear()
             calls.elsewhere.clear()
             mdsPublishSupported = nil
             if isTerminating {
@@ -799,7 +805,7 @@ public final class SessionCoordinator {
         // where the outbound id and addresses are checked together.
         guard message.type != .error else { return }
         if let notice = message.callNotice {
-            if calls.wait.receive(notice) || calls.receiveNotice(notice) || notice.isDirectEndNotice { return }
+            if calls.wait.receive(notice) || callWaitingList.receive(notice) || calls.receiveNotice(notice) || notice.isDirectEndNotice { return }
             // A late personal notice from an actual room is never a DM.
             if notice.isPersonalRoomNotice,
                directory.isRoom(notice.from) || presence.joinedRooms.contains(notice.from) { return }

@@ -30,7 +30,9 @@ extension FFIXmppPort {
         do {
             return try await body()
         } catch {
-            if RoomHostCommand(rawValue: command.node) != nil, let refusal = Self.hostRefusal(error) {
+            let isAnswer = WaitAnswer(rawValue: command.node) != nil
+            if isAnswer, case WaddleError.Stanza(condition: "item-not-found", text: _) = error { throw NotWaiting() }
+            if isAnswer || RoomHostCommand(rawValue: command.node) != nil, let refusal = Self.hostRefusal(error) {
                 throw refusal
             }
             throw FFIOutbound.portError(error)
