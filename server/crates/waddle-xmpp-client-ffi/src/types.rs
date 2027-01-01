@@ -796,6 +796,11 @@ pub struct WaddlePresence {
     /// identify the occupant by `muc_jid`. `None`: show the localpart.
     #[uniffi(default = None)]
     pub display_name: Option<String>,
+    /// The room refused our call marker because the call's waiting room
+    /// holds us: knock ([`crate::WaddleClient::knock`]). XEP-0272 sends the
+    /// marker first, so this is where a held join usually stops.
+    #[uniffi(default = false)]
+    pub knock_required: bool,
 }
 
 /// Typed payload of the `urn:xmpp:jingle:muji:0` MUC presence

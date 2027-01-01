@@ -781,7 +781,7 @@ class CallStoreMucLockTest {
     }
 
     @Test
-    fun `a call that holds us in its waiting room explains it and rolls back the join`() {
+    fun `a mixer reply that asks for a knock explains itself and rolls back the join`() {
         val reason = "Wait for a moderator to let you in."
         explainsRefusal(WaddleException.KnockRequired(reason), reason)
     }

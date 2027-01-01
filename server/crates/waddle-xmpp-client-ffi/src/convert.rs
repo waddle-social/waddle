@@ -493,6 +493,10 @@ pub(crate) fn presence_to_ffi(pres: InboundPresence) -> WaddlePresence {
             messaging::MucPresenceErrorKind::Join => crate::WaddleMucPresenceErrorKind::Join,
             messaging::MucPresenceErrorKind::Update => crate::WaddleMucPresenceErrorKind::Update,
         }),
+        knock_required: pres
+            .error
+            .as_ref()
+            .is_some_and(waddle_xmpp_client::StanzaError::is_knock_required),
         display_name: pres.display_name,
         from: pres.from,
         to: pres.to,
@@ -1891,6 +1895,32 @@ mod tests {
             Some("bob@example.test".parse().expect("account"))
         );
         assert!(message("not an account@@").call_notice.is_none());
+    }
+
+    #[test]
+    fn a_held_call_marker_says_that_a_knock_lifts_it() {
+        let refused = |condition: &str| {
+            let stanza: Element = format!(
+                "<presence xmlns='jabber:client' type='error' from='room@muc.waddle.test/alice'>\
+                 <error type='auth'><forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>\
+                 <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>Wait for a moderator.</text>\
+                 {condition}</error></presence>"
+            )
+            .parse()
+            .expect("fixture parses");
+            let Some(MessagingEvent::Presence(pres)) = messaging::parse(&stanza) else {
+                panic!("expected Presence variant");
+            };
+            presence_to_ffi(*pres)
+        };
+        let held = refused("<knock-required xmlns='urn:waddle:call-admission:0'/>");
+        assert!(held.knock_required);
+        assert_eq!(
+            held.muc_error_kind,
+            Some(crate::WaddleMucPresenceErrorKind::Update)
+        );
+        assert_eq!(held.error_text.as_deref(), Some("Wait for a moderator."));
+        assert!(!refused("").knock_required);
     }
 
     #[test]

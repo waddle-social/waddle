@@ -686,8 +686,9 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func rsvpCommunityEvent(communityJid: String, uid: String, selfJid: String, status: WaddleEventParticipation) async throws
 
     /**
-     * Ask to be let into the call of `room_jid`, after a join failed with
-     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * Ask to be let into the call of `room_jid`, after the room refused our
+     * call marker ([`crate::WaddlePresence::knock_required`]) or the join
+     * failed with [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
      * to this device. A refused knock is a [`WaddleError::Stanza`] whose
      * condition says why: `item-not-found` (no live call), `not-allowed`
      * (turned away too often), `forbidden` (locked or removed, see the
@@ -2115,8 +2116,9 @@ open func rsvpCommunityEvent(communityJid: String, uid: String, selfJid: String,
 }
 
     /**
-     * Ask to be let into the call of `room_jid`, after a join failed with
-     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * Ask to be let into the call of `room_jid`, after the room refused our
+     * call marker ([`crate::WaddlePresence::knock_required`]) or the join
+     * failed with [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
      * to this device. A refused knock is a [`WaddleError::Stanza`] whose
      * condition says why: `item-not-found` (no live call), `not-allowed`
      * (turned away too often), `forbidden` (locked or removed, see the
@@ -13794,6 +13796,12 @@ public struct WaddlePresence: Equatable, Hashable {
      * identify the occupant by `muc_jid`. `None`: show the localpart.
      */
     public var displayName: String?
+    /**
+     * The room refused our call marker because the call's waiting room
+     * holds us: knock ([`crate::WaddleClient::knock`]). XEP-0272 sends the
+     * marker first, so this is where a held join usually stops.
+     */
+    public var knockRequired: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13851,7 +13859,12 @@ public struct WaddlePresence: Equatable, Hashable {
          * XEP-0172 display name the room stamps on an occupant's presence
          * (for Waddle accounts, the identity provider's name). Display only:
          * identify the occupant by `muc_jid`. `None`: show the localpart.
-         */displayName: String? = nil) {
+         */displayName: String? = nil,
+        /**
+         * The room refused our call marker because the call's waiting room
+         * holds us: knock ([`crate::WaddleClient::knock`]). XEP-0272 sends the
+         * marker first, so this is where a held join usually stops.
+         */knockRequired: Bool = false) {
         self.from = from
         self.to = to
         self.presenceType = presenceType
@@ -13873,6 +13886,7 @@ public struct WaddlePresence: Equatable, Hashable {
         self.muji = muji
         self.mucErrorKind = mucErrorKind
         self.displayName = displayName
+        self.knockRequired = knockRequired
     }
 
 
@@ -13911,7 +13925,8 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
                 muted: FfiConverterBool.read(from: &buf),
                 muji: FfiConverterOptionTypeWaddleMujiPresence.read(from: &buf),
                 mucErrorKind: FfiConverterOptionTypeWaddleMucPresenceErrorKind.read(from: &buf),
-                displayName: FfiConverterOptionString.read(from: &buf)
+                displayName: FfiConverterOptionString.read(from: &buf),
+                knockRequired: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -13937,6 +13952,7 @@ public struct FfiConverterTypeWaddlePresence: FfiConverterRustBuffer {
         FfiConverterOptionTypeWaddleMujiPresence.write(value.muji, into: &buf)
         FfiConverterOptionTypeWaddleMucPresenceErrorKind.write(value.mucErrorKind, into: &buf)
         FfiConverterOptionString.write(value.displayName, into: &buf)
+        FfiConverterBool.write(value.knockRequired, into: &buf)
     }
 }
 
@@ -27586,7 +27602,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_rsvp_community_event() != 18201) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock() != 55945) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock() != 32835) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock_status() != 54418) {

@@ -1644,7 +1644,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_rsvp_community_event() != 18201) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock() != 55945) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock() != 32835) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock_status() != 54418) {
@@ -2804,8 +2804,9 @@ public interface WaddleClientInterface {
     suspend fun `rsvpCommunityEvent`(`communityJid`: kotlin.String, `uid`: kotlin.String, `selfJid`: kotlin.String, `status`: WaddleEventParticipation)
 
     /**
-     * Ask to be let into the call of `room_jid`, after a join failed with
-     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * Ask to be let into the call of `room_jid`, after the room refused our
+     * call marker ([`crate::WaddlePresence::knock_required`]) or the join
+     * failed with [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
      * to this device. A refused knock is a [`WaddleError::Stanza`] whose
      * condition says why: `item-not-found` (no live call), `not-allowed`
      * (turned away too often), `forbidden` (locked or removed, see the
@@ -4329,8 +4330,9 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
-     * Ask to be let into the call of `room_jid`, after a join failed with
-     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * Ask to be let into the call of `room_jid`, after the room refused our
+     * call marker ([`crate::WaddlePresence::knock_required`]) or the join
+     * failed with [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
      * to this device. A refused knock is a [`WaddleError::Stanza`] whose
      * condition says why: `item-not-found` (no live call), `not-allowed`
      * (turned away too often), `forbidden` (locked or removed, see the
@@ -14943,6 +14945,13 @@ data class WaddlePresence (
      * identify the occupant by `muc_jid`. `None`: show the localpart.
      */
     var `displayName`: kotlin.String? = null
+    ,
+    /**
+     * The room refused our call marker because the call's waiting room
+     * holds us: knock ([`crate::WaddleClient::knock`]). XEP-0272 sends the
+     * marker first, so this is where a held join usually stops.
+     */
+    var `knockRequired`: kotlin.Boolean = false
 
 ){
 
@@ -14980,6 +14989,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterOptionalTypeWaddleMujiPresence.read(buf),
             FfiConverterOptionalTypeWaddleMucPresenceErrorKind.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -15004,7 +15014,8 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterBoolean.allocationSize(value.`muted`) +
             FfiConverterOptionalTypeWaddleMujiPresence.allocationSize(value.`muji`) +
             FfiConverterOptionalTypeWaddleMucPresenceErrorKind.allocationSize(value.`mucErrorKind`) +
-            FfiConverterOptionalString.allocationSize(value.`displayName`)
+            FfiConverterOptionalString.allocationSize(value.`displayName`) +
+            FfiConverterBoolean.allocationSize(value.`knockRequired`)
     )
 
     override fun write(value: WaddlePresence, buf: ByteBuffer) {
@@ -15029,6 +15040,7 @@ public object FfiConverterTypeWaddlePresence: FfiConverterRustBuffer<WaddlePrese
             FfiConverterOptionalTypeWaddleMujiPresence.write(value.`muji`, buf)
             FfiConverterOptionalTypeWaddleMucPresenceErrorKind.write(value.`mucErrorKind`, buf)
             FfiConverterOptionalString.write(value.`displayName`, buf)
+            FfiConverterBoolean.write(value.`knockRequired`, buf)
     }
 }
 

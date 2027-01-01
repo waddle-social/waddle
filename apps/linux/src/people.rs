@@ -277,6 +277,7 @@ mod tests {
             error_condition: None,
             error_type: None,
             error_text: None,
+            knock_required: false,
             hand_raised: false,
             muted: false,
             muji: None,
