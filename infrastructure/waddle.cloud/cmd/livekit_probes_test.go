@@ -86,7 +86,8 @@ func (p livekitProbe) maxFailingSpan() int {
 	return p.PeriodSeconds*p.FailureThreshold + p.TimeoutSeconds
 }
 
-func assertLivekitProbes(t *testing.T, c livekitContainer) {
+// The address of an SFU with a store is in cmd/livekit_sfu_store_test.go.
+func assertLivekitProbes(t *testing.T, c livekitContainer, store bool) {
 	t.Helper()
 	probes := map[string]*livekitProbe{"startup": c.StartupProbe, "readiness": c.ReadinessProbe, "liveness": c.LivenessProbe}
 	for name, p := range probes {
@@ -95,7 +96,7 @@ func assertLivekitProbes(t *testing.T, c livekitContainer) {
 		}
 		// `/` is livekit-server's health check: 200 while its node-stats
 		// loop has run within 4s, 406 otherwise.
-		if p.HTTPGet == nil || p.HTTPGet.Path != "/" || p.HTTPGet.Port != "http" {
+		if !store && (p.HTTPGet == nil || p.HTTPGet.Path != "/" || p.HTTPGet.Port != "http") {
 			t.Errorf("%s probe must GET / on the http port, got %+v", name, p.HTTPGet)
 		}
 		if p.PeriodSeconds <= 0 || p.TimeoutSeconds <= 0 || p.FailureThreshold <= 0 || p.TimeoutSeconds >= p.PeriodSeconds {
@@ -126,12 +127,12 @@ func assertLivekitProbes(t *testing.T, c livekitContainer) {
 }
 
 func TestLivekitProbesAreDistinctAndTuned(t *testing.T) {
-	assertLivekitProbes(t, renderLivekitContainer(t, livekitBaselineArgs...))
+	assertLivekitProbes(t, renderLivekitContainer(t, livekitBaselineArgs...), false)
 }
 
 // A probes override in the production release must keep the same guarantees.
 func TestLivekitProductionProbesAreTuned(t *testing.T) {
-	assertLivekitProbes(t, renderLivekitContainer(t, livekitProductionArgs(t)...))
+	assertLivekitProbes(t, renderLivekitContainer(t, livekitProductionArgs(t)...), true)
 }
 
 func TestLivekitProbeTimingsAreConfigurable(t *testing.T) {

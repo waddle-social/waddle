@@ -654,9 +654,9 @@ func TestLivekitPolicyEgress(t *testing.T) {
 		{"cluster server and store", []string{
 			"webhook.enabled=true", "webhook.apiKey=test",
 			"webhook.urls={http://chat.sandbox.svc.cluster.local:3100/api/v1/livekit/webhook}",
-			"networkPolicy.storePort=6379",
+			"store.enabled=true", "store.auth.existingSecret=store-auth",
 		}, []string{
-			"chat/sandbox:3100", "livekit-sfu/store:6379",
+			"chat/sandbox:3100", "livekit-sfu/store-sentinel:26379", "livekit-sfu/store:6379",
 		}},
 		{"remote server", []string{
 			"webhook.enabled=true", "webhook.apiKey=test",
@@ -693,8 +693,8 @@ func TestLivekitPolicyEgress(t *testing.T) {
 						switch {
 						case labels["k8s:app.kubernetes.io/name"] == "waddle-server":
 							got = append(got, instance+"/"+labels["k8s:io.kubernetes.pod.namespace"]+":"+p.Port)
-						case labels["k8s:app.kubernetes.io/component"] == "store":
-							got = append(got, instance+"/store:"+p.Port)
+						case labels["k8s:app.kubernetes.io/name"] == "livekit-sfu-store":
+							got = append(got, instance+"/"+labels["k8s:app.kubernetes.io/component"]+":"+p.Port)
 						default:
 							t.Errorf("unknown TCP target %v", labels)
 						}
@@ -721,7 +721,6 @@ func TestLivekitPolicyRejectsUnenforceableSettings(t *testing.T) {
 		{"podLabels", []string{`podLabels.app\.kubernetes\.io/instance=other`}},
 		{"webhook.urls", []string{"webhook.enabled=true", "webhook.apiKey=test", "webhook.urls={http://public.example.org/hook}"}},
 		{"webhook.urls", []string{"webhook.enabled=true", "webhook.apiKey=test", "webhook.urls={https://*.example.org/hook}"}},
-		{"networkPolicy.storePort", []string{"networkPolicy.storePort=65536"}},
 	} {
 		out, err := renderLivekitChart(t, tc.overrides...)
 		if err == nil || !strings.Contains(out, tc.want) {

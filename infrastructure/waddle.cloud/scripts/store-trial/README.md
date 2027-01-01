@@ -91,6 +91,8 @@ with the store on. It checks what the Docker run cannot:
 - the network policies admit the release's own SFU and recorder, and refuse
   the other release's and an unrelated pod;
 - kubelet's probes end a frozen primary;
+- the SFU stays ready and does not restart when the whole store is away for 90 s;
+- an SFU that is killed forgets its rooms, and keeps the recordings;
 - after all pods or the node restart there is one primary, with the data;
 - with the sentinels gone, the data pods come back with one primary;
 - an update that renames the probes, its rollback, new passwords, and turning
@@ -101,5 +103,4 @@ with the store on. It checks what the Docker run cannot:
 KEEP=1 ./cluster.sh   # leaves the cluster running
 ```
 
-There is no call in this one, since the SFU does not use the store before
-[#1535](https://github.com/waddle-social/waddle/issues/1535).
+There is no call in this one.

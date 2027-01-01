@@ -66,7 +66,8 @@ calls.
 
 ## Probes
 
-All three probes send `GET /` to the `http` port (`livekit.port`, 7880).
+All three probes send `GET /` to the `http` port (`livekit.port`, 7880). With
+the [store](#the-sfu-and-its-store) on, readiness and liveness ask elsewhere.
 livekit-server v1.13.11 does not have a separate health endpoint. `/` returns 200
 while the node-stats loop, which runs every 2 s, has run within the last 4 s.
 Otherwise it returns 406. While the process is still starting, nothing listens on
@@ -307,11 +308,11 @@ restricted network on web and Android.
 
 `store.enabled: true` adds a store for this release: [Valkey](https://valkey.io)
 as a primary and a replica, watched by 3 sentinels that promote the replica
-when the primary is gone. The SFU will keep its rooms and its message bus in
-it, and the recorder gets its jobs through it.
+when the primary is gone. The SFU keeps its rooms and its message bus in it,
+and the recorder (#1564) will get its jobs through it.
 
-- **Nothing is connected to it yet.** The SFU moves onto it in #1535, the
-  recorder in #1564. Turning the store on or off leaves the SFU pod alone.
+- **Turning it on or off replaces the SFU pod**, which ends every call. An SFU
+  whose store is on does not start without it.
 - **It protects against a store restart, not the loss of a node.** The cluster
   has one node until #2100, and the store's pods all run on it.
 - **Each SFU has its own.** Never point a second SFU, or anything else, at it.
@@ -354,6 +355,35 @@ store:
 
 The release name can have at most 37 characters with the store on.
 
+### The SFU and its store
+
+With `store.enabled`, the chart puts the store's `redis` block in the SFU's
+configuration, its passwords in the environment, and opens the SFU's network
+policy to the store. Three things are different from an SFU without a store:
+
+- **Calls go on without the store, new joins do not.** Media never passes
+  through the store. Joins and changes in a running call, such as a new screen
+  share, wait for it or fail.
+- **Readiness and liveness ask `GET /metrics`** on the `prometheus` port. `/`
+  answers 200 only while the SFU gets its own pings back through the store: it
+  failed for 7 s in a failover, and for as long as the store was stopped
+  (measured on 2027-01-01 with v1.14.1). Readiness would then take the pod out of
+  the Services that carry the media, and liveness would end every call after a
+  minute. `/metrics` shows that the process answers, not that the store does.
+  Startup still asks `/`. So `livekit.prometheus.port` is required, without a
+  user name.
+- **The SFU forgets old rooms when it starts** (`files/sfu/start.sh`). LiveKit
+  deletes a room from the store when it closes, but an SFU that is killed
+  cannot. Its rooms would stay listed with everyone who was in them, and Waddle
+  would show them in a call for good. The SFU waits for a primary that can
+  delete them. Recordings and revoked tokens are kept. This is only right with
+  one SFU for each store, so #1536 has to replace it.
+
+When the primary hangs or its node disappears, the SFU's connections for
+messages wait for it without a time limit, even after the replica is promoted.
+On one node, the store's liveness probe ends that within 25 s. More nodes
+(#2100) need something for a node that disappears.
+
 ### Connect to it
 
 The ConfigMap `<release>-store-connection` has what a client in the cluster
@@ -368,9 +398,8 @@ recorder has no such variables and takes them in its configuration.
 The policy `<release>-store-policy` admits this release's SFU and recorder
 (the pods with the labels `app.kubernetes.io/instance: <release>` and
 `app.kubernetes.io/component: recorder`) to the data pods on 6379 and the
-sentinels on 26379, and the store's pods to each other. The SFU's own policy
-does not let it out to the sentinels yet: that is part of #1535. Traffic to the
-store is not encrypted.
+sentinels on 26379, and the store's pods to each other. Traffic to the store is
+not encrypted.
 
 ### How it behaves
 
@@ -472,8 +501,9 @@ ending every call and do it in a window with no calls. The old pod gets
 SIGTERM and waits for its participants for up to 18000 s. Whether existing
 media still reaches a pod that is terminating depends on the Service load
 balancer, and nobody has verified it. Changes to the Services or the
-network policy alone do not replace the pod, but they can cut media. No SFU
-state is persisted, so nothing needs to migrate back.
+network policy alone do not replace the pod, but they can cut media. Nothing
+needs to migrate back: what the SFU keeps in the store is only about its
+running calls.
 
 ### The shared release, managed by Flux
 
@@ -615,14 +645,14 @@ settings to match its active coturn endpoint before enabling calls.
 
 ### The store
 
-Nothing depends on the store until #1535, so it can be turned off at any time
-and no call notices. Once the SFU uses it, take the SFU off the store first,
-in a window with no calls: an SFU whose store is gone does not start.
+Each of these replaces the SFU pod, so use a window with no calls.
 
-- **Turn it off:** set `store.enabled: false`. The SFU pod stays. Going back to
-  a chart version before 0.6.0 also removes the store, but replaces the SFU
-  pod, as every change of the chart version does. The volumes stay in both
-  cases, and a store that is turned on again continues with the old data.
+- **Take the SFU off the store, and keep the store:** go back to chart 0.7.1.
+  The SFU then keeps its rooms in memory again. This is the quickest way out if
+  calls fail because of the store.
+- **Turn it off:** set `store.enabled: false`, which also takes the SFU off it.
+  Going back to a chart version before 0.6.0 does the same. The volumes stay in
+  both cases, and a store that is turned on again continues with the old data.
   Delete them if it should not:
 
   ```sh

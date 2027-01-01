@@ -83,8 +83,8 @@ spec:
       limits:
         cpu: "2"
         memory: 2Gi
-    # Nothing connects to the store before #1535. It covers a store restart,
-    # not the loss of the node.
+    # It covers a store restart, not the loss of the node. Charts before 0.8.0
+    # do not connect the SFU to it.
     store:
       enabled: true
       auth:

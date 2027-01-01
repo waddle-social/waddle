@@ -110,37 +110,6 @@ func TestLivekitStorePodsAreNotSFUPods(t *testing.T) {
 	}
 }
 
-// Nothing is connected to the store yet (#1535). Turning it on must not touch
-// the SFU: a new SFU pod ends every call.
-func TestLivekitStoreLeavesTheSFUAlone(t *testing.T) {
-	off, on := renderLivekitObjects(t), renderLivekitObjects(t, livekitStoreOn...)
-	for key := range off {
-		if strings.Contains(key, "store") {
-			t.Errorf("%s is rendered with the store off", key)
-		}
-		if !reflect.DeepEqual(off[key], on[key]) {
-			t.Errorf("turning the store on changes %s", key)
-		}
-	}
-	var added []string
-	for key := range on {
-		if _, ok := off[key]; !ok {
-			added = append(added, key)
-		}
-	}
-	slices.Sort(added)
-	scripts, _ := livekitStoreScripts(t, on)
-	want := []string{
-		"CiliumNetworkPolicy/tenant-a-store-policy",
-		scripts, "ConfigMap/tenant-a-store-connection",
-		"Service/tenant-a-store", "Service/tenant-a-store-sentinel",
-		"StatefulSet/tenant-a-store", "StatefulSet/tenant-a-store-sentinel",
-	}
-	if !slices.Equal(added, want) {
-		t.Errorf("the store adds %v, want %v", added, want)
-	}
-}
-
 func TestLivekitStoreResourcesMatchTheirSchemas(t *testing.T) {
 	validate := livekitSchemaValidator(t)
 	for key, object := range renderLivekitObjects(t, livekitStoreOn...) {

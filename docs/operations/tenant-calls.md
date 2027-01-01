@@ -776,21 +776,21 @@ Waddle and LiveKit mint TURN credentials with the same lifetime.
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.7.1**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.8.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.7.1 | Companion ticket |
+| Component | Version in 0.8.0 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.14.1 | included |
 | coturn | 4.19.2, off by default | #1447 |
-| SFU store (Valkey with Sentinel) | 9.2.2, off by default, not used by the SFU yet | #1534, #1535 |
+| SFU store (Valkey with Sentinel) | 9.2.2, off by default | #1534, #1535 |
 | Recorder (LiveKit Egress) | not included | #1564 |
 | Captioning worker | not included | #1524 |
 
-Each companion has its own `enabled` value once it is added. Leave
-`store.enabled` off until the SFU can use the store (#1535). Each SFU has its
-own store, never shared, and it protects against a store restart, not the loss
-of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
+Each companion has its own `enabled` value once it is added. With
+`store.enabled`, the SFU keeps its rooms in its own store, which is never shared.
+Calls do not need it: the recorder will. It protects against a store restart,
+not the loss of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
 
 Provide the cluster, DNS, certificates, Gateway/routes and R2 bucket
 separately. The chart installs a
@@ -858,7 +858,7 @@ coturn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.7.1 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.8.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
 Pass the values file on every upgrade too, or use `--reset-then-reuse-values`.

@@ -79,9 +79,6 @@ webhook:
 networkPolicy:
   enabled: true
   metricsNamespace: grafana-alloy
-  # A store with the same release instance and component=store in this
-  # namespace. Leave at zero when this SFU has no store.
-  storePort: 0
 
 livekit:
   port: 7880
@@ -184,7 +181,7 @@ affinity: {}
 
 # The SFU's store: a Valkey primary and replica, watched by 3 sentinels. It
 # serves this release's SFU and recorder only. It covers a store restart, not
-# the loss of a node. Nothing connects to it yet: see README.md.
+# the loss of a node. Turning it on or off replaces the SFU pod: see README.md.
 store:
   enabled: false
   image:
