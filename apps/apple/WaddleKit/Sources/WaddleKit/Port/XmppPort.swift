@@ -168,6 +168,9 @@ public protocol DirectoryPort: AnyObject, Sendable {
     /// Who may pin in the room, read from its disco#info, which every
     /// occupant can read. Nil when the room does not say.
     func fetchRoomPinPermission(of room: BareJID) async throws -> PinPermission?
+    /// Who waits before entering the room's call, read from its disco#info.
+    /// Nil when the room does not say.
+    func fetchRoomWaitingRoomLevel(of room: BareJID) async throws -> WaitingRoomLevel?
     /// Whether the server describes `room` to this account. It answers the
     /// same, false, for a room that does not exist and for one the account
     /// may not know of. Throws `PortError` when it could not say.

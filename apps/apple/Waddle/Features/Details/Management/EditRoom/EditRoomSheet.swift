@@ -1,7 +1,8 @@
 import SwiftUI
 import WaddleKit
 
-/// Edits a room's name, description and who can pin messages. The details
+/// Edits a room's name, description, who can pin messages and who waits
+/// before entering its call. The details
 /// header follows the directory, so a save only has to dismiss.
 struct EditRoomSheet: View {
     @Environment(SessionCoordinator.self) private var session
@@ -111,6 +112,28 @@ struct EditRoomForm: View {
                     .labelsHidden()
                 } header: {
                     FormSectionHeader("Who can pin messages")
+                }
+            }
+            if editor.settings?.waitingRoom != nil {
+                Section {
+                    Picker("Call waiting room", selection: $editor.waitingRoom) {
+                        ForEach(WaitingRoomLevel.allCases, id: \.self) { level in
+                            VStack(alignment: .leading, spacing: Theme.Spacing.xxs) {
+                                Text(level.title)
+                                Text(level.hint)
+                                    .huddleText(Theme.Typography.caption)
+                                    .foregroundStyle(Theme.Colors.fgMuted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .tag(WaitingRoomLevel?.some(level))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } header: {
+                    FormSectionHeader("Call waiting room")
+                } footer: {
+                    Text("Who waits for a moderator before entering a call here.")
                 }
             }
             if let error = editor.saveError {

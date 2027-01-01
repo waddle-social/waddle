@@ -248,6 +248,9 @@ struct RoomHostButtons: View {
         if offered.contains(.unlock) {
             Button("Unlock call") { perform(.unlock) }
         }
+        if offered.contains(.raiseWaitingRoom) {
+            Button("Raise waiting room…") { perform(.raiseWaitingRoom) }
+        }
     }
 }
 
@@ -256,6 +259,7 @@ private struct RoomHostActions: View {
     let call: GroupCall
     @State private var offered: Set<RoomHostCommand> = []
     @State private var removal: ExtensionCommandResult?
+    @State private var raise: ExtensionCommandResult?
     @State private var busy = false
     @State private var feedback: String?
     @State private var confirmsMute = false
@@ -301,6 +305,11 @@ private struct RoomHostActions: View {
             confirmsMute = false
             let previous = removal
             removal = nil
+            if let stage = raise {
+                // Another role: what the form offered is no longer ours.
+                raise = nil
+                _ = try? await session.finishRaise(in: call, stage: stage, level: nil)
+            }
             let commands = await session.roomHostCommands(for: call)
             guard !Task.isCancelled else { return }
             offered = commands
@@ -326,42 +335,90 @@ private struct RoomHostActions: View {
         } message: { _ in
             Text("They can still chat in this room and join future calls.")
         }
+        .confirmationDialog(
+            "Raise the waiting room", isPresented: Binding(
+                get: { raise != nil }, set: { if !$0 { raise = nil } }
+            ), titleVisibility: .visible, presenting: raise
+        ) { stage in
+            ForEach(stage.raiseChoices, id: \.self) { level in
+                Button(level.title) { finish(stage, raisingTo: level) }
+            }
+            Button("Cancel", role: .cancel) { finish(stage, raisingTo: nil) }
+        } message: { stage in
+            Text(
+                (["For this call only. It can’t be lowered again until the call ends."]
+                    + stage.raiseChoices.map { "\($0.title): \($0.hint)" }).joined(separator: "\n\n"))
+        }
+    }
+
+    private func finish(_ stage: ExtensionCommandResult, raisingTo level: WaitingRoomLevel?) {
+        run {
+            let result = try await session.finishRaise(in: call, stage: stage, level: level)
+            guard session.calls.state == .inGroup(call), let level else { return }
+            guard result.status == .completed else { throw PortError.rejected }
+            feedback = "Waiting room raised to \(level.title) for this call."
+            // The room may now offer only what is higher still, or nothing.
+            offered = await session.roomHostCommands(for: call)
+        }
     }
 
     private func perform(
         _ command: RoomHostCommand, stage: ExtensionCommandResult? = nil, choice: ExtensionFieldOption? = nil
     ) {
+        run {
+            let result: ExtensionCommandResult
+            if let stage {
+                result = try await session.finishRemoval(in: call, stage: stage, choice: choice)
+            } else {
+                result = try await session.startRoomHostCommand(command, in: call)
+            }
+            guard session.calls.state == .inGroup(call) else { return }
+            if command == .lock || command == .unlock {
+                offered = []
+                feedback = result.notes.first?.text ?? "Done"
+                offered = await session.roomHostCommands(for: call)
+            } else if command == .raiseWaitingRoom {
+                if offered.contains(.raiseWaitingRoom), !result.raiseChoices.isEmpty {
+                    raise = result
+                } else {
+                    _ = try? await session.finishRaise(in: call, stage: result, level: nil)
+                    // Otherwise our role changed meanwhile, and what is offered is being asked again.
+                    if result.raiseChoices.isEmpty { throw RaiseRefusal.notOffered }
+                }
+            } else if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
+                if offered.contains(.remove) {
+                    removal = result
+                } else {
+                    _ = try? await session.finishRemoval(in: call, stage: result, choice: nil)
+                }
+            } else if result.status != .canceled {
+                feedback = result.notes.first?.text ?? (result.status == .completed ? "Done" : "No one available to remove.")
+            }
+        }
+    }
+
+    /// One action at a time; a failure says why and asks again what is offered.
+    private func run(_ action: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
         feedback = nil
         busy = true
         Task {
             defer { busy = false }
             do {
-                let result: ExtensionCommandResult
-                if let stage {
-                    result = try await session.finishRemoval(in: call, stage: stage, choice: choice)
-                } else {
-                    result = try await session.startRoomHostCommand(command, in: call)
-                }
-                guard session.calls.state == .inGroup(call) else { return }
-                if command == .lock || command == .unlock {
-                    offered = []
-                    feedback = result.notes.first?.text ?? "Done"
-                    offered = await session.roomHostCommands(for: call)
-                } else if command == .remove, result.awaitsAction, !result.removalChoices.isEmpty {
-                    if offered.contains(.remove) {
-                        removal = result
-                    } else {
-                        _ = try? await session.finishRemoval(in: call, stage: result, choice: nil)
-                    }
-                } else if result.status != .canceled {
-                    feedback = result.notes.first?.text ?? (result.status == .completed ? "Done" : "No one available to remove.")
-                }
+                try await action()
             } catch {
                 offered = await session.roomHostCommands(for: call)
-                feedback = (error as? RoomHostRefusal)?.reason
-                    ?? "Couldn’t complete that action. Check your connection and moderator access."
+                feedback = Self.explanation(of: error)
             }
+        }
+    }
+
+    private static func explanation(of error: Error) -> String {
+        switch error {
+        case let refusal as RoomHostRefusal: refusal.reason
+        case RaiseRefusal.alreadyHigher: "Another moderator has raised it higher already."
+        case RaiseRefusal.notOffered: "The waiting room can’t be raised for this call any more."
+        default: "Couldn’t complete that action. Check your connection and moderator access."
         }
     }
 }

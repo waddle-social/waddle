@@ -30,13 +30,23 @@ extension FFIXmppPort {
         do {
             return try await body()
         } catch {
-            let isAnswer = WaitAnswer(rawValue: command.node) != nil
-            if isAnswer, case WaddleError.Stanza(condition: "item-not-found", text: _) = error { throw NotWaiting() }
-            if isAnswer || RoomHostCommand(rawValue: command.node) != nil, let refusal = Self.hostRefusal(error) {
-                throw refusal
-            }
-            throw FFIOutbound.portError(error)
+            throw Self.commandError(error, node: command.node)
         }
+    }
+
+    static func commandError(_ error: Error, node: String) -> Error {
+        let isAnswer = WaitAnswer(rawValue: node) != nil
+        let host = RoomHostCommand(rawValue: node)
+        if case let WaddleError.Stanza(condition: condition, text: _) = error {
+            switch condition {
+            case "item-not-found" where isAnswer: return NotWaiting()
+            case "item-not-found" where host == .raiseWaitingRoom: return RaiseRefusal.notOffered
+            case "not-acceptable" where host == .raiseWaitingRoom: return RaiseRefusal.alreadyHigher
+            default: break
+            }
+        }
+        if isAnswer || host != nil, let refusal = hostRefusal(error) { return refusal }
+        return FFIOutbound.portError(error)
     }
 
     func discoverExtensionCommands() async throws -> [ExtensionCommand] {

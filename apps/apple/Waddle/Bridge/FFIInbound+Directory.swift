@@ -22,7 +22,17 @@ extension FFIInbound {
     }
 
     static func roomSettings(_ config: WaddleRoomConfig) -> RoomSettings {
-        RoomSettings(name: config.name, summary: config.description, pinPermission: config.pinPermission.map(pinPermission))
+        RoomSettings(
+            name: config.name, summary: config.description, pinPermission: config.pinPermission.map(pinPermission),
+            waitingRoom: config.waitingRoom.map(waitingRoomLevel))
+    }
+
+    static func waitingRoomLevel(_ level: WaddleWaitingRoomLevel) -> WaitingRoomLevel {
+        switch level {
+        case .off: return .off
+        case .outsiders: return .outsiders
+        case .everyone: return .everyone
+        }
     }
 
     static func pinPermission(_ permission: WaddlePinPermission) -> PinPermission {

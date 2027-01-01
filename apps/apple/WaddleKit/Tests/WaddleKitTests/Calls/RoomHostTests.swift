@@ -135,6 +135,75 @@ struct RoomHostTests {
         #expect(port.submissions.count == 3)
     }
 
+    @Test func aRaiseSendsTheCallItsFormNamedAndOnlyALevelItOffered() async throws {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        session.calls.transition(.inGroup(call))
+        port.roomCommandNodes = ["urn:waddle:call:waiting-room:0"]
+        #expect(await session.roomHostCommands(for: call) == [.raiseWaitingRoom])
+        port.invokeResult = .success(.init(
+            status: .executing, sessionID: "s1", actions: [.complete, .cancel],
+            form: ExtensionCommandForm(title: nil, instructions: nil, fields: [
+                ExtensionCommandField(variable: "call", label: nil, type: .hidden, required: false, blocked: false, options: [], values: ["binding-1"]),
+                ExtensionCommandField(
+                    variable: "level", label: "Who waits", type: .listSingle, required: true, blocked: false,
+                    options: [.init(label: "Everyone", value: "everyone"), .init(label: "New", value: "unheard-of")], values: []),
+            ]), notes: []))
+        let stage = try await session.startRoomHostCommand(.raiseWaitingRoom, in: call)
+        #expect(stage.raiseChoices == [.everyone])
+        await #expect(throws: PortError.rejected) { try await session.finishRaise(in: call, stage: stage, level: .outsiders) }
+        #expect(port.submissions.isEmpty)
+        port.submitResult = .success(.init(status: .completed, sessionID: nil, actions: [], form: nil, notes: []))
+        _ = try await session.finishRaise(in: call, stage: stage, level: .everyone)
+        #expect(port.submissions.last?.action == .complete)
+        #expect(port.submissions.last?.values == [
+            ExtensionFormValue(variable: "call", values: ["binding-1"]), ExtensionFormValue(variable: "level", values: ["everyone"])
+        ])
+        _ = try await session.finishRaise(in: call, stage: stage, level: nil)
+        #expect(port.submissions.last?.action == .cancel)
+
+        // Another moderator was first: the form is given back, and the button is stale.
+        port.submitFailure = RaiseRefusal.alreadyHigher
+        let sent = port.submissions.count
+        await #expect(throws: RaiseRefusal.alreadyHigher) { try await session.finishRaise(in: call, stage: stage, level: .everyone) }
+        #expect(port.submissions.dropFirst(sent).map(\.action) == [.complete, .cancel])
+        port.roomCommandNodes = []
+        await #expect(throws: RaiseRefusal.notOffered) { try await session.startRoomHostCommand(.raiseWaitingRoom, in: call) }
+    }
+
+    /// The change is announced while the first question is still out.
+    @Test func aLevelChangedWhileItIsReadIsReadAgain() async {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        port.waitingRoomLevel = .outsiders
+        port.onWaitingRoomLevelRead = {
+            port.onWaitingRoomLevelRead = nil
+            port.waitingRoomLevel = .everyone
+            session.handle(.roomConfigurationChanged(groupRoom))
+            for _ in 0..<50 { await Task.yield() }
+        }
+        await session.readWaitingRoomLevel(of: groupRoom)
+        await eventually { session.waitingRoomLevels[groupRoom] == .everyone }
+        #expect(session.waitingRoomLevels == [groupRoom: .everyone])
+    }
+
+    @Test func theRoomsLevelIsReadAgainWhenItsConfigurationChanged() async {
+        let port = FakePort()
+        let session = SessionCoordinator(account: me, port: port)
+        session.status.connection = .online
+        port.waitingRoomLevel = .outsiders
+        session.handle(.roomConfigurationChanged(groupRoom))
+        #expect(session.waitingRoomLevels.isEmpty)
+        await session.readWaitingRoomLevel(of: groupRoom)
+        #expect(session.waitingRoomLevels == [groupRoom: .outsiders])
+        port.waitingRoomLevel = .everyone
+        session.handle(.roomConfigurationChanged(groupRoom))
+        await eventually { session.waitingRoomLevels[groupRoom] == .everyone }
+        #expect(session.waitingRoomLevels == [groupRoom: .everyone])
+    }
+
     @Test func lateRoomNoticesNeverCreateAConversationAndDoNotHidePeerMessages() {
         let session = SessionCoordinator(account: me, port: FakePort())
         session.directory.apply(Topology(spaces: [], channels: [Channel(roomJID: groupRoom, name: "general")]))
