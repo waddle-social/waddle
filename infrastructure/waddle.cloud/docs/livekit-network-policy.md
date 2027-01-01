@@ -20,12 +20,9 @@ relay range, metrics namespace and webhook destination.
   and kube-dns in `kube-system`. DNS rules allow traffic to resolved IPs.
   TLS checks the server name. Neither the path nor the HTTP method is a
   network policy boundary.
-- Set `networkPolicy.storePort` only when the SFU has a store. The default
-  of zero permits no store traffic. A positive value allows TCP in the
-  release namespace to pods labelled `app.kubernetes.io/component=store`
-  and `app.kubernetes.io/instance=<release>`. Leave it at zero for the chart's
-  own store (`store.enabled`): the SFU does not use it yet, and it also needs a
-  way to the sentinels (#1535). That store brings its own policy,
+- With `store.enabled`, the SFU may reach the data pods (6379) and the sentinels
+  (26379) of its own release's store, and the node may reach the SFU's metrics
+  port for its probes. The store brings its own policy,
   `<release>-store-policy`, described in the
   [chart README](../charts/livekit-sfu/README.md#connect-to-it).
 - Setting `coturn.enabled` requires `networkPolicy.enabled`. The chart adds

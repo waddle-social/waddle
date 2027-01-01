@@ -3,6 +3,7 @@ package cmd
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -172,7 +173,7 @@ func TestLivekitProductionPodsReadTheTurnSecret(t *testing.T) {
 }
 
 // The store's pods take two different passwords from one Secret, from keys that
-// no other service uses.
+// no other service uses. The SFU must read the same ones.
 func TestLivekitProductionStoreReadsItsOwnPasswords(t *testing.T) {
 	secret := livekitExternalSecret(t, "store-auth-external-secret.yaml")
 	password, sentinel := secret.source(t, "password"), secret.source(t, "sentinel-password")
@@ -180,6 +181,11 @@ func TestLivekitProductionStoreReadsItsOwnPasswords(t *testing.T) {
 		t.Fatalf("the data pods and the sentinels share the password %s", password)
 	}
 	objects := renderLivekitProduction(t)
+	for _, env := range livekitSFUContainer(t, objects, "livekit-sfu").Env {
+		if strings.HasPrefix(env.Name, "LIVEKIT_REDIS_") && env.ValueFrom.SecretKeyRef.Name != secret.Spec.Target.Name {
+			t.Errorf("the SFU reads %s from Secret %s", env.Name, env.ValueFrom.SecretKeyRef.Name)
+		}
+	}
 	for _, name := range []string{"livekit-sfu-store", "livekit-sfu-store-sentinel"} {
 		pods := livekitObject[appsv1.StatefulSet](t, objects, "StatefulSet/"+name)
 		for _, env := range pods.Spec.Template.Spec.Containers[0].Env {
