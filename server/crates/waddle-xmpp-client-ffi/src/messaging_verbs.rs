@@ -587,7 +587,9 @@ impl WaddleClient {
 // Check again between requests, before handing each one to the driver.
 impl<C: CommandDriver> CommandDriver for LiveSession<C> {
     async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
-        let mut send = std::pin::pin!(self.driver.send_iq(iq));
+        // Retirement also fences an IQ that is queued but not yet sent.
+        let retired = self.retired.subscribe();
+        let mut send = std::pin::pin!(self.driver.send_iq_unless_retired(iq, retired));
         std::future::poll_fn(|cx| {
             // The native driver may enqueue on any poll. Keep retirement
             // outside this synchronous handoff, including after backpressure.
@@ -638,30 +640,23 @@ pub(super) async fn publish_ordered_private_pep<C: CommandDriver>(
 /// tests drive the `_with` bodies they delegate to against a recording
 /// driver.
 ///
-/// The probe goes to the account's own bare JID, as XEP-0163 §6.1 (account
-/// owner service discovery) requires, and the account is the service that
-/// receives the publish. XEP-0223 §5 says the request MUST go to the server
-/// (its example is the domain); we deliberately follow XEP-0163 §6.1, so a
-/// server that advertises PEP only on the account is accepted and one that
-/// does so only on the domain is refused. Fails with `feature-not-implemented`
-/// when the account does not advertise both, and with the transport error
-/// when the probe fails. Nothing is cached, so a reconnect to another server
-/// is re-checked.
+/// The probe goes to the account's server, as XEP-0223 §5 requires. Fails
+/// with `feature-not-implemented` when the server does not advertise both,
+/// with `MalformedResponse` when its answer cannot be read, and with the
+/// transport error when the probe fails. Nothing is cached, so a reconnect to
+/// another server is re-checked.
 pub(crate) async fn publish_private_pep<C: CommandDriver>(
     driver: &C,
     account: &BareJid,
     iq: Element,
 ) -> Result<(), WaddleError> {
-    let probe =
-        match send_iq_with_timeout(driver, build_disco_info_iq(account.as_str(), None)).await {
-            Ok(reply) => parse_disco_info_result(&reply, account.as_str()).ok_or_else(|| {
-                WaddleError::Stanza {
-                    condition: "bad-request".to_owned(),
-                    text: Some("response could not be parsed".to_owned()),
-                }
-            }),
-            Err(e) => Err(client_error_to_waddle(&e)),
-        };
+    let server = account.domain().as_str();
+    let probe = send_iq_with_timeout(driver, build_disco_info_iq(server, None))
+        .await
+        .map_err(|e| client_error_to_waddle(&e))
+        .and_then(|reply| {
+            parse_disco_info_result(&reply, server).ok_or(WaddleError::MalformedResponse)
+        });
     publish_options_gate(probe)?;
     send_iq_with_timeout(driver, iq)
         .await
@@ -693,7 +688,7 @@ pub(crate) mod publish_options_gate_tests {
 
     fn info(features: &[&str]) -> DiscoInfoResult {
         DiscoInfoResult {
-            jid: "alice@example.com".to_owned(),
+            jid: "example.com".to_owned(),
             node: None,
             identities: vec![waddle_xmpp_client::DiscoIdentity {
                 category: "pubsub".to_owned(),
@@ -815,12 +810,13 @@ pub(crate) mod publish_options_gate_tests {
         "alice@example.com".parse().unwrap()
     }
 
-    /// The probe goes to the account, as a disco#info `get`, before the
-    /// publish; returns the IQs in the order sent.
-    pub(crate) fn assert_probed_account_then_published(sent: &[Element], node: &str) {
+    /// The probe goes to the account's server, as a disco#info `get`, before
+    /// the publish.
+    pub(crate) fn assert_probed_server_then_published(sent: &[Element], node: &str) {
         assert_eq!(sent.len(), 2, "one probe, one publish");
         assert_eq!(sent[0].attr("type"), Some("get"));
-        assert_eq!(sent[0].attr("to"), Some("alice@example.com"));
+        // XEP-0223 §5: the account owner's server, not the account.
+        assert_eq!(sent[0].attr("to"), Some("example.com"));
         assert!(sent[0].get_child("query", DISCO_INFO_NS).is_some());
         assert_eq!(sent[1].attr("type"), Some("set"));
         let pubsub = sent[1]
@@ -837,7 +833,7 @@ pub(crate) mod publish_options_gate_tests {
     }
 
     #[tokio::test]
-    async fn a_publish_asks_the_account_first_and_is_sent_where_supported() {
+    async fn a_publish_asks_the_server_first_and_is_sent_where_supported() {
         let driver = RecordingDriver::new(Some(supporting_probe()));
         let publish = waddle_xmpp_client::story_reads::build_story_reads_publish_iq(
             "p1",
@@ -848,7 +844,7 @@ pub(crate) mod publish_options_gate_tests {
             .await
             .expect("published");
 
-        assert_probed_account_then_published(
+        assert_probed_server_then_published(
             &driver.sent(),
             waddle_xmpp_core::waddle_story_reads::PEP_NODE_WADDLE_STORY_READS,
         );
@@ -877,5 +873,26 @@ pub(crate) mod publish_options_gate_tests {
 
         assert_eq!(result, Err(WaddleError::NotConnected));
         assert_eq!(driver.sent().len(), 1, "only the probe was sent");
+    }
+
+    /// Answers every IQ with a result that has no payload.
+    struct EmptyReplies(std::sync::atomic::AtomicUsize);
+
+    impl CommandDriver for EmptyReplies {
+        async fn send_iq(&self, _iq: Element) -> ClientResult<Element> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(Element::builder("iq", "jabber:client").build())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_probe_reply_is_not_reported_as_a_refusal() {
+        let driver = EmptyReplies(0.into());
+        let publish = Element::builder("iq", "jabber:client").build();
+
+        let result = publish_private_pep(&driver, &account(), publish).await;
+
+        assert_eq!(result, Err(WaddleError::MalformedResponse));
+        assert_eq!(driver.0.into_inner(), 1, "only the probe was sent");
     }
 }

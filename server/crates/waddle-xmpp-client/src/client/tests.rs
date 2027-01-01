@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 
 use futures::future::BoxFuture;
 use jid::{BareJid, FullJid};
@@ -23,6 +24,7 @@ use crate::command::XmppCommand;
 use crate::config::{AccessToken, ClientResource, OAuthBearerConfig, WebSocketConfig};
 use crate::error::ClientError;
 use crate::event::{ClientEvent, LifecycleEvent, MessageDeliveryEvent};
+use crate::push::CommandDriver;
 use crate::state::StreamId;
 use crate::state::{SessionBinding, SessionPhase, SessionSnapshot};
 use crate::stream_management::{SmResumeState, NS_SM};
@@ -145,7 +147,7 @@ async fn driver_resolves_iq_result_to_oneshot() {
     ));
 
     let (iq_tx, iq_rx) = oneshot::channel();
-    task.pending_iqs.insert("req-1".to_string(), iq_tx);
+    task.pending_iqs.insert("req-1".to_string(), iq_tx.into());
 
     let result_el = Element::builder("iq", crate::NS_CLIENT)
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "result")
@@ -171,7 +173,7 @@ async fn driver_resolves_iq_error_to_oneshot() {
     ));
 
     let (iq_tx, iq_rx) = oneshot::channel();
-    task.pending_iqs.insert("req-1".to_string(), iq_tx);
+    task.pending_iqs.insert("req-1".to_string(), iq_tx.into());
 
     let error_el = Element::builder("iq", crate::NS_CLIENT)
         .attr(minidom::rxml::xml_ncname!("type").to_owned(), "error")
@@ -227,7 +229,7 @@ async fn driver_cancels_unreplayable_iq_after_fresh_stream_fallback() {
     ));
     let (iq_tx, iq_rx) = oneshot::channel();
     task.pending_iqs
-        .insert("unreplayable-iq".to_string(), iq_tx);
+        .insert("unreplayable-iq".to_string(), iq_tx.into());
 
     task.dispatch_client_event(ClientEvent::IqCancelled {
         stanza_id: StanzaId::try_new("unreplayable-iq").unwrap(),
@@ -309,7 +311,7 @@ async fn xep0191_driver_acknowledges_and_broadcasts_only_the_trusted_push() {
     assert!(
         task.handle_command(XmppCommand::SendIq {
             stanza: Element::from(build_block_list_iq("list-1")),
-            responder,
+            responder: responder.into(),
         })
         .await
     );
@@ -768,6 +770,93 @@ async fn driver_cleans_up_failed_connects() {
 
     let error = driver.connect().await.unwrap_err();
     assert!(matches!(error, ClientError::TransportClosed));
+}
+
+// ── writes of a retired session ───────────────────────────────────────────
+
+fn publish_iq(id: &str) -> Element {
+    Element::builder("iq", crate::NS_CLIENT)
+        .attr(minidom::rxml::xml_ncname!("type").to_owned(), "set")
+        .attr(minidom::rxml::xml_ncname!("id").to_owned(), id)
+        .build()
+}
+
+async fn drive_task_to_ready(task: &mut DriverTask) {
+    let open = TransportMessage::Open(StreamOpen::from_server(
+        "waddle.example".parse().expect("valid server JID"),
+    ));
+    task.runtime.queue_request(ClientRequest::Connect).unwrap();
+    task.apply_transport_event(TransportEvent::StateChanged(TransportState::Open))
+        .await;
+    for message in [
+        open.clone(),
+        TransportMessage::Element(pre_auth_features()),
+        TransportMessage::Element(Element::builder("success", NS_SASL).build()),
+        open,
+        TransportMessage::Element(post_auth_features()),
+        TransportMessage::Element(bind_result("bind-1")),
+    ] {
+        assert!(
+            task.apply_transport_event(TransportEvent::MessageReceived(message))
+                .await
+        );
+    }
+    assert_eq!(task.runtime.snapshot().client_state(), ClientState::Ready);
+}
+
+/// Queue one IQ under a fence, retire the session or not, and let the driver
+/// take the IQ while the caller has not run since. Returns whether it was sent.
+async fn sends_queued_iq(ready_first: bool, retire: bool) -> bool {
+    let shared = MockTransportShared::default();
+    let (mut task, commands, _events) =
+        make_driver_task(MockTransport::new(vec![], vec![], shared.clone()));
+    let handle = ClientHandle::from_parts(commands, task.events.clone(), task.state.clone());
+    let retired = watch::Sender::new(false);
+    if ready_first {
+        drive_task_to_ready(&mut task).await;
+    }
+    // Through the trait, whose default does not fence.
+    let mut write = Box::pin(CommandDriver::send_iq_unless_retired(
+        &handle,
+        publish_iq("write-1"),
+        retired.subscribe(),
+    ));
+    assert!(futures::poll!(write.as_mut()).is_pending());
+
+    let command = task.commands.try_recv().expect("the IQ is queued");
+    if ready_first {
+        retired.send_replace(retire);
+        assert!(task.handle_command(command).await);
+    } else {
+        // Before the session is up the driver holds the IQ back itself.
+        assert!(task.handle_command(command).await);
+        retired.send_replace(retire);
+        drive_task_to_ready(&mut task).await;
+    }
+
+    let sent = shared
+        .sent_messages()
+        .iter()
+        .any(|message| transport_message_id(message) == Some("write-1"));
+    // The driver answers a dropped IQ at once; the caller does not time out.
+    let answer = futures::poll!(write.as_mut());
+    assert_eq!(
+        matches!(answer, Poll::Ready(Err(ClientError::Disconnected))),
+        !sent
+    );
+    sent
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn driver_sends_no_queued_iq_of_a_retired_session() {
+    assert!(sends_queued_iq(true, false).await, "live: sent");
+    assert!(!sends_queued_iq(true, true).await, "retired: dropped");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn driver_sends_no_deferred_iq_of_a_retired_session() {
+    assert!(sends_queued_iq(false, false).await, "live: flushed");
+    assert!(!sends_queued_iq(false, true).await, "retired: dropped");
 }
 
 // ── mock transport infrastructure ─────────────────────────────────────────

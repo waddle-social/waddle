@@ -210,8 +210,9 @@ impl<C> LiveSession<C> {
 
 type SessionSlot<C> = Mutex<Option<Arc<LiveSession<C>>>>;
 
-/// Cancel queued and pending writes before a new session can take their place.
-/// A request already accepted by the transport cannot be recalled.
+/// Cancel queued and pending writes before a new session can take their place,
+/// those already in the old driver's queue included. A request already
+/// accepted by the transport cannot be recalled.
 async fn replace_session<C>(
     slot: &SessionSlot<C>,
     next: Option<Arc<LiveSession<C>>>,

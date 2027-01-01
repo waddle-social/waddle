@@ -66,7 +66,7 @@ pub use call_lifecycle::CallLifecycleExt;
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
 pub use client::{ClientDriver, ClientHandle, XmppClient};
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-pub use command::XmppCommand;
+pub use command::{IqResponder, XmppCommand};
 pub use config::{
     AccessToken, AuthenticationConfig, ClientConfig, ClientResource, OAuthBearerConfig,
     SessionConfig, StreamManagementConfig, WebSocketConfig,

@@ -6,7 +6,7 @@ use minidom::Element;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{self, Duration, Instant, MissedTickBehavior};
 
-use crate::command::XmppCommand;
+use crate::command::{IqResponder, XmppCommand};
 use crate::config::ClientConfig;
 use crate::display_names::DisplayNameDirectory;
 use crate::error::{parse_stanza_error, ClientError, ClientResult};
@@ -105,15 +105,41 @@ impl ClientHandle {
         stanza: Element,
         timeout: Duration,
     ) -> ClientResult<Element> {
-        let (tx, rx) = oneshot::channel();
+        let (reply, answer) = oneshot::channel();
+        self.request(stanza, reply.into(), answer, timeout).await
+    }
+
+    /// Like [`Self::send_iq`], but for a session that can be replaced: once
+    /// `retired` is true the driver drops the IQ instead of sending it, also
+    /// when it was already queued and this future has not run since. An IQ
+    /// the transport has already taken cannot be recalled.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::send_iq`]; an IQ dropped by the driver is `ClientError::Disconnected`.
+    pub async fn send_iq_unless_retired(
+        &self,
+        stanza: Element,
+        retired: watch::Receiver<bool>,
+    ) -> ClientResult<Element> {
+        let (reply, answer) = oneshot::channel();
+        let responder = IqResponder::unless_retired(reply, retired);
+        self.request(stanza, responder, answer, Self::DEFAULT_IQ_TIMEOUT)
+            .await
+    }
+
+    async fn request(
+        &self,
+        stanza: Element,
+        responder: IqResponder,
+        answer: oneshot::Receiver<ClientResult<Element>>,
+        timeout: Duration,
+    ) -> ClientResult<Element> {
         self.commands
-            .send(XmppCommand::SendIq {
-                stanza,
-                responder: tx,
-            })
+            .send(XmppCommand::SendIq { stanza, responder })
             .await
             .map_err(|_| ClientError::Disconnected)?;
-        match time::timeout(timeout, rx).await {
+        match time::timeout(timeout, answer).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ClientError::Disconnected),
             Err(_) => Err(ClientError::IqTimeout { timeout }),
@@ -305,7 +331,7 @@ struct DriverTask {
     commands: mpsc::Receiver<XmppCommand>,
     events: broadcast::Sender<ClientEvent>,
     state: watch::Sender<SessionSnapshot>,
-    pending_iqs: HashMap<String, oneshot::Sender<ClientResult<Element>>>,
+    pending_iqs: HashMap<String, IqResponder>,
     deferred_commands: VecDeque<DeferredXmppCommand>,
     /// Set on [`XmppCommand::Disconnect`]. XEP-0198 forbids resuming
     /// across a clean close, so the snapshot publisher pins the
@@ -321,7 +347,7 @@ enum DeferredXmppCommand {
     SendStanza(Element),
     SendIq {
         stanza: Element,
-        responder: oneshot::Sender<ClientResult<Element>>,
+        responder: IqResponder,
     },
 }
 
@@ -454,11 +480,7 @@ impl DriverTask {
         true
     }
 
-    async fn send_iq_command(
-        &mut self,
-        stanza: Element,
-        responder: oneshot::Sender<ClientResult<Element>>,
-    ) -> bool {
+    async fn send_iq_command(&mut self, stanza: Element, responder: IqResponder) -> bool {
         if responder.is_closed() {
             return true;
         }

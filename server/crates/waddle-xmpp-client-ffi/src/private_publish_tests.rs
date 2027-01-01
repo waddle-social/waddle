@@ -1,6 +1,6 @@
 //! The status preference and story reads are private PEP data: the body each
-//! public verb delegates to must probe the account for publish-options before it publishes,
-//! and publish nothing where the probe says no.
+//! public verb delegates to must probe the account's server for publish-options before it
+//! publishes, and publish nothing where the probe says no.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::task::{Context, Waker};
 
 use minidom::Element;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{watch, Mutex, Semaphore};
 use tokio::time::{timeout, Instant};
 use waddle_xmpp_client::push::CommandDriver;
 use waddle_xmpp_client::story_reads::build_story_reads_publish_iq;
@@ -16,7 +16,7 @@ use waddle_xmpp_client::ClientResult;
 use waddle_xmpp_core::waddle_story_reads::StoryReads;
 
 use crate::messaging_verbs::publish_options_gate_tests::{
-    account, assert_probed_account_then_published, supporting_probe, unsupporting_probe,
+    account, assert_probed_server_then_published, supporting_probe, unsupporting_probe,
     RecordingDriver,
 };
 use crate::messaging_verbs::IQ_TIMEOUT;
@@ -25,14 +25,14 @@ use crate::stories::{publish_story_reads_with, story_reads_from_ffi, WaddleStory
 use crate::{replace_session, LiveSession, WaddleError};
 
 #[tokio::test]
-async fn the_status_preference_is_published_after_probing_the_account() {
+async fn the_status_preference_is_published_after_probing_the_server() {
     let session = LiveSession::new(RecordingDriver::new(Some(supporting_probe())));
 
     publish_status_preference_with(&session, &account(), WaddleStatusPreference::Automatic)
         .await
         .expect("published");
 
-    assert_probed_account_then_published(
+    assert_probed_server_then_published(
         &session.driver.sent(),
         waddle_xmpp_core::waddle_status_preference::PEP_NODE_WADDLE_STATUS_PREFERENCE,
     );
@@ -51,14 +51,14 @@ async fn the_status_preference_is_not_published_without_publish_options() {
 }
 
 #[tokio::test]
-async fn story_reads_are_published_after_probing_the_account() {
+async fn story_reads_are_published_after_probing_the_server() {
     let session = LiveSession::new(RecordingDriver::new(Some(supporting_probe())));
 
     publish_story_reads_with(&session, &account(), &StoryReads::default())
         .await
         .expect("published");
 
-    assert_probed_account_then_published(
+    assert_probed_server_then_published(
         &session.driver.sent(),
         waddle_xmpp_core::waddle_story_reads::PEP_NODE_WADDLE_STORY_READS,
     );
@@ -391,4 +391,51 @@ async fn replacement_cancels_a_publish_still_waiting_for_capacity() {
     assert_eq!(write.await, Err(WaddleError::NotConnected));
     assert_eq!(old.driver.recording.sent().len(), 1, "old set never queued");
     assert_eq!(new.driver.recording.sent().len(), 2);
+}
+
+/// Queues a publish as the native handle does, and keeps the fence it came with.
+struct QueuedPublish {
+    recording: RecordingDriver,
+    fence: std::sync::Mutex<Option<watch::Receiver<bool>>>,
+}
+
+impl CommandDriver for QueuedPublish {
+    async fn send_iq(&self, iq: Element) -> ClientResult<Element> {
+        self.recording.send_iq(iq).await
+    }
+
+    async fn send_iq_unless_retired(
+        &self,
+        iq: Element,
+        retired: watch::Receiver<bool>,
+    ) -> ClientResult<Element> {
+        if iq.attr("type") == Some("set") {
+            *self.fence.lock().expect("fence") = Some(retired);
+            std::future::pending::<()>().await;
+        }
+        self.recording.send_iq(iq).await
+    }
+}
+
+/// The caller may run late after a replacement, so a queued publish must
+/// carry the retirement itself.
+#[tokio::test(start_paused = true)]
+async fn replacement_fences_a_queued_publish_before_its_caller_runs() {
+    let old = Arc::new(LiveSession::new(QueuedPublish {
+        recording: RecordingDriver::new(Some(supporting_probe())),
+        fence: std::sync::Mutex::default(),
+    }));
+    let current = Mutex::new(Some(Arc::clone(&old)));
+    let account = account();
+    let reads = seen(&["a"]);
+    let mut write = Box::pin(publish_story_reads_with(&old, &account, &reads));
+    pending(write.as_mut());
+    let fence = old.driver.fence.lock().expect("fence").clone();
+    let fence = fence.expect("the publish was queued with a fence");
+    assert!(!*fence.borrow());
+
+    replace_session(&current, None).await;
+
+    assert!(*fence.borrow(), "fenced while the caller has not run");
+    assert_eq!(write.await, Err(WaddleError::NotConnected));
 }
