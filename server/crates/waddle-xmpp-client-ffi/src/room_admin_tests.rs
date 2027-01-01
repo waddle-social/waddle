@@ -246,6 +246,29 @@ mod xep0045_owner {
         );
     }
 
+    #[test]
+    fn the_waiting_room_level_crosses_both_ways() {
+        use crate::WaddleWaitingRoomLevel;
+        use waddle_xmpp_client::xep::xep0045_owner::FIELD_WAITING_ROOM;
+        for (wire, level) in [
+            ("off", WaddleWaitingRoomLevel::Off),
+            ("outsiders", WaddleWaitingRoomLevel::Outsiders),
+            ("everyone", WaddleWaitingRoomLevel::Everyone),
+        ] {
+            let config = room_config_from_form(&form(vec![(FIELD_WAITING_ROOM, wire)]));
+            assert_eq!(config.waiting_room, Some(level));
+            let patch = patch_from_ffi(WaddleRoomConfigPatch {
+                waiting_room: Some(level),
+                ..WaddleRoomConfigPatch::default()
+            });
+            assert_eq!(
+                patch.waiting_room.map(|level| level.as_form_value()),
+                Some(wire)
+            );
+        }
+        assert_eq!(room_config_from_form(&form(vec![])).waiting_room, None);
+    }
+
     #[tokio::test]
     async fn fetch_room_config_requires_connection() {
         let client = offline_client();

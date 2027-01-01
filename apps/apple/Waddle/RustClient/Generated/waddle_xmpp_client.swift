@@ -686,6 +686,34 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func rsvpCommunityEvent(communityJid: String, uid: String, selfJid: String, status: WaddleEventParticipation) async throws
 
     /**
+     * Ask to be let into the call of `room_jid`, after a join failed with
+     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * to this device. A refused knock is a [`WaddleError::Stanza`] whose
+     * condition says why: `item-not-found` (no live call), `not-allowed`
+     * (turned away too often), `forbidden` (locked or removed, see the
+     * text), `policy-violation` (asked too often), `resource-constraint`
+     * (too many waiting) or `service-unavailable` (try again).
+     *
+     * To bring a wait to this connection after a reconnect, read
+     * [`Self::knock_status`] first and knock only while it says `Waiting`
+     * and the person has not cancelled: otherwise this would be a new knock.
+     * Any refusal of that second knock but `item-not-found` leaves the wait
+     * standing, as while the call is locked: read it again later.
+     */
+    func knock(roomJid: String) async throws  -> WaddleKnockStatus
+
+    /**
+     * Where our knock on the call of `room_jid` stands, without knocking.
+     */
+    func knockStatus(roomJid: String) async throws  -> WaddleKnockStatus
+
+    /**
+     * Stop waiting for the call of `room_jid`, on every device of the
+     * account.
+     */
+    func withdrawKnock(roomJid: String) async throws
+
+    /**
      * Submit one report, with a bounded wait and no retry on any outcome.
      * The caller must invoke this at most once for each report, even after failure.
      */
@@ -1054,6 +1082,13 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
     func roomPinPermission(roomJid: String) async throws  -> WaddlePinPermission?
 
     /**
+     * Who waits before joining the calls of `room_jid`, from the same
+     * disco#info, which everybody in the room can read. `Ok(None)`: the
+     * room did not say.
+     */
+    func roomWaitingRoomLevel(roomJid: String) async throws  -> WaddleWaitingRoomLevel?
+
+    /**
      * Full-text search of the account's personal archive, filtered to a
      * 1:1 peer via the standard `with` field. Returns the newest matching
      * page first; an empty page plus an `Error` event on failure,
@@ -1223,6 +1258,7 @@ public protocol WaddleClientProtocol: AnyObject, Sendable {
      * same-room retry is ignorable without changing room semantics).
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
+     * [`WaddleError::KnockRequired`]: the call's waiting room holds us.
      */
     func sendMujiSessionInitiate(roomJid: String, mixerJid: String, initiatorFullJid: String, sid: String, video: Bool) async throws
 
@@ -2068,6 +2104,79 @@ open func rsvpCommunityEvent(communityJid: String, uid: String, selfJid: String,
                 uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_rsvp_community_event(
                     self.uniffiCloneHandle(),
                     FfiConverterString.lower(communityJid),FfiConverterString.lower(uid),FfiConverterString.lower(selfJid),FfiConverterTypeWaddleEventParticipation_lower(status)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_void,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Ask to be let into the call of `room_jid`, after a join failed with
+     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * to this device. A refused knock is a [`WaddleError::Stanza`] whose
+     * condition says why: `item-not-found` (no live call), `not-allowed`
+     * (turned away too often), `forbidden` (locked or removed, see the
+     * text), `policy-violation` (asked too often), `resource-constraint`
+     * (too many waiting) or `service-unavailable` (try again).
+     *
+     * To bring a wait to this connection after a reconnect, read
+     * [`Self::knock_status`] first and knock only while it says `Waiting`
+     * and the person has not cancelled: otherwise this would be a new knock.
+     * Any refusal of that second knock but `item-not-found` leaves the wait
+     * standing, as while the call is locked: read it again later.
+     */
+open func knock(roomJid: String)async throws  -> WaddleKnockStatus  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_knock(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleKnockStatus_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Where our knock on the call of `room_jid` stands, without knocking.
+     */
+open func knockStatus(roomJid: String)async throws  -> WaddleKnockStatus  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_knock_status(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWaddleKnockStatus_lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
+     * Stop waiting for the call of `room_jid`, on every device of the
+     * account.
+     */
+open func withdrawKnock(roomJid: String)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_withdraw_knock(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
                 )
             },
             pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_void,
@@ -3373,6 +3482,28 @@ open func roomPinPermission(roomJid: String)async throws  -> WaddlePinPermission
 }
 
     /**
+     * Who waits before joining the calls of `room_jid`, from the same
+     * disco#info, which everybody in the room can read. `Ok(None)`: the
+     * room did not say.
+     */
+open func roomWaitingRoomLevel(roomJid: String)async throws  -> WaddleWaitingRoomLevel?  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_waiting_room_level(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(roomJid)
+                )
+            },
+            pollFunc: ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterOptionTypeWaddleWaitingRoomLevel.lift,
+            errorHandler: FfiConverterTypeWaddleError_lift
+        )
+}
+
+    /**
      * Full-text search of the account's personal archive, filtered to a
      * 1:1 peer via the standard `with` field. Returns the newest matching
      * page first; an empty page plus an `Error` event on failure,
@@ -3905,6 +4036,7 @@ open func inviteToRoom(roomJid: String, inviteeJid: String, reason: String?)asyn
      * same-room retry is ignorable without changing room semantics).
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
+     * [`WaddleError::KnockRequired`]: the call's waiting room holds us.
      */
 open func sendMujiSessionInitiate(roomJid: String, mixerJid: String, initiatorFullJid: String, sid: String, video: Bool)async throws   {
     return
@@ -8755,14 +8887,22 @@ public struct WaddleCallNotice: Equatable, Hashable {
     public var actor: String?
     public var initiator: BareJid?
     public var sid: InCallSessionId?
+    /**
+     * Who waits to join the room's call (`knock-waiting`, `knock-closed`).
+     */
+    public var account: BareJid?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(code: NoticeCode, actor: String?, initiator: BareJid?, sid: InCallSessionId?) {
+    public init(code: NoticeCode, actor: String?, initiator: BareJid?, sid: InCallSessionId?,
+        /**
+         * Who waits to join the room's call (`knock-waiting`, `knock-closed`).
+         */account: BareJid? = nil) {
         self.code = code
         self.actor = actor
         self.initiator = initiator
         self.sid = sid
+        self.account = account
     }
 
 
@@ -8784,7 +8924,8 @@ public struct FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer {
                 code: FfiConverterTypeNoticeCode.read(from: &buf),
                 actor: FfiConverterOptionString.read(from: &buf),
                 initiator: FfiConverterOptionTypeBareJid.read(from: &buf),
-                sid: FfiConverterOptionTypeInCallSessionId.read(from: &buf)
+                sid: FfiConverterOptionTypeInCallSessionId.read(from: &buf),
+                account: FfiConverterOptionTypeBareJid.read(from: &buf)
         )
     }
 
@@ -8793,6 +8934,7 @@ public struct FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.actor, into: &buf)
         FfiConverterOptionTypeBareJid.write(value.initiator, into: &buf)
         FfiConverterOptionTypeInCallSessionId.write(value.sid, into: &buf)
+        FfiConverterOptionTypeBareJid.write(value.account, into: &buf)
     }
 }
 
@@ -14493,6 +14635,11 @@ public struct WaddleRoomConfig: Equatable, Hashable {
      * never reported.
      */
     public var passwordProtected: Bool?
+    /**
+     * Who waits before joining the room's calls. `None`: this room cannot
+     * store a level, so offer no choice.
+     */
+    public var waitingRoom: WaddleWaitingRoomLevel?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -14505,7 +14652,11 @@ public struct WaddleRoomConfig: Equatable, Hashable {
          * Whether a password is required to enter the room
          * (`muc#roomconfig_passwordprotectedroom`). The password itself is
          * never reported.
-         */passwordProtected: Bool? = nil) {
+         */passwordProtected: Bool? = nil,
+        /**
+         * Who waits before joining the room's calls. `None`: this room cannot
+         * store a level, so offer no choice.
+         */waitingRoom: WaddleWaitingRoomLevel? = nil) {
         self.name = name
         self.description = description
         self.membersOnly = membersOnly
@@ -14514,6 +14665,7 @@ public struct WaddleRoomConfig: Equatable, Hashable {
         self.forum = forum
         self.pinPermission = pinPermission
         self.passwordProtected = passwordProtected
+        self.waitingRoom = waitingRoom
     }
 
 
@@ -14539,7 +14691,8 @@ public struct FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer {
                 moderated: FfiConverterOptionBool.read(from: &buf),
                 forum: FfiConverterOptionBool.read(from: &buf),
                 pinPermission: FfiConverterOptionTypeWaddlePinPermission.read(from: &buf),
-                passwordProtected: FfiConverterOptionBool.read(from: &buf)
+                passwordProtected: FfiConverterOptionBool.read(from: &buf),
+                waitingRoom: FfiConverterOptionTypeWaddleWaitingRoomLevel.read(from: &buf)
         )
     }
 
@@ -14552,6 +14705,7 @@ public struct FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer {
         FfiConverterOptionBool.write(value.forum, into: &buf)
         FfiConverterOptionTypeWaddlePinPermission.write(value.pinPermission, into: &buf)
         FfiConverterOptionBool.write(value.passwordProtected, into: &buf)
+        FfiConverterOptionTypeWaddleWaitingRoomLevel.write(value.waitingRoom, into: &buf)
     }
 }
 
@@ -14588,10 +14742,17 @@ public struct WaddleRoomConfigPatch: Equatable, Hashable {
     public var forum: Bool?
     public var pinPermission: WaddlePinPermission?
     public var password: String?
+    /**
+     * Left out of the submission where the room does not offer the level.
+     */
+    public var waitingRoom: WaddleWaitingRoomLevel?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(membersOnly: Bool?, publicRoom: Bool?, persistentRoom: Bool?, name: String?, description: String?, forum: Bool?, pinPermission: WaddlePinPermission?, password: String? = nil) {
+    public init(membersOnly: Bool?, publicRoom: Bool?, persistentRoom: Bool?, name: String?, description: String?, forum: Bool?, pinPermission: WaddlePinPermission?, password: String? = nil,
+        /**
+         * Left out of the submission where the room does not offer the level.
+         */waitingRoom: WaddleWaitingRoomLevel? = nil) {
         self.membersOnly = membersOnly
         self.publicRoom = publicRoom
         self.persistentRoom = persistentRoom
@@ -14600,6 +14761,7 @@ public struct WaddleRoomConfigPatch: Equatable, Hashable {
         self.forum = forum
         self.pinPermission = pinPermission
         self.password = password
+        self.waitingRoom = waitingRoom
     }
 
 
@@ -14625,7 +14787,8 @@ public struct FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer {
                 description: FfiConverterOptionString.read(from: &buf),
                 forum: FfiConverterOptionBool.read(from: &buf),
                 pinPermission: FfiConverterOptionTypeWaddlePinPermission.read(from: &buf),
-                password: FfiConverterOptionString.read(from: &buf)
+                password: FfiConverterOptionString.read(from: &buf),
+                waitingRoom: FfiConverterOptionTypeWaddleWaitingRoomLevel.read(from: &buf)
         )
     }
 
@@ -14638,6 +14801,7 @@ public struct FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer {
         FfiConverterOptionBool.write(value.forum, into: &buf)
         FfiConverterOptionTypeWaddlePinPermission.write(value.pinPermission, into: &buf)
         FfiConverterOptionString.write(value.password, into: &buf)
+        FfiConverterOptionTypeWaddleWaitingRoomLevel.write(value.waitingRoom, into: &buf)
     }
 }
 
@@ -18787,6 +18951,13 @@ public enum WaddleError: Swift.Error, Equatable, Hashable, Foundation.LocalizedE
     case Stanza(condition: String, text: String?
     )
     /**
+     * The room's call holds us until a moderator lets us in: knock
+     * ([`crate::WaddleClient::knock`]). `text` is the explanation for
+     * somebody whose app cannot knock.
+     */
+    case KnockRequired(text: String?
+    )
+    /**
      * The server answered success but the payload did not match the
      * expected typed shape (server-side bug or schema drift).
      */
@@ -18842,10 +19013,13 @@ public struct FfiConverterTypeWaddleError: FfiConverterRustBuffer {
             condition: try FfiConverterString.read(from: &buf),
             text: try FfiConverterOptionString.read(from: &buf)
             )
-        case 6: return .MalformedResponse
-        case 7: return .Transport
-        case 8: return .Timeout
-        case 9: return .UntrustedReply
+        case 6: return .KnockRequired(
+            text: try FfiConverterOptionString.read(from: &buf)
+            )
+        case 7: return .MalformedResponse
+        case 8: return .Transport
+        case 9: return .Timeout
+        case 10: return .UntrustedReply
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -18880,20 +19054,25 @@ public struct FfiConverterTypeWaddleError: FfiConverterRustBuffer {
             FfiConverterOptionString.write(text, into: &buf)
 
 
-        case .MalformedResponse:
+        case let .KnockRequired(text):
             writeInt(&buf, Int32(6))
+            FfiConverterOptionString.write(text, into: &buf)
 
 
-        case .Transport:
+        case .MalformedResponse:
             writeInt(&buf, Int32(7))
 
 
-        case .Timeout:
+        case .Transport:
             writeInt(&buf, Int32(8))
 
 
-        case .UntrustedReply:
+        case .Timeout:
             writeInt(&buf, Int32(9))
+
+
+        case .UntrustedReply:
+            writeInt(&buf, Int32(10))
 
         }
     }
@@ -20195,6 +20374,116 @@ public func FfiConverterTypeWaddleJingleReason_lift(_ buf: RustBuffer) throws ->
 #endif
 public func FfiConverterTypeWaddleJingleReason_lower(_ value: WaddleJingleReason) -> RustBuffer {
     return FfiConverterTypeWaddleJingleReason.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Where our knock on a room call stands.
+ */
+
+public enum WaddleKnockStatus: Equatable, Hashable {
+
+    /**
+     * A moderator has yet to answer. The knock runs out at `expires_at`
+     * (RFC 3339).
+     */
+    case waiting(expiresAt: String
+    )
+    /**
+     * We can join. Also the answer when nothing held us.
+     */
+    case admitted
+    /**
+     * A moderator turned us away.
+     */
+    case denied
+    /**
+     * Nobody answered in time.
+     */
+    case expired
+    /**
+     * We have no knock in this call.
+     */
+    case none
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleKnockStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleKnockStatus: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleKnockStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleKnockStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .waiting(expiresAt: try FfiConverterString.read(from: &buf)
+        )
+
+        case 2: return .admitted
+
+        case 3: return .denied
+
+        case 4: return .expired
+
+        case 5: return .none
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleKnockStatus, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case let .waiting(expiresAt):
+            writeInt(&buf, Int32(1))
+            FfiConverterString.write(expiresAt, into: &buf)
+
+
+        case .admitted:
+            writeInt(&buf, Int32(2))
+
+
+        case .denied:
+            writeInt(&buf, Int32(3))
+
+
+        case .expired:
+            writeInt(&buf, Int32(4))
+
+
+        case .none:
+            writeInt(&buf, Int32(5))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleKnockStatus_lift(_ buf: RustBuffer) throws -> WaddleKnockStatus {
+    return try FfiConverterTypeWaddleKnockStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleKnockStatus_lower(_ value: WaddleKnockStatus) -> RustBuffer {
+    return FfiConverterTypeWaddleKnockStatus.lower(value)
 }
 
 
@@ -23141,6 +23430,93 @@ public func FfiConverterTypeWaddleThreadStatusFilter_lower(_ value: WaddleThread
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Who waits for a moderator before joining the room's calls, lowest first.
+ * Guests wait at every level.
+ */
+
+public enum WaddleWaitingRoomLevel: Equatable, Hashable {
+
+    /**
+     * Guests only.
+     */
+    case off
+    /**
+     * Guests, and visitors from other tenants without a lasting role.
+     */
+    case outsiders
+    /**
+     * Everyone but the room's moderators.
+     */
+    case everyone
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension WaddleWaitingRoomLevel: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWaddleWaitingRoomLevel: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleWaitingRoomLevel
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WaddleWaitingRoomLevel {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+
+        case 1: return .off
+
+        case 2: return .outsiders
+
+        case 3: return .everyone
+
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: WaddleWaitingRoomLevel, into buf: inout [UInt8]) {
+        switch value {
+
+
+        case .off:
+            writeInt(&buf, Int32(1))
+
+
+        case .outsiders:
+            writeInt(&buf, Int32(2))
+
+
+        case .everyone:
+            writeInt(&buf, Int32(3))
+
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleWaitingRoomLevel_lift(_ buf: RustBuffer) throws -> WaddleWaitingRoomLevel {
+    return try FfiConverterTypeWaddleWaitingRoomLevel.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWaddleWaitingRoomLevel_lower(_ value: WaddleWaitingRoomLevel) -> RustBuffer {
+    return FfiConverterTypeWaddleWaitingRoomLevel.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 
 public enum WaddleWeekday: Equatable, Hashable {
 
@@ -25049,6 +25425,30 @@ fileprivate struct FfiConverterOptionTypeWaddleStanzaErrorType: FfiConverterRust
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeWaddleStanzaErrorType.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeWaddleWaitingRoomLevel: FfiConverterRustBuffer {
+    typealias SwiftType = WaddleWaitingRoomLevel?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWaddleWaitingRoomLevel.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWaddleWaitingRoomLevel.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -27186,6 +27586,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_rsvp_community_event() != 18201) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock() != 55945) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock_status() != 54418) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_withdraw_knock() != 37436) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_report_call_lifecycle() != 21140) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -27366,6 +27775,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_pin_permission() != 20947) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_waiting_room_level() != 45129) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_search_dm_history() != 34217) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -27435,7 +27847,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invite_to_room() != 11860) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 34889) {
+    if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 8413) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 51158) {

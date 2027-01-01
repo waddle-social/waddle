@@ -32,6 +32,11 @@ pub enum WaddleError {
         condition: String,
         text: Option<String>,
     },
+    /// The room's call holds us until a moderator lets us in: knock
+    /// ([`crate::WaddleClient::knock`]). `text` is the explanation for
+    /// somebody whose app cannot knock.
+    #[error("waiting for a moderator")]
+    KnockRequired { text: Option<String> },
     /// The server answered success but the payload did not match the
     /// expected typed shape (server-side bug or schema drift).
     #[error("malformed server response")]

@@ -39,13 +39,11 @@ impl KnockRequest {
     }
 }
 
-/// Where the knock stands, from the answer of `room` itself. `None` when the
-/// answer has another sender or cannot be read.
+/// Where the knock stands, from the room's answer. `None` when it cannot be
+/// read. The caller checks who sent it
+/// ([`is_reply_from`](crate::xep::xep0215::is_reply_from)).
 #[must_use]
-pub fn parse_knock_status(reply: &Element, room: &BareJid) -> Option<KnockStatus> {
-    if reply.attr("from")?.parse::<BareJid>().ok()? != *room {
-        return None;
-    }
+pub fn parse_knock_status(reply: &Element) -> Option<KnockStatus> {
     KnockStatus::try_from(reply.get_child("knock", NS_CALL_ADMISSION)?).ok()
 }
 
@@ -57,8 +55,8 @@ mod tests {
         "team@muc.example.org".parse().expect("room")
     }
 
-    fn reply(from: &str, knock: &str) -> Element {
-        format!("<iq xmlns='jabber:client' type='result' from='{from}' id='k1'>{knock}</iq>")
+    fn reply(knock: &str) -> Element {
+        format!("<iq xmlns='jabber:client' type='result' from='team@muc.example.org' id='k1'>{knock}</iq>")
             .parse()
             .expect("reply")
     }
@@ -82,33 +80,20 @@ mod tests {
     }
 
     #[test]
-    fn the_rooms_answer_says_until_when_we_wait() {
+    fn the_rooms_answer_says_where_the_knock_stands() {
         let waiting = reply(
-            "team@muc.example.org",
             "<knock xmlns='urn:waddle:call-admission:0' status='waiting' expires='2026-12-24T18:05:00Z'/>",
         );
-        let Some(KnockStatus::Waiting { expires }) = parse_knock_status(&waiting, &room()) else {
+        let Some(KnockStatus::Waiting { expires }) = parse_knock_status(&waiting) else {
             panic!("waiting");
         };
         assert_eq!(expires.to_rfc3339(), "2026-12-24T18:05:00+00:00");
-    }
-
-    #[test]
-    fn only_the_room_itself_answers() {
-        let admitted = "<knock xmlns='urn:waddle:call-admission:0' status='admitted'/>";
         assert_eq!(
-            parse_knock_status(&reply("team@muc.example.org", admitted), &room()),
+            parse_knock_status(&reply(
+                "<knock xmlns='urn:waddle:call-admission:0' status='admitted'/>"
+            )),
             Some(KnockStatus::Admitted)
         );
-        for stranger in ["team@muc.example.org/Mallory", "other@muc.example.org"] {
-            assert_eq!(
-                parse_knock_status(&reply(stranger, admitted), &room()),
-                None
-            );
-        }
-        assert_eq!(
-            parse_knock_status(&reply("team@muc.example.org", ""), &room()),
-            None
-        );
+        assert_eq!(parse_knock_status(&reply("")), None);
     }
 }

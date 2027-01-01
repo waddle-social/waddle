@@ -921,6 +921,10 @@ pub(crate) fn inbound_to_ffi(msg: InboundMessage) -> WaddleMessage {
                     .map(notice_session_id)
                     .transpose()
                     .ok()?,
+                account: value(NoticeValueName::account())
+                    .map(str::parse)
+                    .transpose()
+                    .ok()?,
             })
         }),
         id: msg.id,
@@ -1863,6 +1867,30 @@ mod tests {
         assert_eq!(notice.code.as_str(), "removed-by-moderator");
         assert_eq!(notice.actor.as_deref(), Some("Ana"));
         assert_eq!(message.body.as_deref(), Some("Removed by Ana"));
+    }
+
+    #[test]
+    fn a_closed_wait_says_who_waited() {
+        let message = |account: &str| {
+            inbound_to_ffi(parse_message(&format!(
+                r#"<message xmlns="jabber:client" from="room@muc.example.test" to="a@example.test/mobile" type="normal">
+                   <body>No longer waiting</body>
+                   <notice xmlns="urn:waddle:call-notice:0" code="knock-closed">
+                     <value name="account">{account}</value>
+                     <value name="outcome">withdrawn</value>
+                   </notice>
+                 </message>"#
+            )))
+        };
+        let notice = message("bob@example.test")
+            .call_notice
+            .expect("knock notice");
+        assert_eq!(notice.code.as_str(), "knock-closed");
+        assert_eq!(
+            notice.account,
+            Some("bob@example.test".parse().expect("account"))
+        );
+        assert!(message("not an account@@").call_notice.is_none());
     }
 
     #[test]

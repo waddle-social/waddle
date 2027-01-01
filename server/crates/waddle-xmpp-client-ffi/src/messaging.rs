@@ -288,6 +288,22 @@ impl WaddleClient {
             .and_then(crate::room_admin::pin_permission_to_ffi))
     }
 
+    /// Who waits before joining the calls of `room_jid`, from the same
+    /// disco#info, which everybody in the room can read. `Ok(None)`: the
+    /// room did not say.
+    pub async fn room_waiting_room_level(
+        &self,
+        room_jid: String,
+    ) -> Result<Option<crate::WaddleWaitingRoomLevel>, WaddleError> {
+        let room = self.require_bare_jid(&room_jid)?;
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        let info = handle
+            .discover_info(room.as_str(), None)
+            .await
+            .map_err(|e| client_error_to_waddle(&e))?;
+        Ok(info.waiting_room().map(Into::into))
+    }
+
     pub async fn send_presence(
         &self,
         status: Option<String>,

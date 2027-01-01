@@ -775,11 +775,21 @@ class CallStoreMucTest {
 
 class CallStoreMucLockTest {
     @Test
-    fun `a forbidden mixer reply explains a locked call and rolls back the join`() = runTest {
+    fun `a forbidden mixer reply explains a locked call and rolls back the join`() {
+        val reason = "A moderator locked this call. You can join when it is unlocked."
+        explainsRefusal(WaddleException.Stanza("forbidden", reason), reason)
+    }
+
+    @Test
+    fun `a call that holds us in its waiting room explains it and rolls back the join`() {
+        val reason = "Wait for a moderator to let you in."
+        explainsRefusal(WaddleException.KnockRequired(reason), reason)
+    }
+
+    private fun explainsRefusal(failure: WaddleException, reason: String) = runTest {
         val f = Fixture()
         f.store.start(backgroundScope)
-        val reason = "A moderator locked this call. You can join when it is unlocked."
-        f.client.mujiSessionInitiateFailure = WaddleException.Stanza("forbidden", reason)
+        f.client.mujiSessionInitiateFailure = failure
         val started = begin(f, this)
         echoOwnPreparing(f)
         assertFalse(started.await())

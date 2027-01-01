@@ -26,6 +26,7 @@ use waddle_xmpp_client::messaging::{
     SessionId, NS_CLIENT,
 };
 
+use crate::call_admission::join_error;
 use crate::calls::terminate_result;
 use crate::error::client_error_to_waddle;
 use crate::messaging_verbs::send_iq_with_timeout;
@@ -137,6 +138,7 @@ impl WaddleClient {
     /// same-room retry is ignorable without changing room semantics).
     /// `initiator_full_jid` MUST be the bound resource — the server
     /// rejects a mismatch with the authenticated session.
+    /// [`WaddleError::KnockRequired`]: the call's waiting room holds us.
     pub async fn send_muji_session_initiate(
         &self,
         room_jid: String,
@@ -155,7 +157,7 @@ impl WaddleClient {
         let iq = muji_session_initiate_iq(&mixer, &sid, &initiator, room.as_str(), video);
         send_iq_with_timeout(&handle, iq)
             .await
-            .map_err(|e| client_error_to_waddle(&e))?;
+            .map_err(|e| join_error(&e))?;
         Ok(())
     }
 

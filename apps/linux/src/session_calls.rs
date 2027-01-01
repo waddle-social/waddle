@@ -455,6 +455,7 @@ mod tests {
             actor: Some("Ana".into()),
             initiator: None,
             sid: None,
+            account: None,
         });
         let read = |msg: &waddle_xmpp_client_ffi::WaddleMessage| {
             personal_notice(msg, &own, None, |jid| jid == room).map(str::to_owned)
@@ -488,6 +489,7 @@ mod tests {
             actor: None,
             initiator: Some("ana@example.org".parse().expect("initiator")),
             sid: Some(waddle_xmpp_client_ffi::InCallSessionId::try_new("c9").expect("sid")),
+            account: None,
         });
         let active = Some("ana@example.org::c9");
         assert_eq!(

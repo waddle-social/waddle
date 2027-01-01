@@ -185,6 +185,9 @@ pub struct WaddleCallNotice {
     pub actor: Option<String>,
     pub initiator: Option<BareJid>,
     pub sid: Option<InCallSessionId>,
+    /// Who waits to join the room's call (`knock-waiting`, `knock-closed`).
+    #[uniffi(default = None)]
+    pub account: Option<BareJid>,
 }
 
 /// XEP-0166 recommends an XML Nmtoken. Waddle's direct-call notices

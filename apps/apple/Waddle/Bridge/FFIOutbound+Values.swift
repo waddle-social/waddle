@@ -39,7 +39,7 @@ extension FFIOutbound {
         switch ffiError {
         case .NotConnected: return .notConnected
         case .Timeout: return .timeout
-        case .Stanza: return .rejected
+        case .Stanza, .KnockRequired: return .rejected
         case .InvalidJid, .InvalidArgument, .InvalidSessionId: return .invalidRequest
         case .MalformedResponse, .Transport, .UntrustedReply: return .failed
         }

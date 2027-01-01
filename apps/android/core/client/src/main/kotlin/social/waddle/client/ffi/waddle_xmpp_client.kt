@@ -747,6 +747,12 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_retract_
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_rsvp_community_event(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock_status(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_withdraw_knock(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_report_call_lifecycle(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_fetch_external_services(
@@ -866,6 +872,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_request_
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_request_upload_slot(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_pin_permission(
+): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_waiting_room_level(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_search_dm_history(
 ): Int
@@ -1128,6 +1136,12 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_retract_commun
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_rsvp_community_event(`ptr`: Long,`communityJid`: RustBuffer.ByValue,`uid`: RustBuffer.ByValue,`selfJid`: RustBuffer.ByValue,`status`: RustBuffer.ByValue,
 ): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_knock(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_knock_status(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_withdraw_knock(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
+): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_report_call_lifecycle(`ptr`: Long,`report`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_fetch_external_services(`ptr`: Long,`mixerJid`: RustBuffer.ByValue,
@@ -1247,6 +1261,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_request_avatar
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_request_upload_slot(`ptr`: Long,`serviceJid`: RustBuffer.ByValue,`filename`: RustBuffer.ByValue,`size`: Long,`contentType`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_pin_permission(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_waiting_room_level(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_search_dm_history(`ptr`: Long,`peerJid`: RustBuffer.ByValue,`query`: RustBuffer.ByValue,`maxMessages`: Int,
 ): Long
@@ -1628,6 +1644,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_rsvp_community_event() != 18201) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock() != 55945) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_knock_status() != 54418) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_withdraw_knock() != 37436) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_report_call_lifecycle() != 21140) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1808,6 +1833,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_pin_permission() != 20947) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_waiting_room_level() != 45129) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_search_dm_history() != 34217) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1877,7 +1905,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_invite_to_room() != 11860) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 34889) {
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_initiate() != 8413) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_send_muji_session_terminate() != 51158) {
@@ -2776,6 +2804,34 @@ public interface WaddleClientInterface {
     suspend fun `rsvpCommunityEvent`(`communityJid`: kotlin.String, `uid`: kotlin.String, `selfJid`: kotlin.String, `status`: WaddleEventParticipation)
 
     /**
+     * Ask to be let into the call of `room_jid`, after a join failed with
+     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * to this device. A refused knock is a [`WaddleError::Stanza`] whose
+     * condition says why: `item-not-found` (no live call), `not-allowed`
+     * (turned away too often), `forbidden` (locked or removed, see the
+     * text), `policy-violation` (asked too often), `resource-constraint`
+     * (too many waiting) or `service-unavailable` (try again).
+     *
+     * To bring a wait to this connection after a reconnect, read
+     * [`Self::knock_status`] first and knock only while it says `Waiting`
+     * and the person has not cancelled: otherwise this would be a new knock.
+     * Any refusal of that second knock but `item-not-found` leaves the wait
+     * standing, as while the call is locked: read it again later.
+     */
+    suspend fun `knock`(`roomJid`: kotlin.String): WaddleKnockStatus
+
+    /**
+     * Where our knock on the call of `room_jid` stands, without knocking.
+     */
+    suspend fun `knockStatus`(`roomJid`: kotlin.String): WaddleKnockStatus
+
+    /**
+     * Stop waiting for the call of `room_jid`, on every device of the
+     * account.
+     */
+    suspend fun `withdrawKnock`(`roomJid`: kotlin.String)
+
+    /**
      * Submit one report, with a bounded wait and no retry on any outcome.
      * The caller must invoke this at most once for each report, even after failure.
      */
@@ -3144,6 +3200,13 @@ public interface WaddleClientInterface {
     suspend fun `roomPinPermission`(`roomJid`: kotlin.String): WaddlePinPermission?
 
     /**
+     * Who waits before joining the calls of `room_jid`, from the same
+     * disco#info, which everybody in the room can read. `Ok(None)`: the
+     * room did not say.
+     */
+    suspend fun `roomWaitingRoomLevel`(`roomJid`: kotlin.String): WaddleWaitingRoomLevel?
+
+    /**
      * Full-text search of the account's personal archive, filtered to a
      * 1:1 peer via the standard `with` field. Returns the newest matching
      * page first; an empty page plus an `Error` event on failure,
@@ -3313,6 +3376,7 @@ public interface WaddleClientInterface {
      * same-room retry is ignorable without changing room semantics).
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
+     * [`WaddleError::KnockRequired`]: the call's waiting room holds us.
      */
     suspend fun `sendMujiSessionInitiate`(`roomJid`: kotlin.String, `mixerJid`: kotlin.String, `initiatorFullJid`: kotlin.String, `sid`: kotlin.String, `video`: kotlin.Boolean)
 
@@ -4250,6 +4314,92 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
             UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_rsvp_community_event(
                 uniffiHandle,
                 FfiConverterString.lower(`communityJid`),FfiConverterString.lower(`uid`),FfiConverterString.lower(`selfJid`),FfiConverterTypeWaddleEventParticipation.lower(`status`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Ask to be let into the call of `room_jid`, after a join failed with
+     * [`WaddleError::KnockRequired`]. Knocking while waiting moves the wait
+     * to this device. A refused knock is a [`WaddleError::Stanza`] whose
+     * condition says why: `item-not-found` (no live call), `not-allowed`
+     * (turned away too often), `forbidden` (locked or removed, see the
+     * text), `policy-violation` (asked too often), `resource-constraint`
+     * (too many waiting) or `service-unavailable` (try again).
+     *
+     * To bring a wait to this connection after a reconnect, read
+     * [`Self::knock_status`] first and knock only while it says `Waiting`
+     * and the person has not cancelled: otherwise this would be a new knock.
+     * Any refusal of that second knock but `item-not-found` leaves the wait
+     * standing, as while the call is locked: read it again later.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `knock`(`roomJid`: kotlin.String) : WaddleKnockStatus {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_knock(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleKnockStatus.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Where our knock on the call of `room_jid` stands, without knocking.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `knockStatus`(`roomJid`: kotlin.String) : WaddleKnockStatus {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_knock_status(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWaddleKnockStatus.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
+     * Stop waiting for the call of `room_jid`, on every device of the
+     * account.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `withdrawKnock`(`roomJid`: kotlin.String) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_withdraw_knock(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_void(future, callback, continuation) },
@@ -5756,6 +5906,32 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
 
 
     /**
+     * Who waits before joining the calls of `room_jid`, from the same
+     * disco#info, which everybody in the room can read. `Ok(None)`: the
+     * room did not say.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `roomWaitingRoomLevel`(`roomJid`: kotlin.String) : WaddleWaitingRoomLevel? {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_waiting_room_level(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterOptionalTypeWaddleWaitingRoomLevel.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
+    )
+    }
+
+
+    /**
      * Full-text search of the account's personal archive, filtered to a
      * 1:1 peer via the standard `with` field. Returns the newest matching
      * page first; an empty page plus an `Error` event on failure,
@@ -6347,6 +6523,7 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
      * same-room retry is ignorable without changing room semantics).
      * `initiator_full_jid` MUST be the bound resource — the server
      * rejects a mismatch with the authenticated session.
+     * [`WaddleError::KnockRequired`]: the call's waiting room holds us.
      */
     @Throws(WaddleException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
@@ -10956,6 +11133,11 @@ data class WaddleCallNotice (
     var `initiator`: BareJid?
     ,
     var `sid`: InCallSessionId?
+    ,
+    /**
+     * Who waits to join the room's call (`knock-waiting`, `knock-closed`).
+     */
+    var `account`: BareJid? = null
 
 ){
 
@@ -10976,6 +11158,7 @@ public object FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer<WaddleCal
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalTypeBareJid.read(buf),
             FfiConverterOptionalTypeInCallSessionId.read(buf),
+            FfiConverterOptionalTypeBareJid.read(buf),
         )
     }
 
@@ -10983,7 +11166,8 @@ public object FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer<WaddleCal
             FfiConverterTypeNoticeCode.allocationSize(value.`code`) +
             FfiConverterOptionalString.allocationSize(value.`actor`) +
             FfiConverterOptionalTypeBareJid.allocationSize(value.`initiator`) +
-            FfiConverterOptionalTypeInCallSessionId.allocationSize(value.`sid`)
+            FfiConverterOptionalTypeInCallSessionId.allocationSize(value.`sid`) +
+            FfiConverterOptionalTypeBareJid.allocationSize(value.`account`)
     )
 
     override fun write(value: WaddleCallNotice, buf: ByteBuffer) {
@@ -10991,6 +11175,7 @@ public object FfiConverterTypeWaddleCallNotice: FfiConverterRustBuffer<WaddleCal
             FfiConverterOptionalString.write(value.`actor`, buf)
             FfiConverterOptionalTypeBareJid.write(value.`initiator`, buf)
             FfiConverterOptionalTypeInCallSessionId.write(value.`sid`, buf)
+            FfiConverterOptionalTypeBareJid.write(value.`account`, buf)
     }
 }
 
@@ -15355,6 +15540,12 @@ data class WaddleRoomConfig (
      * never reported.
      */
     var `passwordProtected`: kotlin.Boolean? = null
+    ,
+    /**
+     * Who waits before joining the room's calls. `None`: this room cannot
+     * store a level, so offer no choice.
+     */
+    var `waitingRoom`: WaddleWaitingRoomLevel? = null
 
 ){
 
@@ -15379,6 +15570,7 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalTypeWaddlePinPermission.read(buf),
             FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalTypeWaddleWaitingRoomLevel.read(buf),
         )
     }
 
@@ -15390,7 +15582,8 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
             FfiConverterOptionalBoolean.allocationSize(value.`moderated`) +
             FfiConverterOptionalBoolean.allocationSize(value.`forum`) +
             FfiConverterOptionalTypeWaddlePinPermission.allocationSize(value.`pinPermission`) +
-            FfiConverterOptionalBoolean.allocationSize(value.`passwordProtected`)
+            FfiConverterOptionalBoolean.allocationSize(value.`passwordProtected`) +
+            FfiConverterOptionalTypeWaddleWaitingRoomLevel.allocationSize(value.`waitingRoom`)
     )
 
     override fun write(value: WaddleRoomConfig, buf: ByteBuffer) {
@@ -15402,6 +15595,7 @@ public object FfiConverterTypeWaddleRoomConfig: FfiConverterRustBuffer<WaddleRoo
             FfiConverterOptionalBoolean.write(value.`forum`, buf)
             FfiConverterOptionalTypeWaddlePinPermission.write(value.`pinPermission`, buf)
             FfiConverterOptionalBoolean.write(value.`passwordProtected`, buf)
+            FfiConverterOptionalTypeWaddleWaitingRoomLevel.write(value.`waitingRoom`, buf)
     }
 }
 
@@ -15431,6 +15625,11 @@ data class WaddleRoomConfigPatch (
     var `pinPermission`: WaddlePinPermission?
     ,
     var `password`: kotlin.String? = null
+    ,
+    /**
+     * Left out of the submission where the room does not offer the level.
+     */
+    var `waitingRoom`: WaddleWaitingRoomLevel? = null
 
 ){
 
@@ -15455,6 +15654,7 @@ public object FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalBoolean.read(buf),
             FfiConverterOptionalTypeWaddlePinPermission.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalTypeWaddleWaitingRoomLevel.read(buf),
         )
     }
 
@@ -15466,7 +15666,8 @@ public object FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalString.allocationSize(value.`description`) +
             FfiConverterOptionalBoolean.allocationSize(value.`forum`) +
             FfiConverterOptionalTypeWaddlePinPermission.allocationSize(value.`pinPermission`) +
-            FfiConverterOptionalString.allocationSize(value.`password`)
+            FfiConverterOptionalString.allocationSize(value.`password`) +
+            FfiConverterOptionalTypeWaddleWaitingRoomLevel.allocationSize(value.`waitingRoom`)
     )
 
     override fun write(value: WaddleRoomConfigPatch, buf: ByteBuffer) {
@@ -15478,6 +15679,7 @@ public object FfiConverterTypeWaddleRoomConfigPatch: FfiConverterRustBuffer<Wadd
             FfiConverterOptionalBoolean.write(value.`forum`, buf)
             FfiConverterOptionalTypeWaddlePinPermission.write(value.`pinPermission`, buf)
             FfiConverterOptionalString.write(value.`password`, buf)
+            FfiConverterOptionalTypeWaddleWaitingRoomLevel.write(value.`waitingRoom`, buf)
     }
 }
 
@@ -18867,6 +19069,19 @@ sealed class WaddleException: kotlin.Exception() {
     }
 
     /**
+     * The room's call holds us until a moderator lets us in: knock
+     * ([`crate::WaddleClient::knock`]). `text` is the explanation for
+     * somebody whose app cannot knock.
+     */
+    class KnockRequired(
+
+        val `text`: kotlin.String?
+        ) : WaddleException() {
+        override val message
+            get() = "text=${ `text` }"
+    }
+
+    /**
      * The server answered success but the payload did not match the
      * expected typed shape (server-side bug or schema drift).
      */
@@ -18932,10 +19147,13 @@ public object FfiConverterTypeWaddleError : FfiConverterRustBuffer<WaddleExcepti
                 FfiConverterString.read(buf),
                 FfiConverterOptionalString.read(buf),
                 )
-            6 -> WaddleException.MalformedResponse()
-            7 -> WaddleException.Transport()
-            8 -> WaddleException.Timeout()
-            9 -> WaddleException.UntrustedReply()
+            6 -> WaddleException.KnockRequired(
+                FfiConverterOptionalString.read(buf),
+                )
+            7 -> WaddleException.MalformedResponse()
+            8 -> WaddleException.Transport()
+            9 -> WaddleException.Timeout()
+            10 -> WaddleException.UntrustedReply()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -18962,6 +19180,11 @@ public object FfiConverterTypeWaddleError : FfiConverterRustBuffer<WaddleExcepti
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
                 + FfiConverterString.allocationSize(value.`condition`)
+                + FfiConverterOptionalString.allocationSize(value.`text`)
+            )
+            is WaddleException.KnockRequired -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
                 + FfiConverterOptionalString.allocationSize(value.`text`)
             )
             is WaddleException.MalformedResponse -> (
@@ -19007,20 +19230,25 @@ public object FfiConverterTypeWaddleError : FfiConverterRustBuffer<WaddleExcepti
                 FfiConverterOptionalString.write(value.`text`, buf)
                 Unit
             }
-            is WaddleException.MalformedResponse -> {
+            is WaddleException.KnockRequired -> {
                 buf.putInt(6)
+                FfiConverterOptionalString.write(value.`text`, buf)
                 Unit
             }
-            is WaddleException.Transport -> {
+            is WaddleException.MalformedResponse -> {
                 buf.putInt(7)
                 Unit
             }
-            is WaddleException.Timeout -> {
+            is WaddleException.Transport -> {
                 buf.putInt(8)
                 Unit
             }
-            is WaddleException.UntrustedReply -> {
+            is WaddleException.Timeout -> {
                 buf.putInt(9)
+                Unit
+            }
+            is WaddleException.UntrustedReply -> {
+                buf.putInt(10)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -19684,6 +19912,140 @@ public object FfiConverterTypeWaddleJingleReason: FfiConverterRustBuffer<WaddleJ
 
     override fun write(value: WaddleJingleReason, buf: ByteBuffer) {
         buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
+/**
+ * Where our knock on a room call stands.
+ */
+sealed class WaddleKnockStatus {
+
+    /**
+     * A moderator has yet to answer. The knock runs out at `expires_at`
+     * (RFC 3339).
+     */
+    data class Waiting(
+        val `expiresAt`: kotlin.String) : WaddleKnockStatus()
+
+    {
+
+
+        companion object
+    }
+
+    /**
+     * We can join. Also the answer when nothing held us.
+     */
+    object Admitted : WaddleKnockStatus()
+
+
+    /**
+     * A moderator turned us away.
+     */
+    object Denied : WaddleKnockStatus()
+
+
+    /**
+     * Nobody answered in time.
+     */
+    object Expired : WaddleKnockStatus()
+
+
+    /**
+     * We have no knock in this call.
+     */
+    object None : WaddleKnockStatus()
+
+
+
+
+
+
+
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleKnockStatus : FfiConverterRustBuffer<WaddleKnockStatus>{
+    override fun read(buf: ByteBuffer): WaddleKnockStatus {
+        return when(buf.getInt()) {
+            1 -> WaddleKnockStatus.Waiting(
+                FfiConverterString.read(buf),
+                )
+            2 -> WaddleKnockStatus.Admitted
+            3 -> WaddleKnockStatus.Denied
+            4 -> WaddleKnockStatus.Expired
+            5 -> WaddleKnockStatus.None
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: WaddleKnockStatus) = when(value) {
+        is WaddleKnockStatus.Waiting -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`expiresAt`)
+            )
+        }
+        is WaddleKnockStatus.Admitted -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is WaddleKnockStatus.Denied -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is WaddleKnockStatus.Expired -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is WaddleKnockStatus.None -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: WaddleKnockStatus, buf: ByteBuffer) {
+        when(value) {
+            is WaddleKnockStatus.Waiting -> {
+                buf.putInt(1)
+                FfiConverterString.write(value.`expiresAt`, buf)
+                Unit
+            }
+            is WaddleKnockStatus.Admitted -> {
+                buf.putInt(2)
+                Unit
+            }
+            is WaddleKnockStatus.Denied -> {
+                buf.putInt(3)
+                Unit
+            }
+            is WaddleKnockStatus.Expired -> {
+                buf.putInt(4)
+                Unit
+            }
+            is WaddleKnockStatus.None -> {
+                buf.putInt(5)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
     }
 }
 
@@ -21855,6 +22217,54 @@ public object FfiConverterTypeWaddleThreadStatusFilter: FfiConverterRustBuffer<W
 
 
 
+/**
+ * Who waits for a moderator before joining the room's calls, lowest first.
+ * Guests wait at every level.
+ */
+
+enum class WaddleWaitingRoomLevel {
+
+    /**
+     * Guests only.
+     */
+    OFF,
+    /**
+     * Guests, and visitors from other tenants without a lasting role.
+     */
+    OUTSIDERS,
+    /**
+     * Everyone but the room's moderators.
+     */
+    EVERYONE;
+
+
+
+
+    companion object
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWaddleWaitingRoomLevel: FfiConverterRustBuffer<WaddleWaitingRoomLevel> {
+    override fun read(buf: ByteBuffer) = try {
+        WaddleWaitingRoomLevel.values()[buf.getInt() - 1]
+    } catch (e: IndexOutOfBoundsException) {
+        throw RuntimeException("invalid enum value, something is very wrong!!", e)
+    }
+
+    override fun allocationSize(value: WaddleWaitingRoomLevel) = 4UL
+
+    override fun write(value: WaddleWaitingRoomLevel, buf: ByteBuffer) {
+        buf.putInt(value.ordinal + 1)
+    }
+}
+
+
+
+
+
 
 enum class WaddleWeekday {
 
@@ -23920,6 +24330,38 @@ public object FfiConverterOptionalTypeWaddleStanzaErrorType: FfiConverterRustBuf
         } else {
             buf.put(1)
             FfiConverterTypeWaddleStanzaErrorType.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypeWaddleWaitingRoomLevel: FfiConverterRustBuffer<WaddleWaitingRoomLevel?> {
+    override fun read(buf: ByteBuffer): WaddleWaitingRoomLevel? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWaddleWaitingRoomLevel.read(buf)
+    }
+
+    override fun allocationSize(value: WaddleWaitingRoomLevel?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWaddleWaitingRoomLevel.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WaddleWaitingRoomLevel?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWaddleWaitingRoomLevel.write(value, buf)
         }
     }
 }
