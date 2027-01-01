@@ -152,9 +152,16 @@ function stripReferenceRange<T extends { begin?: number; end?: number }>(referen
   });
 }
 
+/** The quoted text of a reply fallback, without its `>` markers. */
+function unquoteReplyFallback(fallback: string): string {
+  return fallback.split("\n").map((line) => line.replace(/^> ?/, "")).join("\n").trim();
+}
+
+/** Takes the XEP-0461 fallback out of the body and keeps it as the reply's preview. */
 function stripReplyFallback<
   T extends {
     body: string;
+    replyTo?: LiveRoomMessage["replyTo"];
     markup?: Array<{ start: number; end: number }>;
     references?: Array<{ begin?: number; end?: number }>;
     broadcastSpans?: Array<{ begin: number; end: number }>;
@@ -167,12 +174,14 @@ function stripReplyFallback<
   if (typeof start !== "number" || typeof end !== "number" || end <= start || !message.body) return message;
   const points = Array.from(message.body);
   const strippedBody = `${points.slice(0, start).join("")}${points.slice(end).join("")}`;
+  const preview = unquoteReplyFallback(points.slice(start, end).join(""));
   const markup = message.markup?.length ? stripMarkupRange(message.markup, start, end) : undefined;
   const references = message.references?.length ? stripReferenceRange(message.references, start, end) : undefined;
   const broadcastSpans = message.broadcastSpans?.length ? stripReferenceRange(message.broadcastSpans, start, end) : undefined;
   return {
     ...message,
     body: strippedBody,
+    ...(message.replyTo && preview ? { replyTo: { ...message.replyTo, preview } } : {}),
     ...(markup?.length ? { markup } : {}),
     ...(references?.length ? { references } : {}),
     ...(broadcastSpans?.length ? { broadcastSpans } : {}),

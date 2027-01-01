@@ -33,6 +33,7 @@ import type { CallMedia } from "@/lib/calls/types";
 import { extractDroppedFiles } from "@/lib/xmpp/file-upload";
 import { currentDayMarkerLabelFor } from "./current-day-marker";
 import { prefersCoarsePointer } from "./message-row-tap";
+import { indexReplyOriginals } from "./reply-quote";
 import { buildMessageDisplayMeta } from "./timeline-display-meta";
 import {
   chronologicalThreadReplies,
@@ -496,6 +497,11 @@ function joinThreadCallAnchor() {
   emit("joinChannelCall", props.channelId ?? null, props.roomJid, state.media);
 }
 
+const replyOriginals = computed(() => {
+  const entry = activeEntry.value;
+  return indexReplyOriginals(entry ? [...(entry.root ? [entry.root] : []), ...entry.allDescendants] : []);
+});
+
 /** The chip is redundant when the reply targets the thread root itself. */
 function replyTargetsThreadRoot(message: TimelineMessage): boolean {
   const target = message.replyTo?.id;
@@ -693,6 +699,7 @@ function replyChildHasNestedThread(message: TimelineMessage): boolean {
               :grouped="isGroupedFollowUp(message)"
               hide-thread-chip
               :hide-reply-chip="replyTargetsThreadRoot(message)"
+              :reply-original="replyOriginals.get(message.replyTo?.id)"
               :reaction-mode-selected="reactionMode?.selectedMessageId === message.id"
               :invoke-extension-action="props.invokeExtensionAction"
               :link-preview-lookup="props.linkPreviewLookup"

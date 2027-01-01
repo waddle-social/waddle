@@ -240,7 +240,7 @@ export function useChannelLiveMerge(deps: UseChannelLiveMergeDeps) {
       case "live":
         if (session.value) {
           mergeLiveMessage(stampLiveRoomAuthor(
-            mapLiveRoomMessageToTimeline(session.value, msg, (id) => findMessageById(messages.value, id)),
+            mapLiveRoomMessageToTimeline(session.value, msg),
             msg.roomJid,
             msg.nick,
             session.value.jid,

@@ -65,6 +65,7 @@ import {
 import { useMessageActionSurfaces } from "./composables/use-message-action-surfaces";
 import { useMessageGestures } from "./composables/use-message-gestures";
 import { messageWriteActions } from "./message-write-actions";
+import { replyQuoteText } from "./reply-quote";
 import { css, cx } from "styled-system/css";
 import { kicker, msg } from "styled-system/recipes";
 
@@ -103,6 +104,8 @@ const props = defineProps<{
    * still inside the thread context, so the chip adds no information.
    */
   hideReplyChip?: boolean;
+  /** The message this one replies to, when it is loaded. */
+  replyOriginal?: TimelineMessage;
   grouped?: boolean;
   reactionModeSelected?: boolean;
   invokeExtensionAction?: (action: ExtensionAnnotationAction) => Promise<ExtensionCommandResult>;
@@ -173,6 +176,7 @@ const renderAsSystemBand = computed(() => rendersAsSystemBand(eventBands.value))
 const authorLabel = computed(() => messageAuthorLabel(props.message, props.avatarJid));
 
 const replyAuthorName = computed(() => addressLabel(props.message.replyTo?.author));
+const replyText = computed(() => props.message.replyTo ? replyQuoteText(props.message.replyTo, props.replyOriginal) : "");
 
 /**
  * Reactors are stored by handle: the occupant nick in a room, the localpart
@@ -699,7 +703,6 @@ const c = {
   }),
   replyAuthor: css({ fontWeight: 700, color: "action.text" }),
   replyPreview: css({ flex: 1, minWidth: 0, fontStyle: "italic", opacity: 0.8, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }),
-  replyId: css({ fontFamily: "mono", opacity: 0.6 }),
   // Rail from the avatar into the card: a stem down the rest of the post's
   // row, then an elbow in the card's row ending at its first line.
   threadStem: css({
@@ -1091,11 +1094,7 @@ watch(bubbleEl, (row, previous) => {
       >
         <CornerDownRight aria-hidden="true" />
         <span :class="c.replyAuthor">@{{ replyAuthorName }}</span>
-        <span
-          v-if="message.replyTo.preview"
-          :class="c.replyPreview"
-        >{{ message.replyTo.preview }}</span>
-        <span v-else :class="c.replyId">{{ message.replyTo.id.slice(0, 8) }}</span>
+        <span :class="c.replyPreview">{{ replyText }}</span>
       </button>
       </AppTooltip>
     </div>

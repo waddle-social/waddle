@@ -16,7 +16,6 @@ import { adoptArchiveIdentity, findSynthesizedIdMergeTarget } from "@/lib/messag
 export function fromLiveDmMessage(
   session: WaddleSession,
   msg: LiveDmMessage,
-  parentLookup?: (id: string) => { body?: string } | undefined,
 ): TimelineMessage {
   const tm: TimelineMessage = {
     id: msg.id,
@@ -52,14 +51,7 @@ export function fromLiveDmMessage(
   if (msg.extensionAnnotations && msg.extensionAnnotations.length > 0) tm.extensionAnnotations = msg.extensionAnnotations;
   if (msg.extensionBodyFallback) tm.extensionBodyFallback = true;
   if (msg.isSticker) tm.isSticker = true;
-  if (msg.replyTo) {
-    const parent = parentLookup?.(msg.replyTo.id);
-    tm.replyTo = {
-      id: msg.replyTo.id,
-      ...(msg.replyTo.author ? { author: msg.replyTo.author } : {}),
-      ...(parent?.body ? { preview: parent.body } : {}),
-    };
-  }
+  if (msg.replyTo) tm.replyTo = msg.replyTo;
   if (msg.threadId) tm.threadId = msg.threadId;
   if (msg.parentThreadId) tm.parentThreadId = msg.parentThreadId;
   if (msg.callThread) tm.callThread = msg.callThread;
@@ -206,7 +198,7 @@ export function buildDmTimelineFromMamResults(params: {
   // two identical archive hits can't both collapse into it.
   const synthesizedRows = existing.filter((message) => message.synthesizedId);
   for (const raw of regular) {
-    const tm = fromLiveDmMessage(session, raw, (id) => byId.get(id));
+    const tm = fromLiveDmMessage(session, raw);
     // Look up via every wire alias, not just the primary id — when
     // the live arrival landed first with a client-side id and MAM
     // later returns the canonical stanza-id, a bare `findMessageById`

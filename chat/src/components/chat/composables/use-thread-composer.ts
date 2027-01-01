@@ -2,16 +2,11 @@ import { nextTick, ref } from "vue";
 import type { MarkupSpan, MessageReference, TimelineMessage } from "@/lib/chat-ui";
 import type { ComposerLinkPreviewSendPayload } from "@/lib/link-preview-composer";
 import { replyAuthorAddress } from "@/lib/display-names";
+import { replyTargetFor, type ReplyTarget } from "../reply-quote";
 
 export interface ThreadSendOverride {
   threadId: string;
   parentThreadId?: string;
-}
-
-export interface ThreadReplyTarget {
-  id: string;
-  author: string;
-  body?: string;
 }
 
 type ComposerHandle = {
@@ -36,7 +31,7 @@ export function useThreadComposer(input: {
     markup: MarkupSpan[],
     references: MessageReference[],
     files: Array<File | Blob> | undefined,
-    replyTo: ThreadReplyTarget | undefined,
+    replyTo: ReplyTarget | undefined,
     threadOverride: ThreadSendOverride,
     linkPreview: ComposerLinkPreviewSendPayload | undefined,
     done: (ok: boolean, error?: string) => void,
@@ -45,7 +40,7 @@ export function useThreadComposer(input: {
   emitTyping: (threadOverride?: ThreadSendOverride) => void;
 }) {
   const draft = ref("");
-  const replyingTo = ref<ThreadReplyTarget | null>(null);
+  const replyingTo = ref<ReplyTarget | null>(null);
   /** Why the last reply was not sent; shown above the thread composer. */
   const sendError = ref("");
   const composerRef = ref<ComposerHandle | null>(null);
@@ -73,11 +68,7 @@ export function useThreadComposer(input: {
 
   function beginReplyInThread(message: TimelineMessage) {
     if (input.hideComposer()) return;
-    replyingTo.value = {
-      id: message.id,
-      author: replyAuthorAddress(message),
-      ...(message.body ? { body: message.body } : {}),
-    };
+    replyingTo.value = replyTargetFor(message);
     focusComposer();
   }
 
