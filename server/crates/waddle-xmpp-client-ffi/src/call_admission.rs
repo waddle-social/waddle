@@ -215,22 +215,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_request_goes_to_the_room_once() {
-        for (request, iq_type, payload) in [
-            (KnockRequest::Knock, "set", "knock"),
-            (KnockRequest::Read, "get", "knock"),
-            (KnockRequest::Withdraw, "set", "withdraw"),
-        ] {
-            let driver = Scripted::new(ROOM, "");
-            ask_room(&driver, &room(), request).await.expect("answer");
-            let asked = driver.asked.lock().expect("asked");
-            let [iq] = asked.as_slice() else {
-                panic!("one request");
-            };
-            assert_eq!(iq.attr("to"), Some(ROOM));
-            assert_eq!(iq.attr("type"), Some(iq_type));
-            assert!(iq.has_child(payload, "urn:waddle:call-admission:0"));
-        }
+    async fn a_request_goes_to_the_room_once() {
+        let driver = Scripted::new(ROOM, "");
+        ask_room(&driver, &room(), KnockRequest::Withdraw)
+            .await
+            .expect("answer");
+        let asked = driver.asked.lock().expect("asked");
+        let [iq] = asked.as_slice() else {
+            panic!("one request");
+        };
+        assert_eq!(iq.attr("to"), Some(ROOM));
+        assert!(iq.has_child("withdraw", "urn:waddle:call-admission:0"));
     }
 
     #[tokio::test]

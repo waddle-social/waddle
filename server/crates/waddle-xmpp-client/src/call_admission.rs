@@ -7,6 +7,8 @@ use minidom::Element;
 pub use waddle_xmpp_core::waddle_call_admission::KnockStatus;
 use waddle_xmpp_core::waddle_call_admission::{Request, NS_CALL_ADMISSION};
 
+use crate::messaging::NS_CLIENT;
+
 /// What to ask a room about our knock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnockRequest {
@@ -27,7 +29,7 @@ impl KnockRequest {
             Self::Read => ("get", Request::Knock),
             Self::Withdraw => ("set", Request::Withdraw),
         };
-        Element::builder("iq", "jabber:client")
+        Element::builder("iq", NS_CLIENT)
             .attr(xml_ncname!("type").to_owned(), iq_type)
             .attr(
                 xml_ncname!("id").to_owned(),
