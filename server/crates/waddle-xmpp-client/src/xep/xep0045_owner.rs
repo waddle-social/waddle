@@ -59,6 +59,9 @@ pub const FIELD_FORUM_MODE: &str = "{urn:waddle:roomconfig}forum";
 /// Waddle-private pin-permission policy field (correct custom-field
 /// pattern: custom `urn:waddle:*` var inside the official form).
 pub const FIELD_PIN_PERMISSION: &str = "{urn:waddle:roomconfig}pinpermission";
+/// Waddle-private field of the waiting-room level ([`WaitingRoomLevel`]), in
+/// the configuration form and in the room's metadata.
+pub const FIELD_WAITING_ROOM: &str = "{urn:waddle:roomconfig}waitingroom";
 
 /// `{urn:waddle:roomconfig}pinpermission` values. Wire values mirror
 /// `waddle_xmpp::muc::PinPermission` server-side.
@@ -92,6 +95,38 @@ impl RoomPinPermission {
     }
 }
 
+/// Who waits for a moderator before joining the room's calls, lowest first
+/// (`server/docs/specs/waiting-room-level.md`). Guests wait at every level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum WaitingRoomLevel {
+    /// Guests only.
+    Off,
+    /// Guests, and visitors from other tenants without a lasting role.
+    Outsiders,
+    /// Everyone but the room's moderators.
+    Everyone,
+}
+
+impl WaitingRoomLevel {
+    /// The value used in the configuration form and the room's metadata.
+    #[must_use]
+    pub fn as_form_value(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Outsiders => "outsiders",
+            Self::Everyone => "everyone",
+        }
+    }
+
+    /// Recognize a level; unknown values return None.
+    #[must_use]
+    pub fn from_form_value(value: &str) -> Option<Self> {
+        [Self::Off, Self::Outsiders, Self::Everyone]
+            .into_iter()
+            .find(|level| level.as_form_value() == value)
+    }
+}
+
 /// One `<field/>` of the owner configuration form: the registrar var
 /// plus the field's own current `<value/>` children. `<option/>`
 /// values are deliberately NOT captured — a `list-single` field
@@ -116,6 +151,12 @@ pub struct RoomConfigForm {
 }
 
 impl RoomConfigForm {
+    /// Whether the service offered `var`.
+    #[must_use]
+    pub fn offers(&self, var: &str) -> bool {
+        self.fields.iter().any(|field| field.var == var)
+    }
+
     /// First value of `var`, if the field is present and non-empty.
     #[must_use]
     pub fn value(&self, var: &str) -> Option<&str> {
@@ -172,6 +213,10 @@ pub struct RoomConfigPatch {
     pub forum: Option<bool>,
     /// Policy controlling which room occupants may pin messages.
     pub pin_permission: Option<RoomPinPermission>,
+    /// Who waits before joining the room's calls. Left out of the submission
+    /// where the form does not offer the field: the room would refuse the
+    /// whole form.
+    pub waiting_room: Option<WaitingRoomLevel>,
     /// Entry password (XEP-0045 §10.1.2). `Some("")` removes password
     /// protection; any other value requires it and sets the password.
     /// `None` keeps the room's current password: the service never
@@ -192,13 +237,18 @@ pub fn apply_room_config_patch(form: &mut RoomConfigForm, patch: &RoomConfigPatc
             form.set_value(field, bool_form_value(value).to_string());
         }
     }
-    if form
-        .fields
-        .iter()
-        .any(|field| field.var == FIELD_PERSISTENT_ROOM)
-    {
-        if let Some(value) = patch.persistent_room {
-            form.set_value(FIELD_PERSISTENT_ROOM, bool_form_value(value).to_string());
+    for (field, value) in [
+        (
+            FIELD_PERSISTENT_ROOM,
+            patch.persistent_room.map(bool_form_value),
+        ),
+        (
+            FIELD_WAITING_ROOM,
+            patch.waiting_room.map(WaitingRoomLevel::as_form_value),
+        ),
+    ] {
+        if let Some(value) = value.filter(|_| form.offers(field)) {
+            form.set_value(field, value.to_string());
         }
     }
     if let Some(name) = patch.name.as_ref() {
@@ -470,6 +520,7 @@ mod tests {
                 members_only: Some(true),
                 public_room: Some(false),
                 persistent_room: Some(true),
+                waiting_room: Some(WaitingRoomLevel::Everyone),
                 password: None,
             },
         );
@@ -482,6 +533,7 @@ mod tests {
         assert_eq!(form.value(FIELD_MEMBERS_ONLY), Some("1"));
         assert_eq!(form.value(FIELD_PUBLIC_ROOM), Some("0"));
         assert_eq!(form.value(FIELD_PERSISTENT_ROOM), None);
+        assert_eq!(form.value(FIELD_WAITING_ROOM), None);
         // Present-but-empty description clears server-side; the field
         // must exist with an empty value.
         let desc = form
@@ -609,5 +661,35 @@ mod tests {
         form.set_value(FIELD_PERSISTENT_ROOM, "0".into());
         apply_room_config_patch(&mut form, &patch);
         assert_eq!(form.bool_value(FIELD_PERSISTENT_ROOM), Some(true));
+    }
+
+    /// A room that cannot store the level refuses a form naming it.
+    #[test]
+    fn the_waiting_room_level_is_submitted_only_where_the_form_offers_it() {
+        let patch = RoomConfigPatch {
+            waiting_room: Some(WaitingRoomLevel::Everyone),
+            ..RoomConfigPatch::default()
+        };
+        let mut unoffered = RoomConfigForm::default();
+        apply_room_config_patch(&mut unoffered, &patch);
+        assert!(unoffered.fields.is_empty());
+
+        let mut offered = RoomConfigForm::default();
+        offered.set_value(FIELD_WAITING_ROOM, "outsiders".into());
+        apply_room_config_patch(&mut offered, &patch);
+        assert_eq!(offered.value(FIELD_WAITING_ROOM), Some("everyone"));
+    }
+
+    #[test]
+    fn waiting_room_levels_are_the_wire_values_and_nothing_else() {
+        for (wire, level) in [
+            ("off", WaitingRoomLevel::Off),
+            ("outsiders", WaitingRoomLevel::Outsiders),
+            ("everyone", WaitingRoomLevel::Everyone),
+        ] {
+            assert_eq!(WaitingRoomLevel::from_form_value(wire), Some(level));
+            assert_eq!(level.as_form_value(), wire);
+        }
+        assert_eq!(WaitingRoomLevel::from_form_value("Everyone"), None);
     }
 }

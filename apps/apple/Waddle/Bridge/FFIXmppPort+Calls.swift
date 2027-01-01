@@ -182,6 +182,8 @@ extension FFIXmppPort {
             return .acknowledged
         } catch WaddleError.Stanza(condition: "forbidden", text: let reason?) where !reason.allSatisfy(\.isWhitespace) {
             return .refused(reason)
+        } catch WaddleError.KnockRequired(text: let reason?) where !reason.allSatisfy(\.isWhitespace) {
+            return .refused(reason)
         } catch {
             BridgeLog.debug("muji session initiate failed: \(error)")
             return .failed

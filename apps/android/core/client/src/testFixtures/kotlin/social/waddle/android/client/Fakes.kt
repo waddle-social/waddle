@@ -62,6 +62,7 @@ import social.waddle.client.ffi.WaddleInboxMessageContent
 import social.waddle.client.ffi.WaddleInboxReadFilter
 import social.waddle.client.ffi.WaddleInboxResult
 import social.waddle.client.ffi.WaddleJingleReason
+import social.waddle.client.ffi.WaddleKnockStatus
 import social.waddle.client.ffi.WaddleLinkPreviewLookup
 import social.waddle.client.ffi.WaddleLinkPreviewLookupStatus
 import social.waddle.client.ffi.WaddleMamPage
@@ -106,6 +107,7 @@ import social.waddle.client.ffi.WaddleTune
 import social.waddle.client.ffi.WaddleUploadSlot
 import social.waddle.client.ffi.WaddleUserSearchEntry
 import social.waddle.client.ffi.WaddleVCard4
+import social.waddle.client.ffi.WaddleWaitingRoomLevel
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.concurrent.CopyOnWriteArrayList
@@ -653,6 +655,14 @@ abstract class FakeRoomAndAdminClient : FakeRemoteSpaceClient() {
     var roomPinPermission: WaddlePinPermission? = null
 
     override suspend fun roomPinPermission(roomJid: String): WaddlePinPermission? = roomPinPermission
+
+    override suspend fun roomWaitingRoomLevel(roomJid: String): WaddleWaitingRoomLevel? = null
+
+    override suspend fun knock(roomJid: String): WaddleKnockStatus = WaddleKnockStatus.Admitted
+
+    override suspend fun knockStatus(roomJid: String): WaddleKnockStatus = WaddleKnockStatus.None
+
+    override suspend fun withdrawKnock(roomJid: String) = Unit
 
     /** Recorded (roomJid, patch) §10.2 config submits. */
     val submitConfigCalls = CopyOnWriteArrayList<Pair<String, WaddleRoomConfigPatch>>()

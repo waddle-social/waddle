@@ -493,6 +493,10 @@ pub(crate) fn presence_to_ffi(pres: InboundPresence) -> WaddlePresence {
             messaging::MucPresenceErrorKind::Join => crate::WaddleMucPresenceErrorKind::Join,
             messaging::MucPresenceErrorKind::Update => crate::WaddleMucPresenceErrorKind::Update,
         }),
+        knock_required: pres
+            .error
+            .as_ref()
+            .is_some_and(waddle_xmpp_client::StanzaError::is_knock_required),
         display_name: pres.display_name,
         from: pres.from,
         to: pres.to,
@@ -919,6 +923,10 @@ pub(crate) fn inbound_to_ffi(msg: InboundMessage) -> WaddleMessage {
                     .ok()?,
                 sid: value(NoticeValueName::sid())
                     .map(notice_session_id)
+                    .transpose()
+                    .ok()?,
+                account: value(NoticeValueName::account())
+                    .map(str::parse)
                     .transpose()
                     .ok()?,
             })
@@ -1863,6 +1871,83 @@ mod tests {
         assert_eq!(notice.code.as_str(), "removed-by-moderator");
         assert_eq!(notice.actor.as_deref(), Some("Ana"));
         assert_eq!(message.body.as_deref(), Some("Removed by Ana"));
+    }
+
+    #[test]
+    fn a_closed_wait_says_who_waited() {
+        use waddle_xmpp_core::waddle_call_notice::{
+            NoticeCode, NoticePayload, NoticeValue, NoticeValueName, NoticeValueText,
+        };
+        use xmpp_parsers::message::{Lang, Message, MessageType};
+        let message = |account: &str| {
+            let value = |name, text: &str| NoticeValue {
+                name,
+                value: NoticeValueText::new(text),
+            };
+            let mut message = Message::new_with_type(
+                MessageType::Normal,
+                Some("a@example.test/mobile".parse().expect("recipient")),
+            );
+            message.from = Some("room@muc.example.test".parse().expect("room"));
+            message
+                .bodies
+                .insert(Lang::new(), "No longer waiting".into());
+            message.payloads.push(
+                NoticePayload {
+                    code: NoticeCode::knock_closed(),
+                    values: vec![
+                        value(NoticeValueName::account(), account),
+                        value(NoticeValueName::outcome(), "withdrawn"),
+                    ],
+                }
+                .to_element(),
+            );
+            let Some(MessagingEvent::Message(message)) = messaging::parse(&message.into()) else {
+                panic!("expected Message variant");
+            };
+            inbound_to_ffi(*message)
+        };
+        let notice = message("bob@example.test")
+            .call_notice
+            .expect("knock notice");
+        assert_eq!(notice.code.as_str(), "knock-closed");
+        assert_eq!(
+            notice.account,
+            Some("bob@example.test".parse().expect("account"))
+        );
+        assert!(message("not an account@@").call_notice.is_none());
+    }
+
+    #[test]
+    fn a_held_call_marker_says_that_a_knock_lifts_it() {
+        use waddle_xmpp_core::waddle_call_admission::KnockRequired;
+        use xmpp_parsers::presence::{Presence, Type as PresenceType};
+        use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
+        let refused = |condition: Option<Element>| {
+            let mut error = StanzaError::new(
+                ErrorType::Auth,
+                DefinedCondition::Forbidden,
+                "en",
+                "Wait for a moderator.",
+            );
+            error.other = condition;
+            let mut presence = Presence::new(PresenceType::Error);
+            presence.from = Some("room@muc.waddle.test/alice".parse().expect("occupant"));
+            presence.payloads.push(error.into());
+            let stanza = Element::from(presence);
+            let Some(MessagingEvent::Presence(pres)) = messaging::parse(&stanza) else {
+                panic!("expected Presence variant");
+            };
+            presence_to_ffi(*pres)
+        };
+        let held = refused(Some(KnockRequired.into()));
+        assert!(held.knock_required);
+        assert_eq!(
+            held.muc_error_kind,
+            Some(crate::WaddleMucPresenceErrorKind::Update)
+        );
+        assert_eq!(held.error_text.as_deref(), Some("Wait for a moderator."));
+        assert!(!refused(None).knock_required);
     }
 
     #[test]

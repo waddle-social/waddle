@@ -4,7 +4,9 @@ use jid::BareJid;
 use waddle_xmpp_core::roster::RosterItem;
 
 use crate::messaging::MucAffiliation;
-use crate::xep::xep0045_owner::{RoomPinPermission, FIELD_PIN_PERMISSION};
+use crate::xep::xep0045_owner::{
+    RoomPinPermission, WaitingRoomLevel, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM,
+};
 use crate::xep::xep0402::BookmarkItem;
 use crate::xep::xep0492::{surface_bookmark_notify, NotifyMode};
 
@@ -64,6 +66,14 @@ impl DiscoInfoResult {
     pub fn pin_permission(&self) -> Option<RoomPinPermission> {
         self.form_value(super::WADDLE_ROOM_METADATA_FORM_TYPE, FIELD_PIN_PERMISSION)
             .and_then(RoomPinPermission::from_form_value)
+    }
+
+    /// Who waits before joining the room's calls, from the same form. `None`
+    /// when the room does not say, or names a level this client does not know.
+    #[must_use]
+    pub fn waiting_room(&self) -> Option<WaitingRoomLevel> {
+        self.form_value(super::WADDLE_ROOM_METADATA_FORM_TYPE, FIELD_WAITING_ROOM)
+            .and_then(WaitingRoomLevel::from_form_value)
     }
 
     /// The room's current name, from its `conference` identity (XEP-0045 §6.4).

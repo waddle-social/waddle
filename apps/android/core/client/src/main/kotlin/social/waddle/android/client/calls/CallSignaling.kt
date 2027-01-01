@@ -203,14 +203,16 @@ private class ActiveCallConnection(
             it.sendMujiSessionInitiate(roomJid, mixerJid, initiatorFullJid, sid, video)
             MujiInitiation.Acknowledged
         } catch (error: WaddleException.Stanza) {
-            val text = error.text
-            if (error.condition == "forbidden" && !text.isNullOrBlank()) {
-                MujiInitiation.Refused(text)
-            } else {
-                MujiInitiation.Failed
-            }
+            if (error.condition == "forbidden") refusedWith(error.text) else MujiInitiation.Failed
+        } catch (error: WaddleException.KnockRequired) {
+            // No screen to wait on yet: show why the call is closed to us.
+            refusedWith(error.text)
         }
     }
+
+    private fun refusedWith(text: String?): MujiInitiation =
+        if (text.isNullOrBlank()) MujiInitiation.Failed else MujiInitiation.Refused(text)
+
     override suspend fun mujiSessionTerminate(roomJid: String, sid: String): Boolean =
         verb { client -> client.terminateAtRoomMixer(roomJid, sid) }
     override suspend fun updateMujiPresence(update: MujiPresenceUpdate): Boolean = verb {

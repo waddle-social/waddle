@@ -185,6 +185,9 @@ pub struct WaddleCallNotice {
     pub actor: Option<String>,
     pub initiator: Option<BareJid>,
     pub sid: Option<InCallSessionId>,
+    /// Who waits to join the room's call (`knock-waiting`, `knock-closed`).
+    #[uniffi(default = None)]
+    pub account: Option<BareJid>,
 }
 
 /// XEP-0166 recommends an XML Nmtoken. Waddle's direct-call notices
@@ -793,6 +796,11 @@ pub struct WaddlePresence {
     /// identify the occupant by `muc_jid`. `None`: show the localpart.
     #[uniffi(default = None)]
     pub display_name: Option<String>,
+    /// The room refused our call marker because the call's waiting room
+    /// holds us: knock ([`crate::WaddleClient::knock`]). XEP-0272 sends the
+    /// marker first, so this is where a held join usually stops.
+    #[uniffi(default = false)]
+    pub knock_required: bool,
 }
 
 /// Typed payload of the `urn:xmpp:jingle:muji:0` MUC presence

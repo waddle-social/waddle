@@ -22,9 +22,9 @@ use waddle_xmpp_client::messaging::{MessagingExt, MucRole};
 use waddle_xmpp_client::xep::xep0045_owner::{
     apply_room_config_patch, build_muc_owner_config_get_iq, build_muc_owner_config_submit_iq,
     build_muc_owner_destroy_iq, parse_muc_owner_config_form, RoomConfigForm, RoomConfigPatch,
-    RoomPinPermission, FIELD_FORUM_MODE, FIELD_MEMBERS_ONLY, FIELD_MODERATED_ROOM,
-    FIELD_PASSWORD_PROTECTED, FIELD_PIN_PERMISSION, FIELD_PUBLIC_ROOM, FIELD_ROOM_DESC,
-    FIELD_ROOM_NAME,
+    RoomPinPermission, WaitingRoomLevel, FIELD_FORUM_MODE, FIELD_MEMBERS_ONLY,
+    FIELD_MODERATED_ROOM, FIELD_PASSWORD_PROTECTED, FIELD_PIN_PERMISSION, FIELD_PUBLIC_ROOM,
+    FIELD_ROOM_DESC, FIELD_ROOM_NAME, FIELD_WAITING_ROOM,
 };
 
 use crate::boundary_convert::jid_domain;
@@ -71,6 +71,38 @@ impl From<WaddlePinPermission> for RoomPinPermission {
     }
 }
 
+/// Who waits for a moderator before joining the room's calls, lowest first.
+/// Guests wait at every level.
+#[derive(uniffi::Enum, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaddleWaitingRoomLevel {
+    /// Guests only.
+    Off,
+    /// Guests, and visitors from other tenants without a lasting role.
+    Outsiders,
+    /// Everyone but the room's moderators.
+    Everyone,
+}
+
+impl From<WaddleWaitingRoomLevel> for WaitingRoomLevel {
+    fn from(value: WaddleWaitingRoomLevel) -> Self {
+        match value {
+            WaddleWaitingRoomLevel::Off => Self::Off,
+            WaddleWaitingRoomLevel::Outsiders => Self::Outsiders,
+            WaddleWaitingRoomLevel::Everyone => Self::Everyone,
+        }
+    }
+}
+
+impl From<WaitingRoomLevel> for WaddleWaitingRoomLevel {
+    fn from(value: WaitingRoomLevel) -> Self {
+        match value {
+            WaitingRoomLevel::Off => Self::Off,
+            WaitingRoomLevel::Outsiders => Self::Outsiders,
+            WaitingRoomLevel::Everyone => Self::Everyone,
+        }
+    }
+}
+
 /// Current owner-visible room configuration, projected from the
 /// XEP-0045 §10.2 config form. Every field is optional: `None` means
 /// the service did not offer that field (or reported no value), so
@@ -91,6 +123,10 @@ pub struct WaddleRoomConfig {
     /// never reported.
     #[uniffi(default = None)]
     pub password_protected: Option<bool>,
+    /// Who waits before joining the room's calls. `None`: this room cannot
+    /// store a level, so offer no choice.
+    #[uniffi(default = None)]
+    pub waiting_room: Option<WaddleWaitingRoomLevel>,
 }
 
 /// Owner edit patch for [`WaddleClient::submit_room_config`]. `None`
@@ -110,6 +146,9 @@ pub struct WaddleRoomConfigPatch {
     pub pin_permission: Option<WaddlePinPermission>,
     #[uniffi(default = None)]
     pub password: Option<String>,
+    /// Left out of the submission where the room does not offer the level.
+    #[uniffi(default = None)]
+    pub waiting_room: Option<WaddleWaitingRoomLevel>,
 }
 
 /// XEP-0055 user directory search hit (`jabber:iq:search`).
@@ -186,6 +225,10 @@ pub(crate) fn room_config_from_form(form: &RoomConfigForm) -> WaddleRoomConfig {
             .and_then(RoomPinPermission::from_form_value)
             .and_then(pin_permission_to_ffi),
         password_protected: form.bool_value(FIELD_PASSWORD_PROTECTED),
+        waiting_room: form
+            .value(FIELD_WAITING_ROOM)
+            .and_then(WaitingRoomLevel::from_form_value)
+            .map(Into::into),
     }
 }
 
@@ -209,6 +252,7 @@ pub(crate) fn patch_from_ffi(patch: WaddleRoomConfigPatch) -> RoomConfigPatch {
         forum: patch.forum,
         pin_permission: patch.pin_permission.map(RoomPinPermission::from),
         password: patch.password,
+        waiting_room: patch.waiting_room.map(Into::into),
     }
 }
 

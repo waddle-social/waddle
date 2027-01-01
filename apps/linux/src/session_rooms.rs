@@ -399,6 +399,7 @@ mod tests {
             forum: Some(true),
             pin_permission: None,
             password_protected: None,
+            waiting_room: None,
         });
         assert_eq!(settings.name, "Lounge");
         assert!(settings.public && !settings.members_only && settings.forum);
@@ -442,6 +443,7 @@ mod tests {
             error_condition: None,
             error_type: None,
             error_text: None,
+            knock_required: false,
             hand_raised: false,
             muted: false,
             muji: None,

@@ -12,6 +12,7 @@ use url::Url;
 mod blocking;
 mod boundary_convert;
 mod calendar;
+mod call_admission;
 mod call_lifecycle;
 mod calls;
 mod community_admin;
@@ -111,6 +112,7 @@ pub use calendar::{
     WaddleEventOccurrence, WaddleEventOverride, WaddleEventParticipation, WaddleRecurrence,
     WaddleRecurrenceEnd, WaddleRecurrenceFrequency, WaddleWeekday,
 };
+pub use call_admission::WaddleKnockStatus;
 pub use call_lifecycle::{
     WaddleCallDurationBucket, WaddleCallEndReason, WaddleCallLifecycleKind,
     WaddleCallLifecycleReport, WaddleCallLifecycleReportOutcome, WaddleCallReconnectBucket,
@@ -157,7 +159,7 @@ pub use remote_spaces_types::{
 };
 pub use room_admin::{
     WaddlePinPermission, WaddleRoomConfig, WaddleRoomConfigPatch, WaddleRoomMemberEntry,
-    WaddleUserSearchEntry,
+    WaddleUserSearchEntry, WaddleWaitingRoomLevel,
 };
 pub use roster::WaddleRosterContact;
 pub use services::WaddleAccountServices;
