@@ -52,15 +52,20 @@ pub fn parse_knock_status(reply: &Element) -> Option<KnockStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xmpp_parsers::iq::Iq;
 
     fn room() -> BareJid {
         "team@muc.example.org".parse().expect("room")
     }
 
-    fn reply(knock: &str) -> Element {
-        format!("<iq xmlns='jabber:client' type='result' from='team@muc.example.org' id='k1'>{knock}</iq>")
-            .parse()
-            .expect("reply")
+    fn reply(status: Option<KnockStatus>) -> Element {
+        Iq::Result {
+            from: Some(room().into()),
+            to: None,
+            id: "k1".into(),
+            payload: status.map(Element::from),
+        }
+        .into()
     }
 
     #[test]
@@ -74,28 +79,18 @@ mod tests {
             assert_eq!(iq.attr("type"), Some(iq_type));
             assert_eq!(iq.attr("to"), Some("team@muc.example.org"));
             assert!(iq.attr("id").is_some_and(|id| !id.is_empty()));
-            let expected: Element = format!("<{payload} xmlns='urn:waddle:call-admission:0'/>")
-                .parse()
-                .expect("payload");
+            let expected = Element::builder(payload, NS_CALL_ADMISSION).build();
             assert_eq!(iq.children().collect::<Vec<_>>(), [&expected]);
         }
     }
 
     #[test]
     fn the_rooms_answer_says_where_the_knock_stands() {
-        let waiting = reply(
-            "<knock xmlns='urn:waddle:call-admission:0' status='waiting' expires='2026-12-24T18:05:00Z'/>",
-        );
-        let Some(KnockStatus::Waiting { expires }) = parse_knock_status(&waiting) else {
-            panic!("waiting");
+        let waiting = KnockStatus::Waiting {
+            expires: "2026-12-24T18:05:00Z".parse().expect("time"),
         };
-        assert_eq!(expires.to_rfc3339(), "2026-12-24T18:05:00+00:00");
-        assert_eq!(
-            parse_knock_status(&reply(
-                "<knock xmlns='urn:waddle:call-admission:0' status='admitted'/>"
-            )),
-            Some(KnockStatus::Admitted)
-        );
-        assert_eq!(parse_knock_status(&reply("")), None);
+        for status in [Some(waiting), Some(KnockStatus::Admitted), None] {
+            assert_eq!(parse_knock_status(&reply(status)), status);
+        }
     }
 }
