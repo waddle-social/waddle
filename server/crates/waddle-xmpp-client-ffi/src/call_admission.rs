@@ -138,30 +138,37 @@ mod tests {
     use crate::test_support::offline_client;
     use waddle_xmpp_client::error::parse_stanza_error;
     use waddle_xmpp_client::ClientResult;
+    use waddle_xmpp_core::waddle_call_admission::KnockRequired;
+    use xmpp_parsers::iq::Iq;
+    use xmpp_parsers::stanza_error::{DefinedCondition, ErrorType, StanzaError};
 
-    fn refusal(condition: &str) -> ClientError {
-        let error: Element = format!(
-            "<iq xmlns='jabber:client' type='error' id='j1'><error type='auth'>\
-             <forbidden xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'/>\
-             <text xmlns='urn:ietf:params:xml:ns:xmpp-stanzas'>Wait for a moderator.</text>\
-             {condition}</error></iq>"
-        )
-        .parse()
-        .expect("refusal");
-        ClientError::StanzaError(parse_stanza_error(&error))
+    fn refusal(condition: Option<Element>) -> ClientError {
+        let mut error = StanzaError::new(
+            ErrorType::Auth,
+            DefinedCondition::Forbidden,
+            "en",
+            "Wait for a moderator.",
+        );
+        error.other = condition;
+        let iq = Iq::Error {
+            from: None,
+            to: None,
+            id: "j1".into(),
+            error,
+            payload: None,
+        };
+        ClientError::StanzaError(parse_stanza_error(&iq.into()))
     }
 
     #[test]
     fn a_join_says_whether_a_knock_lifts_the_refusal() {
         let text = Some("Wait for a moderator.".to_owned());
         assert_eq!(
-            join_error(&refusal(
-                "<knock-required xmlns='urn:waddle:call-admission:0'/>"
-            )),
+            join_error(&refusal(Some(KnockRequired.into()))),
             WaddleError::KnockRequired { text: text.clone() }
         );
         assert_eq!(
-            join_error(&refusal("")),
+            join_error(&refusal(None)),
             WaddleError::Stanza {
                 condition: "forbidden".into(),
                 text
@@ -189,13 +196,15 @@ mod tests {
     }
 
     impl Scripted {
-        fn new(from: &str, payload: &str) -> Self {
+        fn new(from: &str, status: Option<KnockStatus>) -> Self {
             Self {
-                reply: format!(
-                    "<iq xmlns='jabber:client' type='result' from='{from}' id='k1'>{payload}</iq>"
-                )
-                .parse()
-                .expect("reply"),
+                reply: Iq::Result {
+                    from: Some(from.parse().expect("sender")),
+                    to: None,
+                    id: "k1".into(),
+                    payload: status.map(Element::from),
+                }
+                .into(),
                 asked: Mutex::default(),
             }
         }
@@ -209,7 +218,7 @@ mod tests {
     }
 
     const ROOM: &str = "team@muc.waddle.test";
-    const ADMITTED: &str = "<knock xmlns='urn:waddle:call-admission:0' status='admitted'/>";
+    const ADMITTED: Option<KnockStatus> = Some(KnockStatus::Admitted);
 
     fn room() -> BareJid {
         ROOM.parse().expect("room")
@@ -217,7 +226,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_request_goes_to_the_room_once() {
-        let driver = Scripted::new(ROOM, "");
+        let driver = Scripted::new(ROOM, None);
         ask_room(&driver, &room(), KnockRequest::Withdraw)
             .await
             .expect("answer");
@@ -231,9 +240,9 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_room_itself_says_where_our_knock_stands() {
-        for (from, payload, expected) in [
+        for (from, status, expected) in [
             (ROOM, ADMITTED, Ok(WaddleKnockStatus::Admitted)),
-            (ROOM, "", Err(WaddleError::MalformedResponse)),
+            (ROOM, None, Err(WaddleError::MalformedResponse)),
             (
                 "team@muc.waddle.test/Mallory",
                 ADMITTED,
@@ -245,7 +254,7 @@ mod tests {
                 Err(WaddleError::UntrustedReply),
             ),
         ] {
-            let driver = Scripted::new(from, payload);
+            let driver = Scripted::new(from, status);
             assert_eq!(
                 ask_status(&driver, &room(), KnockRequest::Read).await,
                 expected,
