@@ -210,6 +210,15 @@ groups:
           annotations:
             runbook: 'DeleteRoom returned 401 in production when the admin JWT omitted `roomCreate` (#1622); that outage measured 86-132 failures/day (3.6-5.5/h) against a healthy baseline of 0. Fires on the third failed call of one operation within a rolling 24h: for a bursty break that is the same instant a per-hour rule would fire, and for a sparse event-driven operation (RemoveParticipant, UpdateParticipant, DeleteRoom on a quiet day) it is the only shape that survives call gaps longer than an hour. One or two transient timeouts per day never page. The outer max_over_time over the last hour latches a hit so three failures spread across the window edges (t=0, 12h, 23h59m) stay active well past the notification policy group_wait instead of resolving after a single scrape. Break down by `op`, then read the matching admin-call errors in waddle-server logs. Failures are observed on the real SFU-driven operations only - there is no startup probe (removed after the #1714 review).'
             summary: A LiveKit admin operation failed three times within 24h - the SFU control plane is broken.
+        - alert: SfuHealthFailing
+          expr: (max(probe_success{job="livekit-sfu-health"}) or vector(0)) < 1
+          for: 3m
+          labels:
+            severity: critical
+            team: waddle
+          annotations:
+            runbook: 'Alloy asks https://sfu.waddle.social/ every 30 s, and the shared SFU has not answered 200 for 3 minutes, or the probe itself is missing. Nobody can join a call, and running calls lose their connection after 90 s without the store. First `kubectl -n livekit get pods`. If the SFU is not ready, read its logs. If it is ready and the address answers 406, it has lost its store (chart 0.8.0 and later): its own probes ignore that on purpose, so look at the `livekit-sfu-store` pods and their sentinels. Once they are ready the SFU recovers by itself. If the address does not answer at all, check the Gateway and the certificate. If it answers 200 from outside, check grafana-alloy. To take the SFU off the store, see Rollback in infrastructure/waddle.cloud/charts/livekit-sfu/README.md.'
+            summary: The shared SFU is not healthy - nobody can join a call.
         - alert: SfuCompanionFailingAfterReady
           expr: >-
             max by (tenant, sfu, companion) (

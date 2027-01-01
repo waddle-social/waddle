@@ -1,0 +1,37 @@
+rule_files:
+  - waddle-reliability.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: a failover does not fire, a lost store does, and it clears
+    interval: 1m
+    input_series:
+      - series: 'probe_success{job="livekit-sfu-health",instance="sfu.waddle.social"}'
+        values: '1x4 0 1x4 0x5 1x4'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing"}'
+        eval_time: 8m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing"}'
+        eval_time: 12m
+        exp_samples: []
+      - expr: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing"}'
+        eval_time: 14m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing",severity="critical",team="waddle"}'
+            value: 1
+      - expr: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing"}'
+        eval_time: 17m
+        exp_samples: []
+
+  - name: a missing probe fires
+    interval: 1m
+    input_series:
+      - series: 'up{job="waddle-next-server"}'
+        values: '1x6'
+    promql_expr_test:
+      - expr: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing"}'
+        eval_time: 4m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SfuHealthFailing",alertstate="firing",severity="critical",team="waddle"}'
+            value: 1
