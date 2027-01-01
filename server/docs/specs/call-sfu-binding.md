@@ -64,10 +64,26 @@ around awaits. A final tenant write transaction rechecks the exact active
 binding and drain cutoff, runs synchronous token publication under the exact
 route and connection guards, and commits before token-bearing stanzas are
 returned. Direct invites are published only after commit. Refused initial
-requests do not create a binding. An admitted request that loses its connection
-or fails minting leaves an incumbent recoverable for a retry; a conservative
-provider-absence reaper handles abandoned bindings without canceling another
-participant's admission.
+requests do not create a binding. A request that created the binding and then
+fails before publication, or is answered without a token, ends it as
+`cancelled` at once. The write matches only
+a binding whose admission marker still equals its start time: every later
+admission moves the marker, so another participant's admission or an issued
+token is never cancelled. Nobody was in that call, so no Muji sweep is owed and
+other occupants' advertisements stand. Any other unjoined binding, such as one
+whose process stopped during setup, is left to a conservative provider-absence
+reaper.
+
+The tenant's room limit counts a live binding once its room has been observed
+on the SFU, or while its admission marker is less than two minutes old
+(`RECONCILE_GRACE_SECONDS`, the window in which an unjoined participant keeps a
+seat). An older unjoined binding stays live and joinable until the reaper ends
+it, but does not hold a slot. Signaling does not check the room limit itself: a
+replica's own registry knows neither the other replicas' calls nor which calls
+are unjoined. A token withheld after its publication committed (the requester's
+role or connection changed, visitors were switched off, or a displaced
+session's retirement could not be stored) leaves the binding to the two-minute
+rule.
 
 For a reused MUC call name, owner-side terminal cleanup precedes the XEP-0272
 preparing and active-content advertisements (Steps 1 and 2). The room actor
@@ -77,6 +93,9 @@ cleanup after an advertisement; if the incumbent ends during preparation,
 restart the Muji sequence. A fresh successor requires the current occupant's
 active advertisement, even if a background sweep has already finished before
 its Jingle request arrives.
+A start that failed before publication is not such a predecessor: it cleared no
+advertisement, so a room with no other ended call still takes an initial Jingle
+request without one.
 The background outbox partitions its bounded batch between ordinary teardown
 and deferred room work (exact terminal Muji sweeps and moderation authorization
 rechecks), lending unused capacity between classes. Deferred work re-enters
@@ -247,7 +266,8 @@ maintenance scheduling. Confirmed absence commits `sfu_drained` and the
 binding-specific room-cleanup outbox intent together. A delayed actor cleanup
 requires exact terminal proof and no successor binding. Normal completions
 persist `completed`; an abandoned binding can be marked cancelled only after
-conservative token-lifetime grace and provider absence.
+conservative token-lifetime grace and provider absence, unless its start failed
+before publication.
 
 ## Live-call administration
 
@@ -255,8 +275,9 @@ Tenant owners and [deployment operators](../../../docs/operations/tenant-calls.m
 can list a tenant's live bindings and request the end of
 one or all of them. The listing includes the bound SFU ID and type, UTC start
 time, and the number of accepted participants still in the call. The rooms
-quota counts all live bindings, including 1:1 calls and bindings still
-draining. Recording and captioned-call usage are both zero until those
+quota shows the number the room limit counts, which includes 1:1 calls and can
+be lower than the number of calls listed: a call nobody has joined stops
+counting after two minutes. Recording and captioned-call usage are both zero until those
 producers are available.
 
 An accepted end request records the termination cause and authenticated

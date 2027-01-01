@@ -14,7 +14,9 @@ use waddle_sfu::{AdminCallSite, ApiKey, CallId, CallRoomOwner, Identity, RoomSid
 
 use waddle_xmpp::muc::WaitingRoomLevel;
 
-use crate::audit_trail::{AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin};
+use crate::audit_trail::{
+    AuditActor, AuditService, AuditTrailError, AuditTrailStore, CallAdmin, PENDING_JOIN_MS,
+};
 use crate::call_teardown_outbox::CallTeardownIntentId;
 use crate::call_waiting_room::{refusal, AccountStanding, AdmissionGate, WaitingRoomRefusal};
 use crate::db::{Database, DatabaseError, Row, Rows, Transaction, WriteTransaction};
@@ -263,6 +265,15 @@ pub struct CallBinding {
     pub last_admitted_at_ms: i64,
 }
 
+impl CallBinding {
+    /// Whether the admission that started the call is still its only one:
+    /// every later one, a committed token publication included, moves the
+    /// marker past the start time.
+    pub(crate) fn only_started(&self) -> bool {
+        self.last_admitted_at_ms == self.started_at_ms
+    }
+}
+
 /// Who waits for a moderator before entering a call (#3336).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallWaitingRoom {
@@ -503,15 +514,7 @@ impl CallBindingStore {
         )?)?
         .ok_or(CallBindingError::NoAcceptingProvider)?;
         if let Some(limit) = room_limit {
-            let mut active = tx.query(
-                "SELECT COUNT(*) FROM call_sfu_bindings WHERE ended_at_ms IS NULL",
-                (),
-            )?;
-            let in_progress = match active.next_row() {
-                Some(row) => row.get::<i64>(0)?,
-                None => return Err(CallBindingError::InvalidRecord),
-            };
-            if in_progress >= i64::from(limit) {
+            if Self::room_slots_taken(tx, now_ms)? >= u64::from(limit) {
                 return Err(CallBindingError::RoomLimit { limit });
             }
         }
@@ -534,6 +537,26 @@ impl CallBindingStore {
             gate.check(tx, &binding, tenant, identities, false)?;
         }
         Ok(binding)
+    }
+
+    /// The live calls that count against the tenant's room limit: those whose
+    /// room was seen on the SFU, and those admitted to recently enough that
+    /// somebody may still be on the way in. An older unjoined call stays live
+    /// and joinable without a slot.
+    pub(crate) fn room_slots_taken(
+        tx: &mut WriteTransaction<'_, '_>,
+        now_ms: i64,
+    ) -> Result<u64, CallBindingError> {
+        let pending_since = now_ms.saturating_sub(PENDING_JOIN_MS);
+        let mut counted = tx.query(
+            "SELECT COUNT(*) FROM call_sfu_bindings WHERE ended_at_ms IS NULL AND (observed_room_sid IS NOT NULL OR last_admitted_at_ms > ?)",
+            crate::db_params![pending_since],
+        )?;
+        let count = counted
+            .next_row()
+            .ok_or(CallBindingError::InvalidRecord)?
+            .get::<i64>(0)?;
+        u64::try_from(count).map_err(|_| CallBindingError::InvalidRecord)
     }
 
     /// Admit only an existing incumbent in this write transaction. This
@@ -1168,6 +1191,26 @@ impl CallBindingStore {
         let changed = tx.execute(
             "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=? AND last_admitted_at_ms<=?",
             crate::db_params![now_ms, binding_id.to_string(), expected_admission_ms, cutoff_ms],
+        )? == 1;
+        if changed {
+            crate::call_waiting_room::signal();
+        }
+        Ok(changed)
+    }
+
+    /// End a binding no token was ever issued for. The statement matches
+    /// [`CallBinding::only_started`], so nobody else can have been let in.
+    pub(crate) fn end_unpublished(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding_id: BindingId,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingError> {
+        if now_ms < 0 {
+            return Err(CallBindingError::InvalidTime);
+        }
+        let changed = tx.execute(
+            "UPDATE call_sfu_bindings SET ended_at_ms=MAX(?, started_at_ms), end_reason='cancelled' WHERE binding_id=? AND ended_at_ms IS NULL AND termination_requested_at_ms IS NULL AND provider_operation_token IS NULL AND observed_room_sid IS NULL AND last_admitted_at_ms=started_at_ms",
+            crate::db_params![now_ms, binding_id.to_string()],
         )? == 1;
         if changed {
             crate::call_waiting_room::signal();

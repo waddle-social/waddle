@@ -1487,6 +1487,18 @@ impl CallBindingManager {
             .await?)
     }
 
+    pub(crate) async fn end_unpublished(
+        &self,
+        binding: &CallBinding,
+    ) -> Result<bool, CallBindingManagerError> {
+        let state = self.state()?;
+        let (_, entry) = self.entry_for_existing(&state, &binding.call_id)?;
+        Ok(entry
+            .authority
+            .end_unpublished(binding, crate::time::now_ms())
+            .await?)
+    }
+
     pub(crate) async fn observe_participant_joined(
         &self,
         binding: &CallBinding,

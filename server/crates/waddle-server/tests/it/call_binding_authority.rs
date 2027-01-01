@@ -3275,20 +3275,7 @@ async fn detached_maintenance_checks_attachment_before_querying_closed_database(
 #[tokio::test]
 async fn simultaneous_starts_on_two_replicas_cannot_exceed_the_room_limit() {
     let db = Database::in_memory("binding-room-limit").await.expect("db");
-    let mut replicas = Vec::new();
-    for _ in 0..2 {
-        let (descriptor, handle) = provider("wss://provider.example.test/");
-        let router = Arc::new(SfuRouter::new(
-            Some((*handle).clone()),
-            Arc::new(NoDedicated),
-        ));
-        let replica = authority(db.clone(), router);
-        replica
-            .select_current(Some((&descriptor, handle)), 10, 50)
-            .await
-            .expect("select");
-        replicas.push(replica);
-    }
+    let replicas = two_replicas(&db).await;
     let starter = AuditActor::Service(AuditService::SignalingCleanup);
     let start = |replica: usize, room: &str, now_ms: i64| {
         let (replica, room, starter) = (&replicas[replica], call(room), &starter);
@@ -3339,6 +3326,134 @@ async fn simultaneous_starts_on_two_replicas_cannot_exceed_the_room_limit() {
         .await
         .expect("freed slot");
     assert!(start(0, "one-too-many@muc.example.test", 22).await.is_err());
+}
+
+/// Two replicas of one tenant, sharing its database and its SFU.
+async fn two_replicas(db: &Database) -> [CallBindingAuthority; 2] {
+    let (descriptor, service) = provider("wss://provider.example.test/");
+    let replicas = [(); 2].map(|()| {
+        authority(
+            db.clone(),
+            Arc::new(SfuRouter::new(
+                Some((*service).clone()),
+                Arc::new(NoDedicated),
+            )),
+        )
+    });
+    for replica in &replicas {
+        replica
+            .select_current(Some((&descriptor, Arc::clone(&service))), 10, 50)
+            .await
+            .expect("select");
+    }
+    replicas
+}
+
+/// Start the call of `room` for a tenant allowed one call at a time.
+async fn start_only_call(
+    replica: &CallBindingAuthority,
+    room: &CallId,
+    now_ms: i64,
+) -> Result<CallBinding, CallBindingAuthorityError> {
+    replica
+        .bind_authorized_with_actor(
+            room,
+            now_ms,
+            fixture_admission(room, &[]),
+            &AuditActor::Service(AuditService::SignalingCleanup),
+            Some(1),
+        )
+        .await
+}
+
+fn refused_by_the_room_limit(start: Result<CallBinding, CallBindingAuthorityError>) -> bool {
+    matches!(
+        start,
+        Err(CallBindingAuthorityError::Store(
+            CallBindingError::RoomLimit { limit: 1 }
+        ))
+    )
+}
+
+#[tokio::test]
+async fn a_failed_start_ends_its_call_only_while_nobody_else_was_admitted() {
+    let db = Database::in_memory("binding-failed-start")
+        .await
+        .expect("db");
+    let [starter, other] = two_replicas(&db).await;
+    let (room, next) = (call("room@muc.example.test"), call("next@muc.example.test"));
+
+    // Alone: the slot is free at once, on the other replica too.
+    let failed = start_only_call(&starter, &room, 11).await.expect("start");
+    assert!(starter.end_unpublished(&failed, 12).await.expect("end"));
+    assert!(!starter.end_unpublished(&failed, 13).await.expect("again"));
+    let second = start_only_call(&other, &next, 14).await.expect("free slot");
+
+    // Somebody was let in on the other replica in the meantime.
+    starter
+        .admit_existing(&next, 15)
+        .await
+        .expect("admit")
+        .expect("running call");
+    assert!(!other.end_unpublished(&second, 16).await.expect("kept"));
+    let kept = starter.binding(&next, second.id).await.expect("read");
+    assert!(kept.expect("record").end.is_none());
+    assert!(refused_by_the_room_limit(
+        start_only_call(&starter, &room, 17).await
+    ));
+}
+
+#[tokio::test]
+async fn a_call_nobody_joined_stops_counting_after_two_minutes_and_counts_again_once_joined() {
+    let db = Database::in_memory("binding-unjoined").await.expect("db");
+    let [starter, other] = two_replicas(&db).await;
+    let room_name = "room@muc.example.test";
+    let [room, next, last] =
+        [room_name, "next@muc.example.test", "last@muc.example.test"].map(call);
+    let alice = member("alice@example.test", Some(room_name));
+
+    let unjoined = start_only_call(&starter, &room, 11).await.expect("start");
+    // Two minutes run from the latest join token, not from the start.
+    assert_eq!(
+        take_seat(
+            &starter,
+            &unjoined,
+            50_000,
+            std::slice::from_ref(&alice),
+            None
+        )
+        .await,
+        Ok(())
+    );
+    assert!(refused_by_the_room_limit(
+        start_only_call(&other, &next, 169_999).await
+    ));
+    let second = start_only_call(&other, &next, 170_000)
+        .await
+        .expect("the unjoined call no longer counts");
+
+    // Alice joins on the token she still holds: her call was not ended.
+    let media = ObservedCallSids {
+        binding_id: Some(unjoined.id),
+        room_sid: Some(RoomSid::try_new("room-sid").expect("room SID")),
+        participant_sid: Some(ParticipantSid::try_new("alice-sid").expect("participant SID")),
+        media_generation: None,
+        observed_event_at: None,
+    };
+    assert_eq!(
+        starter
+            .observe_join_without_credential(&room, unjoined.id, &alice.identity, &media, 170_001)
+            .await
+            .expect("join"),
+        ParticipantObservation::Applied
+    );
+    assert!(other
+        .end_confirmed(&second, 170_002, BindingEndReason::Completed)
+        .await
+        .expect("end the second call"));
+    assert!(refused_by_the_room_limit(
+        start_only_call(&other, &last, 900_000).await
+    ));
 }
 
 fn member(account: &str, room: Option<&str>) -> AuthorizedParticipant {

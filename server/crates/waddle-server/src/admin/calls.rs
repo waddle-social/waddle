@@ -18,6 +18,7 @@ use waddle_xmpp::commands::{CommandContext, CommandRegistry, CommandResult, Note
 use waddle_xmpp::XmppError;
 
 use crate::audit_trail::{AccountSubject, AuditResult, CallAdmin, OwnerCallCommand, OwnerCallNode};
+use crate::call_binding::CallBindingStore;
 use crate::call_binding_authority::CallBindingAuthorityError;
 use crate::db::{write_settled, Database, Settle};
 use crate::server::tenant_scope::TenantScope;
@@ -140,13 +141,15 @@ async fn list(
     let tenant = state
         .active_tenant_at_account_domain(scope.tenant.as_str())
         .ok_or_else(unavailable)?;
-    let calls = write_settled::<_, CallBindingAuthorityError, _>(db, move |tx| {
+    let (calls, room_slots) = write_settled::<_, CallBindingAuthorityError, _>(db, move |tx| {
+        let now_ms = crate::time::now_ms();
         let calls = inventory::live_calls(tx)?;
+        let room_slots = CallBindingStore::room_slots_taken(tx, now_ms)?;
         OwnerCallCommand::List {
             live_count: calls.len(),
         }
-        .append(tx, crate::time::now_ms(), actor, AuditResult::Succeeded)?;
-        Ok(Settle::Commit(calls))
+        .append(tx, now_ms, actor, AuditResult::Succeeded)?;
+        Ok(Settle::Commit((calls, room_slots)))
     })
     .await
     .map_err(|error| {
@@ -160,7 +163,7 @@ async fn list(
         .tenant_resolver
         .call_settings(scope.tenant.tenant_id());
     let notes = vec![
-        quota_note("Rooms", calls.len(), Some(limits.max_concurrent_rooms)),
+        quota_note("Rooms", room_slots, Some(limits.max_concurrent_rooms)),
         quota_note(
             "Recordings",
             0,
@@ -179,7 +182,7 @@ async fn list(
     })
 }
 
-fn quota_note(label: &str, used: usize, limit: Option<Option<u32>>) -> Note {
+fn quota_note(label: &str, used: u64, limit: Option<Option<u32>>) -> Note {
     let limit = match limit {
         Some(Some(limit)) => limit.to_string(),
         Some(None) => "unlimited".to_owned(),

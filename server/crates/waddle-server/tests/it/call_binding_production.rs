@@ -5,6 +5,7 @@ mod admission_notices;
 mod admission_races;
 mod admit_deny;
 mod call_token_refresh;
+mod failed_start;
 mod host_mute;
 mod host_mute_visitors;
 mod knock;

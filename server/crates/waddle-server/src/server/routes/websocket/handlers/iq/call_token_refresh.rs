@@ -291,7 +291,9 @@ fn mint(
         )));
     }
     let capabilities = MediaCapabilities::direct_call_peer();
+    // The call holds its binding already: refreshing starts no room.
     let grant = policy
+        .without_room_limit()
         .authorize(sfu, domain, muc_domain, call, identity)
         .map_err(|denial| -> Refusal {
             tracing::warn!(room = %call.as_str(), reason = %denial, "call token refresh refused by tenant calls policy");
