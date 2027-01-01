@@ -64,10 +64,20 @@ around awaits. A final tenant write transaction rechecks the exact active
 binding and drain cutoff, runs synchronous token publication under the exact
 route and connection guards, and commits before token-bearing stanzas are
 returned. Direct invites are published only after commit. Refused initial
-requests do not create a binding. An admitted request that loses its connection
-or fails minting leaves an incumbent recoverable for a retry; a conservative
-provider-absence reaper handles abandoned bindings without canceling another
-participant's admission.
+requests do not create a binding. A request that created the binding and then
+fails before publication ends it as `cancelled` at once. The write matches only
+a binding whose admission marker still equals its start time: every later
+admission moves the marker, so another participant's admission or an issued
+token is never cancelled. Nobody was in that call, so no Muji sweep is owed and
+other occupants' advertisements stand. Any other unjoined binding, such as one
+whose process stopped during setup, is left to a conservative provider-absence
+reaper.
+
+The tenant's room limit counts a live binding once its room has been observed
+on the SFU, or while its admission marker is less than two minutes old
+(`RECONCILE_GRACE_SECONDS`, the window in which an unjoined participant keeps a
+seat). An older unjoined binding stays live and joinable until the reaper ends
+it, but does not hold a slot.
 
 For a reused MUC call name, owner-side terminal cleanup precedes the XEP-0272
 preparing and active-content advertisements (Steps 1 and 2). The room actor
@@ -255,8 +265,9 @@ Tenant owners and [deployment operators](../../../docs/operations/tenant-calls.m
 can list a tenant's live bindings and request the end of
 one or all of them. The listing includes the bound SFU ID and type, UTC start
 time, and the number of accepted participants still in the call. The rooms
-quota counts all live bindings, including 1:1 calls and bindings still
-draining. Recording and captioned-call usage are both zero until those
+quota shows the number the room limit counts, which includes 1:1 calls and can
+be lower than the number of calls listed: a call nobody has joined stops
+counting after two minutes. Recording and captioned-call usage are both zero until those
 producers are available.
 
 An accepted end request records the termination cause and authenticated

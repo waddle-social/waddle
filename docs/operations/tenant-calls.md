@@ -155,11 +155,15 @@ no participant is registered. Call-setup metrics count it as
 
 ## How the quota is enforced
 
-- **Room limit, exact.** A call counts from the moment it starts until it
-  ends. The count is taken in the same database transaction that records the
-  new call, so calls started at the same instant, on any replica, cannot
-  exceed the limit. A call that was started and never joined keeps counting
-  until the server gives it up as abandoned (about an hour).
+- **Room limit.** A call counts from the moment it starts until it ends. The
+  count is taken in the same database transaction that records the new call,
+  so calls started at the same instant, on any replica, cannot exceed the
+  limit. A start that fails before its join token is issued frees its slot at
+  once. A call nobody has joined stops counting two minutes after its last
+  join token was issued. It is not ended: a person who joins it later on a
+  still valid token gets in, and it counts again from then on. Late joins can
+  therefore take a tenant over its limit; no new call starts until it is
+  below the limit again.
 - **Participant limit, bounded.** For a room call the server counts the
   participants the SFU has reported as joined, plus those given a join token
   in the last two minutes who have not joined yet. The count is taken in the
