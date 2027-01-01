@@ -138,13 +138,16 @@ public struct CallServiceNotice: Hashable, Sendable {
     let text: String
     let initiator: BareJID?
     let sid: String?
+    /// Who waits to be let in, or stopped waiting.
+    let account: BareJID?
 
     public init(
         code: String, from: BareJID, to: JID, isBroadcast: Bool, text: String,
-        initiator: BareJID? = nil, sid: String? = nil
+        initiator: BareJID? = nil, sid: String? = nil, account: BareJID? = nil
     ) {
         self.initiator = initiator
         self.sid = sid
+        self.account = account
         self.code = code
         self.from = from
         self.to = to

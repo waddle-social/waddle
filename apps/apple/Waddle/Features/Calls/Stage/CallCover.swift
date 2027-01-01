@@ -31,7 +31,11 @@ private struct CallCover: ViewModifier {
             get: { covers },
             set: { shows in if !shows { minimise() } }
         )) {
-            CallStageHost(coversScreen: true)
+            VStack(spacing: 0) {
+                // The dock's is behind this cover.
+                CallWaitingListCard(isInSheet: true)
+                CallStageHost(coversScreen: true)
+            }
                 // The stage's ground reaches under the status bar and the home indicator; its contents do not.
                 .background(Theme.Colors.seaDeep.ignoresSafeArea())
                 .background(CallCoverMark())

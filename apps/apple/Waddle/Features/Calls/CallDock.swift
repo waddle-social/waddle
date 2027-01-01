@@ -15,6 +15,7 @@ struct CallDock: View {
         VStack(spacing: 0) {
             dock
             CallWaitCard(isInSheet: isInSheet)
+            CallWaitingListCard(isInSheet: isInSheet)
         }
     }
 
