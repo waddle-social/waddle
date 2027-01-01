@@ -17,7 +17,7 @@ spec:
       chart: livekit-sfu
       # One exact version: moving it replaces the only SFU pod, which ends
       # every call. Merge a change of it in a window with no calls.
-      version: 0.7.1
+      version: 0.8.0
       sourceRef:
         kind: HelmRepository
         name: livekit-sfu
