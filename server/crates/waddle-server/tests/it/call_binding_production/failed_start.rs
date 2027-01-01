@@ -8,11 +8,13 @@ use minidom::Element;
 use waddle_server::audit_trail::{
     AuditActor, AuditResult, AuditService, CallAuditEvent, CallEndReason,
 };
-use waddle_server::call_binding::CallBinding;
+use waddle_server::call_binding::{BindingEndReason, CallBinding};
 use waddle_server::call_binding_authority::CallBindingAuthority;
 use waddle_server::call_waiting_room::{AccountStanding, AdmissionGate, AdmissionRequest};
 use waddle_server::server::tenancy_bootstrap::TenantManifestSpec;
-use waddle_server::test_support::{account_resources, reload_tenants};
+use waddle_server::test_support::{
+    account_resources, drain_terminal_muji_at_admission, reload_tenants,
+};
 use waddle_sfu::{CallId, Identity, SfuRouter, SfuService};
 use waddle_ws_test_support::iq::{send_iq, send_stanza};
 use waddle_ws_test_support::WsXmppClient;
@@ -122,6 +124,15 @@ async fn a_failed_start_ends_as_cancelled_and_leaves_the_room_ready_for_others()
 }
 
 #[tokio::test]
+async fn a_call_can_be_started_without_an_advertisement_after_a_failed_start() {
+    let visit = Visit::start(&one_call(true)).await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
+    let _bob = fail_a_visitors_start(&visit).await;
+
+    join_call(&mut alice, "unadvertised").await;
+}
+
+#[tokio::test]
 async fn a_start_refused_its_token_does_not_hold_the_only_slot() {
     let visit = Visit::start(&one_call(true)).await;
     let mut alice = visit.fixture.creator_with_waiting_room_off().await;
@@ -204,4 +215,29 @@ async fn a_call_nobody_joined_gives_its_slot_to_the_next_one_and_can_still_be_jo
     // The room's call was not ended, and joining it takes no free slot.
     join_call(&mut alice, "late").await;
     assert_eq!(visit.binding().await.id, unjoined.id);
+}
+
+#[tokio::test]
+async fn a_call_ended_unjoined_still_asks_the_next_starter_to_advertise() {
+    let visit = Visit::start(&one_call(true)).await;
+    let mut alice = visit.fixture.creator_with_waiting_room_off().await;
+    let unjoined = unjoined_call(&visit, 121_000).await;
+    // Its end clears the room's advertisements, as the reaper's does.
+    assert!(visit
+        .fixture
+        .manager
+        .end_confirmed(&unjoined, BindingEndReason::Cancelled)
+        .await
+        .expect("end the unjoined call"));
+    drain_terminal_muji_at_admission(&visit.fixture.state, &unjoined.call_id)
+        .await
+        .expect("clear the advertisements");
+
+    let frames = join_call_response(&mut alice, "unadvertised").await;
+    assert!(
+        frames
+            .last()
+            .is_some_and(|frame| frame.contains("restart Muji preparation")),
+        "{frames:?}"
+    );
 }

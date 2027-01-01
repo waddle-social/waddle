@@ -335,8 +335,8 @@ async fn bind_and_publish(
     let admission = {
         let _successor_guard = if let Some(room) = room.as_ref().filter(|_| existing_id.is_none()) {
             // A Step 2 refused during old-call cleanup might be followed
-            // immediately by Jingle from a fire-and-forget client. After
-            // terminal history exists, require the exact occupant to have
+            // immediately by Jingle from a fire-and-forget client. After a
+            // call that got past its setup, require the exact occupant to have
             // successfully advertised active contents. The completion lock
             // prevents the old sweep from finishing between this check and
             // the binding CAS. Never carry it across provider preparation.
@@ -345,7 +345,7 @@ async fn bind_and_publish(
                     .await;
             let advertised = async {
                 let store = manager.binding_outbox(&call_id)?;
-                if !store.has_terminal_binding(&call_id).await.ok()? {
+                if !store.successor_must_advertise(&call_id).await.ok()? {
                     return Some(true);
                 }
                 let actor = crate::server::routes::websocket::get_room_actor_result(state, room)

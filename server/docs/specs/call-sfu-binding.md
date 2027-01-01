@@ -93,6 +93,9 @@ cleanup after an advertisement; if the incumbent ends during preparation,
 restart the Muji sequence. A fresh successor requires the current occupant's
 active advertisement, even if a background sweep has already finished before
 its Jingle request arrives.
+A start that failed before publication is not such a predecessor: it cleared no
+advertisement, so a room with no other ended call still takes an initial Jingle
+request without one.
 The background outbox partitions its bounded batch between ordinary teardown
 and deferred room work (exact terminal Muji sweeps and moderation authorization
 rechecks), lending unused capacity between classes. Deferred work re-enters
