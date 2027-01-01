@@ -194,7 +194,7 @@ export function useDmLiveMerge(deps: UseDmLiveMergeDeps) {
       return;
     }
     if (!session.value) return;
-    const row = fromLiveDmMessage(session.value, msg, (id) => findMessageById(messages.value, id));
+    const row = fromLiveDmMessage(session.value, msg);
     // XEP-0045 §7.5: a MUC private message from an occupant carries only a
     // nick; pin it to the nick's disclosed holder on arrival.
     const occupant = row.authorOccupantJid;

@@ -221,14 +221,15 @@ outside (issue #1556).
 
 ## Network policy
 
-The SFU is default-deny (`gitops/livekit-sfu/networkpolicy.yaml`). Egress allows
+The SFU is default-deny ([the chart's policy](livekit-network-policy.md)). Egress allows
 TCP 3000 only to pods in `waddle-next` labelled
 `app.kubernetes.io/name=waddle-server` and `app.kubernetes.io/instance=waddle`
 (the operator's selector labels, the same ones the Service selects). The server
 pods have no ingress restriction: the operator only creates a NetworkPolicy when
 `clustering.enabled` is true, and it is false here.
 
-If the WaddleServer is renamed, update both the URL and the egress selector.
+The chart takes the egress selector from the webhook URL. If the WaddleServer is
+renamed, update the URL.
 
 ## Verify
 

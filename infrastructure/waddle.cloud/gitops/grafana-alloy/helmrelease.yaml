@@ -221,6 +221,38 @@ spec:
             scrape_interval = "30s"
           }
 
+          // ---------- Health of the LiveKit SFU ----------
+          // `/` answers 200 only while the SFU can serve joins. An SFU on
+          // its store also answers 406 while it has lost the store, which
+          // none of its own metrics shows.
+          prometheus.exporter.blackbox "livekit_sfu_health" {
+            config = "{ modules: { http_2xx: { prober: http, timeout: 10s } } }"
+            target {
+              name    = "livekit-sfu"
+              address = "https://sfu.waddle.social/"
+              module  = "http_2xx"
+            }
+          }
+
+          discovery.relabel "livekit_sfu_health" {
+            targets = prometheus.exporter.blackbox.livekit_sfu_health.targets
+            rule {
+              target_label = "instance"
+              replacement  = "sfu.waddle.social"
+            }
+            rule {
+              target_label = "job"
+              replacement  = "livekit-sfu-health"
+            }
+          }
+
+          prometheus.scrape "livekit_sfu_health" {
+            targets         = discovery.relabel.livekit_sfu_health.output
+            forward_to      = [otelcol.receiver.prometheus.livekit_sfu.receiver]
+            scrape_interval = "30s"
+            scrape_timeout  = "15s"
+          }
+
           otelcol.receiver.prometheus "livekit_sfu" {
             output {
               metrics = [otelcol.processor.batch.default.input]

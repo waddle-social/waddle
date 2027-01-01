@@ -31,7 +31,7 @@ import { extractDroppedFiles } from "@/lib/xmpp/file-upload";
 import type { ChannelSummary, SpaceSummary } from "@/lib/chat-types";
 import type { RoomLocation } from "@/lib/channel-grouping";
 import { authorAvatarJid, isBotJid, occupantJidDirectory, roomOccupantAvatarJid, typingAuthorAvatarJid } from "@/lib/avatars/author-jid";
-import { dmPeerLabel, personLabel, replyAuthorAddress } from "@/lib/display-names";
+import { dmPeerLabel, personLabel } from "@/lib/display-names";
 import { bareJidKey, barePeerJid } from "@/lib/xmpp/jid";
 import type { ExtensionAnnotationAction, TimelineMessage, MarkupSpan, MessageReference } from "@/lib/chat-ui";
 import type { CallMedia } from "@/lib/calls/types";
@@ -76,6 +76,7 @@ import {
 import { $livePresence, liveShow, presenceFromShow } from "@/presence/live-presence";
 import { presenceLabel, type PresenceShow } from "@/presence/presence-label";
 import { prefersCoarsePointer } from "./message-row-tap";
+import { indexReplyOriginals, replyTargetFor, type ReplyTarget } from "./reply-quote";
 import { useConnectionNotice } from "./composables/use-connection-notice";
 import { useMessageJump } from "./composables/use-message-jump";
 import { canModerateMessages } from "./message-moderation";
@@ -214,6 +215,7 @@ const emit = defineEmits<{
 
 // Hide thread members from the main feed — they live inside the thread panel.
 const feedMessages = computed(() => props.messages.filter(isFeedTimelineMessage));
+const replyOriginals = computed(() => indexReplyOriginals(props.messages));
 const { mode: scrollDirection, isTopPinned } = useScrollDirectionPreference();
 const orderedFeedMessages = computed(() =>
   orderTimelineForScrollDirection(feedMessages.value, scrollDirection.value),
@@ -264,7 +266,7 @@ const newMessagesDividerPlacement = computed(() =>
 const olderSentinelPosition = computed(() => scrollDirection.value === "social" ? "end" : "start");
 const callState = useStore($callState);
 
-const replyingTo = ref<{ id: string; author: string; body?: string; preview?: string } | null>(null);
+const replyingTo = ref<ReplyTarget | null>(null);
 // ArrowUp in an empty composer: the row whose id matches opens its edit form.
 const editRequest = ref<{ id: string; n: number } | null>(null);
 function editLastOwnMessage() {
@@ -298,14 +300,7 @@ function closeExtensionLauncher() {
 }
 
 function beginReply(message: TimelineMessage) {
-  // The sender's address, so the chip and the optimistic row label it by
-  // display name; the wire reply target comes from the parent row itself.
-  const author = replyAuthorAddress(message);
-  replyingTo.value = {
-    id: message.id,
-    author,
-    ...(message.body ? { body: message.body, preview: message.body } : {}),
-  };
+  replyingTo.value = replyTargetFor(message);
   focusComposer();
 }
 
@@ -1283,6 +1278,7 @@ const cls = {
             :thread-last-reply-at="threadChipLastReplyAt(msg.id)"
             :thread-latest-reply="threadChipLatestReply(msg.id)"
             :thread-attention="threadChipAttention(msg.id)"
+            :reply-original="replyOriginals.get(msg.replyTo?.id)"
             :grouped="isGroupedFollowUp(msg)"
             :reaction-mode-selected="reactionMode?.selectedMessageId === msg.id"
             :invoke-extension-action="props.invokeExtensionAction"

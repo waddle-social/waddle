@@ -40,6 +40,14 @@ spec:
         - ports:
             - port: {{ . | quote }}
               protocol: TCP
+    {{- if $.Values.store.enabled }}
+    # The probes, see livekit-sfu.aliveEndpoint.
+    - fromEntities: [host]
+      toPorts:
+        - ports:
+            - port: {{ . | quote }}
+              protocol: TCP
+    {{- end }}
     {{- end }}
     # The Gateway proxy uses the ingress identity or runs on the host.
     - fromEntities: [ingress, host, remote-node]
@@ -101,18 +109,19 @@ spec:
             - port: {{ .port | quote }}
               protocol: TCP
     {{- end }}
-    {{- with .Values.networkPolicy.storePort }}
-    {{- if or (lt (int .) 1) (gt (int .) 65535) }}
-    {{- fail "networkPolicy.storePort must be within 1-65535 or zero to disable" }}
-    {{- end }}
+    {{- if .Values.store.enabled }}
+    {{- range $component, $port := dict "store" "6379" "store-sentinel" "26379" }}
     - toEndpoints:
         - matchLabels:
-            k8s:app.kubernetes.io/instance: {{ $.Release.Name | quote }}
-            k8s:app.kubernetes.io/component: store
+            k8s:io.kubernetes.pod.namespace: {{ $.Release.Namespace | quote }}
+            {{- range $label, $value := include "livekit-sfu.store.selectorLabels" (dict "root" $ "component" $component) | fromYaml }}
+            k8s:{{ $label }}: {{ $value | quote }}
+            {{- end }}
       toPorts:
         - ports:
-            - port: {{ . | quote }}
+            - port: {{ $port | quote }}
               protocol: TCP
+    {{- end }}
     {{- end }}
     {{- if include "livekit-sfu.coturnEnabled" . }}
     - toEndpoints:

@@ -15,9 +15,9 @@ spec:
   chart:
     spec:
       chart: livekit-sfu
-      # Keep chart and image aligned across independently published artifacts.
-      # 0.2.0 is outside the previous 0.1.x selector.
-      version: 0.2.0
+      # One exact version: moving it replaces the only SFU pod, which ends
+      # every call. Merge a change of it in a window with no calls.
+      version: 0.8.0
       sourceRef:
         kind: HelmRepository
         name: livekit-sfu
@@ -45,7 +45,7 @@ spec:
       # Deliver over the in-cluster Service of the waddle-next server
       # (WaddleServer `waddle`, namespace waddle-next, port 3000). The public
       # URL hairpinned through the gateway and never reached the handler. The
-      # SFU CiliumNetworkPolicy allows exactly this egress; keep them in step.
+      # chart's network policy takes the egress it allows from this URL.
       urls:
         - http://waddle.waddle-next.svc.cluster.local:3000/api/v1/livekit/webhook
     livekit:
@@ -54,28 +54,28 @@ spec:
         use_external_ip: true
         tcp_port: 30881
         udp_port: 30882
-      turn:
-        enabled: true
-        domain: turn.waddle.social
-        udp_port: 30478
-        tls_port: 443
-        relay_range_start: 30000
-        relay_range_end: 40000
-        # See charts/livekit-sfu/values.yaml for the rationale of both
-        # keys; stated explicitly here because the restricted-peer relay
-        # policy is a deliberate per-deployment security decision.
-        ttl_seconds: 3600
-        allow_restricted_peer_cidrs: []
     nodePorts:
       rtc:
         enabled: true
         tcp: 30881
         udp: 30882
-      turnUdp:
-        enabled: true
-        udp: 30478
     turn:
       secretName: turn-waddle-social-tls
+    # Coturn accepts the TURN credentials that waddle-server mints. Its host,
+    # ports and secret are the server's (waddle-next/livekit-external-secret.yaml).
+    coturn:
+      enabled: true
+      host: turn.waddle.social
+      udpPort: 30478
+      nodePort: 30478
+      tlsPort: 443
+      # LIVEKIT_TURN_TTL_SECONDS, which the server leaves at its default.
+      ttlSeconds: 3600
+      # The node's public address, which the SFU finds over STUN and advertises.
+      # It is the only peer that coturn relays to.
+      peerIP: 51.159.109.202
+      auth:
+        existingSecret: livekit-sfu-turn-auth
     resources:
       requests:
         cpu: 500m
@@ -83,3 +83,12 @@ spec:
       limits:
         cpu: "2"
         memory: 2Gi
+    # It covers a store restart, not the loss of the node. Charts before 0.8.0
+    # do not connect the SFU to it.
+    store:
+      enabled: true
+      auth:
+        existingSecret: livekit-sfu-store-auth
+      persistence:
+        # Kubernetes refuses to change this on a running store.
+        storageClassName: openebs-mayastor

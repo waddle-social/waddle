@@ -135,6 +135,21 @@ sentinel_addresses:
 {{- end }}
 {{- end -}}
 
+{{/*
+What readiness and liveness ask. With a store, `/` answers only while the SFU
+gets its own pings back through the store. Without the store the calls go on, so
+it must not cost the pod its media ports or end them.
+*/}}
+{{- define "livekit-sfu.aliveEndpoint" -}}
+{{- if .Values.store.enabled -}}
+path: /metrics
+port: prometheus
+{{- else -}}
+path: /
+port: http
+{{- end -}}
+{{- end -}}
+
 {{- define "livekit-sfu.turnName" -}}
 {{- printf "%s-turn" (include "livekit-sfu.fullname" .) -}}
 {{- end -}}

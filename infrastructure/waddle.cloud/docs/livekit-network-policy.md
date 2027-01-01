@@ -20,12 +20,9 @@ relay range, metrics namespace and webhook destination.
   and kube-dns in `kube-system`. DNS rules allow traffic to resolved IPs.
   TLS checks the server name. Neither the path nor the HTTP method is a
   network policy boundary.
-- Set `networkPolicy.storePort` only when the SFU has a store. The default
-  of zero permits no store traffic. A positive value allows TCP in the
-  release namespace to pods labelled `app.kubernetes.io/component=store`
-  and `app.kubernetes.io/instance=<release>`. Leave it at zero for the chart's
-  own store (`store.enabled`): the SFU does not use it yet, and it also needs a
-  way to the sentinels (#1535). That store brings its own policy,
+- With `store.enabled`, the SFU may reach the data pods (6379) and the sentinels
+  (26379) of its own release's store, and the node may reach the SFU's metrics
+  port for its probes. The store brings its own policy,
   `<release>-store-policy`, described in the
   [chart README](../charts/livekit-sfu/README.md#connect-to-it).
 - Setting `coturn.enabled` requires `networkPolicy.enabled`. The chart adds
@@ -40,55 +37,14 @@ relay range, metrics namespace and webhook destination.
 - Embedded TURN forwards media to the advertised RTC candidate over UDP,
   including for a client connected over TURN/TLS. When that candidate is a
   NodePort, the policy permits egress to `host` and `remote-node` only on
-  this release’s RTC UDP port (30882 on the shared SFU). The TURN listener
+  this release’s RTC UDP port. The TURN listener
   and relay allocation range grant no additional access to node ports.
 - Clusters without Cilium and deployments using `podHostNetwork` need
   separate isolation. Install it before setting `networkPolicy.enabled=false`.
   Retain the node firewall rules for public media ports.
 
-## Move the shared SFU without a policy gap
+## Roll back the shared SFU's chart
 
-Production stays on chart 0.2.0 until #3645. Keep
-`gitops/livekit-sfu/networkpolicy.yaml` in the Kustomization while that
-version is pinned. Upgrading the chart can restart the only SFU pod.
-
-1. In a quiet window with no active calls, upgrade the HelmRelease to 0.4.0
-   or later with the policy enabled. Keep the GitOps policy in this change.
-   Helm creates `livekit-sfu-policy` alongside Flux's `livekit-sfu`.
-2. Wait for the HelmRelease to be ready. Check that both policies select
-   the current SFU pod and that Cilium has applied the new policy on the
-   node running it. Check the Cilium endpoint's realized ingress and egress
-   rules and policy revision. Resource creation alone does not prove
-   enforcement.
-
-   ```sh
-   kubectl -n livekit get helmrelease livekit-sfu
-   kubectl -n livekit get ciliumnetworkpolicies livekit-sfu livekit-sfu-policy -o yaml
-   kubectl -n livekit get pods -l app.kubernetes.io/instance=livekit-sfu -o wide --show-labels
-   kubectl -n livekit get ciliumendpoints -o yaml
-   ```
-
-3. Confirm signaling, media, both TURN transports, metrics and a signed
-   [webhook delivery](livekit-webhooks.md#verify). During overlap, the
-   effective allow rules are the union of both policies. If any check
-   fails, keep the GitOps policy and roll back the chart.
-4. Only after these checks, remove the GitOps policy file and its
-   Kustomization entry in a separate change. Retire the legacy comparison
-   in `TestNetworkPolicyAdmitsTurnUDPFromWorld` and retain the chart check.
-5. Keep the maintenance window open. Confirm Flux pruned the old policy,
-   Cilium applied the new revision and the chart policy alone selects the
-   SFU. Check that the realized rules permit UDP to the RTC NodePort on
-   both node identities and exclude general TCP egress on port 443.
-   Repeat the signaling, metrics and signed webhook checks.
-6. **Test fresh calls after pruning.** Use two external clients with
-   relay-only ICE. First allow only TURN/UDP, then establish a new call
-   with only TURN/TLS. For each call verify the selected candidate is
-   `relay` on the expected transport, audio and video arrive in both
-   directions, and the SFU sees no Cilium drops to the RTC NodePort.
-   A STUN binding response or an existing call cannot establish this.
-   Record the UTC time, Cilium revision, selected transports and media
-   results in the release log. Do not record credentials or call media.
-7. If any check fails or the relay path cannot be confirmed, restore the
-   GitOps policy and Kustomization entry immediately. Verify Cilium has
-   reapplied it before downgrading the chart. Repeat the fresh calls
-   before ending the maintenance window.
+The shared SFU has only the chart's policy. A chart before 0.4.0 has none, so
+before going back to one, restore `gitops/livekit-sfu/networkpolicy.yaml` and
+its Kustomization entry from Git, and check that Cilium has applied it.

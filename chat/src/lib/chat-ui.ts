@@ -316,7 +316,8 @@ export interface TimelineMessage {
   markup?: MarkupSpan[];
   /** XEP-0372: References for links and mentions. */
   references?: MessageReference[];
-  /** XEP-0461: Parent message this replies to, with optional preview text. */
+  /** XEP-0461: the message this replies to. `preview` is the reply's own quote
+   * of it, for when that message is not loaded (`reply-quote.ts`). */
   replyTo?: { id: string; author?: string; preview?: string };
   /** RFC 6121 / XEP-0201: Thread identifier + optional parent thread. */
   threadId?: string;

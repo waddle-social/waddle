@@ -156,18 +156,30 @@ impl CallTeardownOutboxStore {
         Ok(rows.next().await?.is_some())
     }
 
-    /// Whether a new MUC media binding would reuse a terminal call name.
-    /// Initial/incumbent Jingle requests retain their compatibility path;
-    /// successors must prove an active advertisement after the terminal fence.
-    pub(crate) async fn has_terminal_binding(
+    /// Whether the next call of a room needs its starter's active
+    /// advertisement: an ended call may have had the earlier ones cleared. A
+    /// start that failed before its token (`CallBindingStore::end_unpublished`)
+    /// cleared nothing, so it leaves the initial Jingle path open. The reaper
+    /// can end a call with the same marker, but owes a sweep; its row outlasts
+    /// any request the sweep could have overtaken.
+    pub(crate) async fn successor_must_advertise(
         &self,
         call_id: &CallId,
     ) -> Result<bool, CallTeardownOutboxError> {
         let connection = self.db.guard().await?;
-        let mut rows = connection.query(
-            "SELECT 1 FROM call_sfu_bindings WHERE call_id=? AND ended_at_ms IS NOT NULL LIMIT 1",
-            crate::db_params![call_id.as_str()],
-        ).await?;
+        let mut rows = connection
+            .query(
+                "SELECT 1 FROM call_sfu_bindings AS ended \
+                 WHERE ended.call_id=? AND ended.ended_at_ms IS NOT NULL \
+                   AND NOT (ended.end_reason='cancelled' \
+                     AND ended.last_admitted_at_ms=ended.started_at_ms \
+                     AND ended.binding_id NOT IN (SELECT sweep.binding_id \
+                       FROM call_teardown_outbox AS sweep \
+                       WHERE sweep.call_id=? AND sweep.action='muji_room_sweep' \
+                         AND sweep.binding_id IS NOT NULL)) LIMIT 1",
+                crate::db_params![call_id.as_str(), call_id.as_str()],
+            )
+            .await?;
         Ok(rows.next().await?.is_some())
     }
 

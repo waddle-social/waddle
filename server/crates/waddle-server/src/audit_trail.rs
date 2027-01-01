@@ -23,8 +23,8 @@ pub use implementation::{
     ModerationAuditRecord, ParticipantLeaveReason, RoomOccupant, SfuId,
 };
 pub use meetings::{MeetingActor, MeetingAuditEvent, MeetingAuditRecord};
-pub(crate) use participants::ResolvedParticipant;
 pub use participants::{AuthorizedParticipant, ParticipantObservation, ParticipantSnapshot};
+pub(crate) use participants::{ResolvedParticipant, PENDING_JOIN_MS};
 pub(crate) use reader::{AuditCursor, AuditFilters, CallAuditRow};
 pub use settings::CallSettingChangeRecord;
 pub(crate) use waiting_room::RoomWaitingLevelChange;

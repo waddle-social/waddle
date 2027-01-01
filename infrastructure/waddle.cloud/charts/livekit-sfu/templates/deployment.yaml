@@ -65,12 +65,30 @@ spec:
             {{- toYaml .Values.securityContext | nindent 12 }}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.store.enabled }}
+          command:
+            - /bin/sh
+            - -c
+            - {{ .Files.Get "files/sfu/start.sh" | quote }}
+          {{- end }}
           env:
             - name: LIVEKIT_CONFIG
               valueFrom:
                 configMapKeyRef:
                   name: {{ include "livekit-sfu.fullname" . | quote }}
                   key: config.yaml
+            {{- if .Values.store.enabled }}
+            {{- $store := include "livekit-sfu.store.fullname" . }}
+            - name: STORE_HOSTS
+              value: {{ printf "%s-0.%s.%s.svc %s-1.%s.%s.svc" $store $store .Release.Namespace $store $store .Release.Namespace | quote }}
+            {{- range $name, $key := dict "LIVEKIT_REDIS_PASSWORD" .Values.store.auth.passwordKey "LIVEKIT_REDIS_SENTINEL_PASSWORD" .Values.store.auth.sentinelPasswordKey }}
+            - name: {{ $name }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.store.auth.existingSecret | quote }}
+                  key: {{ $key | quote }}
+            {{- end }}
+            {{- end }}
             {{- if $turnTLSSecret }}
             - name: LIVEKIT_TURN_CERT
               value: {{ printf "%s/%s" .Values.turn.mountPath .Values.turn.certKey | quote }}
@@ -113,13 +131,11 @@ spec:
             {{- toYaml .Values.probes.startup | nindent 12 }}
           readinessProbe:
             httpGet:
-              path: /
-              port: http
+              {{- include "livekit-sfu.aliveEndpoint" . | nindent 14 }}
             {{- toYaml .Values.probes.readiness | nindent 12 }}
           livenessProbe:
             httpGet:
-              path: /
-              port: http
+              {{- include "livekit-sfu.aliveEndpoint" . | nindent 14 }}
             {{- toYaml .Values.probes.liveness | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}

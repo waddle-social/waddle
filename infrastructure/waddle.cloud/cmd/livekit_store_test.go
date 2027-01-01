@@ -35,8 +35,14 @@ func renderLivekitObjectsOf(t *testing.T, chart string, overrides ...string) map
 	if err != nil {
 		t.Fatalf("render %v: %v\n%s", overrides, err, out)
 	}
+	return livekitObjects(t, out)
+}
+
+// livekitObjects reads a render into its resources by kind and name.
+func livekitObjects(t *testing.T, manifest string) map[string]map[string]any {
+	t.Helper()
 	objects := map[string]map[string]any{}
-	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(out), 4096)
+	decoder := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(manifest), 4096)
 	for {
 		var object map[string]any
 		if err := decoder.Decode(&object); err == io.EOF {
@@ -101,37 +107,6 @@ func TestLivekitStorePodsAreNotSFUPods(t *testing.T) {
 				t.Errorf("Service %s sends SFU traffic to %s", service, set)
 			}
 		}
-	}
-}
-
-// Nothing is connected to the store yet (#1535). Turning it on must not touch
-// the SFU: a new SFU pod ends every call.
-func TestLivekitStoreLeavesTheSFUAlone(t *testing.T) {
-	off, on := renderLivekitObjects(t), renderLivekitObjects(t, livekitStoreOn...)
-	for key := range off {
-		if strings.Contains(key, "store") {
-			t.Errorf("%s is rendered with the store off", key)
-		}
-		if !reflect.DeepEqual(off[key], on[key]) {
-			t.Errorf("turning the store on changes %s", key)
-		}
-	}
-	var added []string
-	for key := range on {
-		if _, ok := off[key]; !ok {
-			added = append(added, key)
-		}
-	}
-	slices.Sort(added)
-	scripts, _ := livekitStoreScripts(t, on)
-	want := []string{
-		"CiliumNetworkPolicy/tenant-a-store-policy",
-		scripts, "ConfigMap/tenant-a-store-connection",
-		"Service/tenant-a-store", "Service/tenant-a-store-sentinel",
-		"StatefulSet/tenant-a-store", "StatefulSet/tenant-a-store-sentinel",
-	}
-	if !slices.Equal(added, want) {
-		t.Errorf("the store adds %v, want %v", added, want)
 	}
 }
 
@@ -229,6 +204,43 @@ func TestLivekitStoreScriptRefusesAnUnknownProbe(t *testing.T) {
 	out, err := probe.CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "store-lives") {
 		t.Fatalf("expected a failure naming the probe, got %v: %s", err, out)
+	}
+}
+
+// Flux drops the final newline of a file that ends a manifest, which a local
+// render keeps. The settings that store.sh adds must still get their own lines.
+func TestLivekitStoreStartsWithoutTheFinalNewlineOfItsConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(dir+"/"+name, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	objects := renderLivekitObjects(t, livekitStoreOn...)
+	name, _ := livekitStoreScripts(t, objects)
+	files := livekitObject[corev1.ConfigMap](t, objects, name).Data
+	static := strings.TrimRight(files["valkey.conf"], "\n")
+	write("static.conf", static)
+	write("store.sh", strings.NewReplacer("/etc/store/valkey.conf", dir+"/static.conf", "/data/", dir+"/").Replace(files["store.sh"]))
+	write("valkey-cli", "#!/bin/sh\nexit 1\n")
+	write("valkey-server", "#!/bin/sh\ncat \"$1\"\n")
+
+	serve := exec.Command("sh", dir+"/store.sh", "serve")
+	serve.Env = []string{
+		"PATH=" + dir + ":" + os.Getenv("PATH"), "POD_NAME=tenant-a-store-0", "POD_NAMESPACE=livekit-test", "STORE=tenant-a-store",
+		"STORE_PRIMARY_NAME=tenant-a", "STORE_PASSWORD=x", "STORE_SENTINEL_PASSWORD=y", "STORE_MAX_MEMORY=128mb",
+	}
+	out, err := serve.CombinedOutput()
+	if err != nil {
+		t.Fatalf("serve: %v\n%s", err, out)
+	}
+	lines := strings.Split(string(out), "\n")
+	last := static[strings.LastIndex(static, "\n")+1:]
+	for _, want := range []string{last, "port 6379", "requirepass x"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("the configuration has no line %q:\n%s", want, out)
+		}
 	}
 }
 

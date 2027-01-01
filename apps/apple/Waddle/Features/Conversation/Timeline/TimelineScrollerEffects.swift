@@ -68,8 +68,25 @@ struct TimelineScrollerEffects: ViewModifier {
                     model.advanceLiveFill()
                 }
             }
+            .modifier(UserScrollTracking(model: model))
             .onChange(of: renderState, initial: true) { _, state in
                 if let state { didRender?(conversation, state, jump) }
             }
+    }
+}
+
+/// Tells the model while the reader is dragging or coasting, so a layout drift is not mistaken
+/// for them. Before the scroll phase API there is no signal and the follow is not held back.
+private struct UserScrollTracking: ViewModifier {
+    let model: TimelineWindowModel
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, macOS 15.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                model.userScroll(phase == .tracking || phase == .interacting || phase == .decelerating)
+            }
+        } else {
+            content
+        }
     }
 }

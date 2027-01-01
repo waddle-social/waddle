@@ -6,6 +6,7 @@ use super::{
     service_unavailable_iq_error, stanza_to_xml, warn, ConnectionPhase, FullJid, IqConnState,
     IqHandlerContext, Jid, ProtocolStanzaContext, Session, Stanza, WebSocketState, CARBONS_NS,
 };
+use crate::call_binding::CallBinding;
 use crate::call_teardown_outbox::CallTeardownIntent;
 use crate::call_teardown_outbox::CallTeardownOutboxError;
 use crate::call_teardown_outbox::TeardownTarget;
@@ -133,17 +134,58 @@ async fn room_moderator(
     )
 }
 
+/// Why a publication rolled back, with what the requester is told.
+enum Unpublished {
+    Refused(StanzaError),
+    /// The negotiation ran but issued no join token.
+    NoToken(Vec<waddle_xmpp::protocol::OutboundEvent>),
+}
+
+/// Publish a prepared negotiation, and end the call it started if that fails,
+/// so that a failed start does not hold one of its tenant's room slots.
+async fn publish_prepared_binding(
+    state: &WebSocketState,
+    reply: IqHandlerContext<'_>,
+    iq: &xmpp_parsers::iq::Iq,
+    ctx: ProtocolStanzaContext<'_>,
+    registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
+    prepared: PreparedJingle,
+) -> Result<BoundPublication, Vec<String>> {
+    let mut unpublished = None;
+    let outcome = bind_and_publish(
+        state,
+        reply,
+        iq,
+        ctx,
+        registry_owner,
+        prepared,
+        &mut unpublished,
+    )
+    .await;
+    if let (Some(binding), Some(manager)) =
+        (unpublished, state.deps.app_state.call_binding_manager())
+    {
+        if let Err(error) = manager.end_unpublished(&binding).await {
+            warn!(binding_id = %binding.id, %error, "could not end a call whose start failed");
+        }
+    }
+    outcome
+}
+
 /// Complete the already-validated Jingle negotiation after the durable
 /// authority commits its call incarnation. No media preparation or mint
 /// occurs for an unauthorized negotiation; the synchronous continuation
 /// is guarded by both the exact binding and the connection permit.
-async fn publish_prepared_binding(
+/// `unpublished` holds the binding this request created until its
+/// publication commits.
+async fn bind_and_publish(
     state: &WebSocketState,
     reply: IqHandlerContext<'_>,
     iq: &xmpp_parsers::iq::Iq,
     mut ctx: ProtocolStanzaContext<'_>,
     registry_owner: Option<&waddle_xmpp::registry::LocalConnectionBindingId>,
     mut prepared: PreparedJingle,
+    unpublished: &mut Option<CallBinding>,
 ) -> Result<BoundPublication, Vec<String>> {
     let Some(manager) = state.deps.app_state.call_binding_manager() else {
         return Err(fail_prepared(
@@ -293,8 +335,8 @@ async fn publish_prepared_binding(
     let admission = {
         let _successor_guard = if let Some(room) = room.as_ref().filter(|_| existing_id.is_none()) {
             // A Step 2 refused during old-call cleanup might be followed
-            // immediately by Jingle from a fire-and-forget client. After
-            // terminal history exists, require the exact occupant to have
+            // immediately by Jingle from a fire-and-forget client. After a
+            // call that got past its setup, require the exact occupant to have
             // successfully advertised active contents. The completion lock
             // prevents the old sweep from finishing between this check and
             // the binding CAS. Never carry it across provider preparation.
@@ -303,7 +345,7 @@ async fn publish_prepared_binding(
                     .await;
             let advertised = async {
                 let store = manager.binding_outbox(&call_id)?;
-                if !store.has_terminal_binding(&call_id).await.ok()? {
+                if !store.successor_must_advertise(&call_id).await.ok()? {
                     return Some(true);
                 }
                 let actor = crate::server::routes::websocket::get_room_actor_result(state, room)
@@ -427,6 +469,9 @@ async fn publish_prepared_binding(
             ));
         }
     };
+    if binding.only_started() {
+        *unpublished = Some(binding.clone());
+    }
     if !permit.is_active() || manager.router().binding_id(&call_id) != Some(binding.id) {
         return Err(fail_prepared(
             prepared,
@@ -596,7 +641,7 @@ async fn publish_prepared_binding(
         (room, language, state.deps.occupant_id_secret.clone())
     });
     let tenant_resolver = std::sync::Arc::clone(&state.deps.app_state.tenant_resolver);
-    // The writer needs `None` to roll back admission. Carry the stanza error
+    // The writer needs `None` to roll back admission. Carry the answer
     // separately so it survives that rollback.
     let (refusal_tx, mut refusal_rx) = tokio::sync::oneshot::channel();
     let published = manager
@@ -623,7 +668,7 @@ async fn publish_prepared_binding(
                         });
                         if let Some(error) = closed {
                             prepared.fail(CallSetupFailureReason::NotAuthorized);
-                            let _ = refusal_tx.send(error);
+                            let _ = refusal_tx.send(Unpublished::Refused(error));
                             return None;
                         }
                         let ctx = ProtocolStanzaContext {
@@ -659,12 +704,16 @@ async fn publish_prepared_binding(
                         };
                         let Some(mut notice_events) = notice_events else {
                             prepared.fail(CallSetupFailureReason::MediaPreparationFailed);
-                            let _ = refusal_tx.send(service_unavailable_iq_error(
+                            let _ = refusal_tx.send(Unpublished::Refused(service_unavailable_iq_error(
                                 "active consent notices unavailable; please retry",
-                            ));
+                            )));
                             return None;
                         };
                         let mut publication = prepared.resume(&ctx, binding_id, sfu);
+                        if !publication.issued_token() {
+                            let _ = refusal_tx.send(Unpublished::NoToken(publication.events));
+                            return None;
+                        }
                         if publication.muji_completion.is_some() {
                             notice_events.append(&mut publication.events);
                             publication.events = notice_events;
@@ -680,6 +729,7 @@ async fn publish_prepared_binding(
             return Ok(BoundPublication::refused(refusal, ctx.media_capabilities));
         }
         Ok(Some(Ok(publication))) => {
+            *unpublished = None;
             if let Some(completion) = publication.direct_completion {
                 completion.complete();
             }
@@ -696,7 +746,10 @@ async fn publish_prepared_binding(
             });
         }
         Ok(None) => match refusal_rx.try_recv() {
-            Ok(error) => error,
+            Ok(Unpublished::Refused(error)) => error,
+            Ok(Unpublished::NoToken(answer)) => {
+                return Ok(BoundPublication::refused(answer, ctx.media_capabilities));
+            }
             Err(_) => {
                 return Err(vec![build_iq_error_xml_typed(
                     reply.id,

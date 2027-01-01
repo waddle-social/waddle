@@ -7,7 +7,6 @@ import { barePeerJid } from "@/lib/xmpp/jid";
 export function mapLiveRoomMessageToTimeline(
   session: WaddleSession,
   msg: LiveRoomMessage,
-  parentLookup?: (id: string) => { body?: string } | undefined,
 ): TimelineMessage {
   const authorOccupantJid = `${msg.roomJid}/${msg.nick}`;
   const tm: TimelineMessage = {
@@ -51,14 +50,7 @@ export function mapLiveRoomMessageToTimeline(
   if (msg.broadcastSpans && msg.broadcastSpans.length > 0) tm.broadcastSpans = msg.broadcastSpans;
   if (msg.markup && msg.markup.length > 0) tm.markup = msg.markup;
   if (msg.references && msg.references.length > 0) tm.references = msg.references;
-  if (msg.replyTo) {
-    const parent = parentLookup?.(msg.replyTo.id);
-    tm.replyTo = {
-      id: msg.replyTo.id,
-      ...(msg.replyTo.author ? { author: msg.replyTo.author } : {}),
-      ...(parent?.body ? { preview: parent.body } : {}),
-    };
-  }
+  if (msg.replyTo) tm.replyTo = msg.replyTo;
   if (msg.threadId) tm.threadId = msg.threadId;
   if (msg.parentThreadId) tm.parentThreadId = msg.parentThreadId;
   if (msg.callThread) tm.callThread = msg.callThread;

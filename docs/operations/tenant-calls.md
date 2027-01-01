@@ -22,7 +22,7 @@ after a restart or a manifest reload.
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | `false` refuses new call bindings; existing bound calls may join while their provider drains. |
-| `maxConcurrentRooms` | the deployment default | Most calls of the tenant in progress at once. At least 1. |
+| `maxConcurrentRooms` | the deployment default | Most calls of the tenant at once, not counting those nobody joined ([how it is counted](#how-the-quota-is-enforced)). At least 1. |
 | `maxParticipantsPerRoom` | the deployment default | Most participants in one room call. At least 2: a call has two parties. |
 | `tokenTtlSeconds` | the SFU's lifetime | Join-token lifetime, 30 to 3600 seconds. |
 
@@ -155,11 +155,15 @@ no participant is registered. Call-setup metrics count it as
 
 ## How the quota is enforced
 
-- **Room limit, exact.** A call counts from the moment it starts until it
-  ends. The count is taken in the same database transaction that records the
-  new call, so calls started at the same instant, on any replica, cannot
-  exceed the limit. A call that was started and never joined keeps counting
-  until the server gives it up as abandoned (about an hour).
+- **Room limit.** A call counts from the moment it starts until it ends, unless
+  nobody joins it. The count is taken in the same database transaction that records the new call,
+  so calls started at the same instant, on any replica, cannot exceed the
+  limit. A start that fails before its join token is issued frees its slot at
+  once. A call nobody has joined stops counting two minutes after the last
+  attempt to join it was admitted. It is not ended: a person who joins it later on a
+  still valid token gets in, and it counts again from then on. Late joins can
+  therefore take a tenant over its limit; no new call starts until it is
+  below the limit again.
 - **Participant limit, bounded.** For a room call the server counts the
   participants the SFU has reported as joined, plus those given a join token
   in the last two minutes who have not joined yet. The count is taken in the
@@ -776,21 +780,21 @@ Waddle and LiveKit mint TURN credentials with the same lifetime.
 
 ### Stand up a dedicated SFU from the chart
 
-Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.7.0**
+Use the `livekit-sfu` chart from the Waddle OCI registry. Chart **0.8.0**
 contains these components (also listed in its `Chart.yaml` annotations):
 
-| Component | Version in 0.7.0 | Companion ticket |
+| Component | Version in 0.8.0 | Companion ticket |
 | --- | --- | --- |
 | LiveKit SFU | v1.14.1 | included |
 | coturn | 4.19.2, off by default | #1447 |
-| SFU store (Valkey with Sentinel) | 9.2.2, off by default, not used by the SFU yet | #1534, #1535 |
+| SFU store (Valkey with Sentinel) | 9.2.2, off by default | #1534, #1535 |
 | Recorder (LiveKit Egress) | not included | #1564 |
 | Captioning worker | not included | #1524 |
 
-Each companion has its own `enabled` value once it is added. Leave
-`store.enabled` off until the SFU can use the store (#1535). Each SFU has its
-own store, never shared, and it protects against a store restart, not the loss
-of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
+Each companion has its own `enabled` value once it is added. With
+`store.enabled`, the SFU keeps its rooms in its own store, which is never shared.
+Calls do not need it: the recorder will. It protects against a store restart,
+not the loss of a node ([how it works](../../infrastructure/waddle.cloud/charts/livekit-sfu/README.md#store)).
 
 Provide the cluster, DNS, certificates, Gateway/routes and R2 bucket
 separately. The chart installs a
@@ -858,7 +862,7 @@ coturn:
 
 ```sh
 helm upgrade --install tenant-a oci://ghcr.io/waddle-social/waddle/charts/livekit-sfu \
-  --version 0.7.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
+  --version 0.8.0 --namespace livekit --create-namespace -f tenant-a-values.yaml
 ```
 
 Pass the values file on every upgrade too, or use `--reset-then-reuse-values`.

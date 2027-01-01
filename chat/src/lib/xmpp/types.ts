@@ -201,7 +201,7 @@ interface ReplyPreview {
   id: string;
   /** Author JID/occupant of the parent message, if known. */
   author?: string;
-  /** Optional rendered preview text (populated by the UI, not the wire). */
+  /** The original as quoted by the reply (its XEP-0428 fallback); written by the reply's sender. */
   preview?: string;
 }
 

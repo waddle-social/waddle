@@ -141,14 +141,25 @@ done
 start=$(now)
 # Release a's SFU may leave its own policy, and release b has none. So only the
 # policy of release a's store decides what reaches it.
-install_release a tenant-a --set networkPolicy.storePort=6379
+install_release a tenant-a
 install_release b tenant-b --set networkPolicy.enabled=false
 all_ready
 all_ready b
 say "both stores ready after $(since "$start"), primary $(primary), $(roles)"
 [[ "$(primary)" = a-store-0 ]] || fail "a new store must start with the first pod as primary"
-k rollout status deployment/a --timeout 180s >/dev/null && say "the SFU of release a is ready, not connected to its store"
-sfu=$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)
+sfu_ready() {
+  k rollout status deployment/a --timeout 180s >/dev/null || fail "the SFU is not ready"
+  [[ "$(store "$(primary)" HLEN nodes)" = 1 ]] || fail "the SFU is not in its store"
+}
+# The SFU's pod, its restarts, and since when it is ready.
+sfu_state() {
+  k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o json | jq -r '.items[]
+    | select(.metadata.deletionTimestamp == null)
+    | "\(.metadata.name) \(.status.containerStatuses[0].restartCount) \(.status.conditions[] | select(.type == "Ready") | "\(.status) \(.lastTransitionTime)")"'
+}
+sfu_ready
+sfu=$(sfu_state)
+say "the SFU of release a is ready and in its store"
 
 say "== network policy"
 reach() { # POD_LABELS HOST PORT: open, or closed
@@ -256,6 +267,37 @@ for round in 1 2 3; do
 done
 second_is_primary
 
+say "== the whole store away for 90 s, longer than the SFU's liveness probe waits"
+keep away
+k scale statefulset a-store a-store-sentinel --replicas 0 >/dev/null
+k wait pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --for delete --timeout 120s >/dev/null
+sleep 90
+[[ "$(sfu_state)" = "$sfu" ]] || fail "the SFU did not stay ready: $sfu, now $(sfu_state)"
+k scale statefulset a-store --replicas 2 >/dev/null
+k scale statefulset a-store-sentinel --replicas 3 >/dev/null
+all_ready
+kept away
+sleep 10
+[[ "$(sfu_state)" = "$sfu" ]] || fail "the SFU did not stay ready: $sfu, now $(sfu_state)"
+sfu_ready
+say "through all of the above the SFU stayed ready and did not restart"
+
+say "== kill the SFU while the store lists a room"
+store "$(primary)" HSET rooms ghost x >/dev/null
+store "$(primary)" HSET room_participants:ghost alice x >/dev/null
+store "$(primary)" HSET egress recording x >/dev/null
+docker exec "$node" sh -c "kill -KILL \$(crictl inspect \$(crictl ps -q --label io.kubernetes.pod.name=${sfu%% *}) | jq .info.pid)"
+deadline=$((SECONDS + 180))
+until [[ "$(sfu_state)" = "${sfu%% *} 1 True "* ]]; do
+  [[ $SECONDS -lt $deadline ]] || fail "the SFU did not restart: $(sfu_state)"
+  sleep 1
+done
+sfu_ready
+[[ "$(store "$(primary)" EXISTS rooms room_participants:ghost)" = 0 ]] || fail "the SFU still lists the old room"
+[[ "$(store "$(primary)" HLEN egress)" = 1 ]] || fail "the recordings are gone"
+store "$(primary)" DEL egress >/dev/null
+say "the SFU restarted and forgot the room, and kept the recording"
+
 say "== restart the node"
 keep node
 start=$(now)
@@ -307,16 +349,19 @@ k delete pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-
 sleep 5
 all_ready
 kept "rolled back"
+k rollout restart deployment/a >/dev/null
+sfu_ready
 say "all pods use the new passwords: $(roles)"
 
 say "== turn the store off, and on again"
 helm upgrade a charts/livekit-sfu -n "$ns" -f cmd/testdata/livekit-sfu/tenant-a.yaml >/dev/null
 k wait pod -l app.kubernetes.io/instance=a,app.kubernetes.io/name=livekit-sfu-store --for delete --timeout 120s >/dev/null
-[[ "$(k get pod -l app.kubernetes.io/name=livekit-sfu,app.kubernetes.io/instance=a -o name)" = "$sfu" ]] || fail "the SFU pod was replaced"
-say "store gone, SFU pod untouched, $(k get pvc -l app.kubernetes.io/instance=a --no-headers | wc -l | tr -d ' ') volumes left"
+k rollout status deployment/a --timeout 180s >/dev/null || fail "the SFU needs the store that is off"
+say "store gone, the SFU runs without it, $(k get pvc -l app.kubernetes.io/instance=a --no-headers | wc -l | tr -d ' ') volumes left"
 install_release a tenant-a
 sleep 5
 all_ready
 kept "rolled back"
-say "store back with its data: $(roles)"
+sfu_ready
+say "store back with its data, and the SFU in it: $(roles)"
 say PASSED

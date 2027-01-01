@@ -53,7 +53,9 @@ the shared SFU guarantees. The as-built state and its gaps are in
    maximum, after which remaining calls are ended with a stated reason. Secret
    rotation on the same SFU is not a change of SFU.
 8. **A calls quota is per tenant across the whole deployment.** The room limit
-   is exact, enforced when the call binding is written. The participant limit
+   is enforced when the call binding is written, so calls started at the same
+   instant cannot exceed it. A call nobody has joined stops counting after two
+   minutes but is not ended, so a late join can exceed it. The participant limit
    is bounded: counted from shared state and capped on the SFU. Limits are set
    per tenant, with a deployment-wide default for tenants that set none. Rate
    limits and pending-invite budgets are process protections, not quotas.

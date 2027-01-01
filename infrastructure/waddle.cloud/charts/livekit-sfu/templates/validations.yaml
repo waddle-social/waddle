@@ -49,6 +49,16 @@
 {{- fail (printf "store.auth.%s is required when store.enabled=true" $key) -}}
 {{- end -}}
 {{- end -}}
+{{- if .Values.livekit.redis -}}
+{{- fail "livekit.redis must be empty when store.enabled=true: the SFU uses the release's own store" -}}
+{{- end -}}
+{{- $prometheus := .Values.livekit.prometheus | default dict -}}
+{{- if not $prometheus.port -}}
+{{- fail "livekit.prometheus.port is required when store.enabled=true: the SFU's probes use it" -}}
+{{- end -}}
+{{- if $prometheus.username -}}
+{{- fail "livekit.prometheus.username must be empty when store.enabled=true: the SFU's probes cannot log in" -}}
+{{- end -}}
 {{- if not (regexMatch "^[1-9][0-9]*(kb|mb|gb)$" (toString .Values.store.maxMemory)) -}}
 {{- fail "store.maxMemory must be a whole number of kb, mb or gb, for example 128mb: the store does not start with a Kubernetes quantity such as 128Mi" -}}
 {{- end -}}
@@ -97,6 +107,8 @@
     - Going multi-replica requires a LiveKit setup with Redis-backed
       room distribution and node selection — not just bumping
       `replicaCount`; hence this hard guard.
+    - files/sfu/start.sh empties the store's list of rooms when the SFU
+      starts. With a second SFU that would drop the rooms of the first.
 */ -}}
 {{- if ne (int .Values.replicaCount) 1 -}}
 {{- fail "livekit-sfu is intentionally single-node for now; replicaCount must be 1" -}}

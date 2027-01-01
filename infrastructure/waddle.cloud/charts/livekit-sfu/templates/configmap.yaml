@@ -14,6 +14,11 @@
 {{- end -}}
 {{- $_ := set $config.rtc "turn_servers" $servers -}}
 {{- end -}}
+{{- if .Values.store.enabled -}}
+{{- $_ := set $config "redis" (include "livekit-sfu.store.redis" . | fromYaml) -}}
+{{- /* Signal messages pass through the store. Wait out a failover or a restart of it. */ -}}
+{{- $_ := set $config "signal_relay" (merge (.Values.livekit.signal_relay | default dict | deepCopy) (dict "retry_timeout" "90s")) -}}
+{{- end -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

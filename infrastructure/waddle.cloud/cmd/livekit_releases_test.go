@@ -578,7 +578,7 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render production values: %v\n%s", err, out)
 	}
-	// #3645 upgrades production in place: the names must not change, or Helm
+	// Production is upgraded in place: the names must not change, or Helm
 	// replaces the resources and orphans the old ones. Helm supplies the
 	// namespace at install, so the rendered resources carry none.
 	validate := livekitSchemaValidator(t)
@@ -601,12 +601,20 @@ func TestLivekitProductionValuesRender(t *testing.T) {
 		kind, _ := resource["kind"].(string)
 		namespace, _ := metadata["namespace"].(string)
 		name, _ := metadata["name"].(string)
+		// The store is new in production, and the name of its scripts'
+		// ConfigMap follows their content. cmd/livekit_store_test.go covers it.
+		if strings.HasPrefix(name, "livekit-sfu-store") {
+			continue
+		}
 		got = append(got, livekitResourceName{kind, namespace, name})
 	}
 	want := []livekitResourceName{
 		{"CiliumNetworkPolicy", "", "livekit-sfu-policy"},
+		{"CiliumNetworkPolicy", "", "livekit-sfu-turn"},
 		{"ConfigMap", "", "livekit-sfu"},
+		{"ConfigMap", "", "livekit-sfu-turn"},
 		{"Deployment", "", "livekit-sfu"},
+		{"Deployment", "", "livekit-sfu-turn"},
 		{"Service", "", "livekit-sfu"},
 		{"Service", "", "livekit-sfu-rtc"},
 		{"Service", "", "livekit-sfu-turn"},
@@ -646,9 +654,9 @@ func TestLivekitPolicyEgress(t *testing.T) {
 		{"cluster server and store", []string{
 			"webhook.enabled=true", "webhook.apiKey=test",
 			"webhook.urls={http://chat.sandbox.svc.cluster.local:3100/api/v1/livekit/webhook}",
-			"networkPolicy.storePort=6379",
+			"store.enabled=true", "store.auth.existingSecret=store-auth",
 		}, []string{
-			"chat/sandbox:3100", "livekit-sfu/store:6379",
+			"chat/sandbox:3100", "livekit-sfu/store-sentinel:26379", "livekit-sfu/store:6379",
 		}},
 		{"remote server", []string{
 			"webhook.enabled=true", "webhook.apiKey=test",
@@ -685,8 +693,8 @@ func TestLivekitPolicyEgress(t *testing.T) {
 						switch {
 						case labels["k8s:app.kubernetes.io/name"] == "waddle-server":
 							got = append(got, instance+"/"+labels["k8s:io.kubernetes.pod.namespace"]+":"+p.Port)
-						case labels["k8s:app.kubernetes.io/component"] == "store":
-							got = append(got, instance+"/store:"+p.Port)
+						case labels["k8s:app.kubernetes.io/name"] == "livekit-sfu-store":
+							got = append(got, instance+"/"+labels["k8s:app.kubernetes.io/component"]+":"+p.Port)
 						default:
 							t.Errorf("unknown TCP target %v", labels)
 						}
@@ -713,7 +721,6 @@ func TestLivekitPolicyRejectsUnenforceableSettings(t *testing.T) {
 		{"podLabels", []string{`podLabels.app\.kubernetes\.io/instance=other`}},
 		{"webhook.urls", []string{"webhook.enabled=true", "webhook.apiKey=test", "webhook.urls={http://public.example.org/hook}"}},
 		{"webhook.urls", []string{"webhook.enabled=true", "webhook.apiKey=test", "webhook.urls={https://*.example.org/hook}"}},
-		{"networkPolicy.storePort", []string{"networkPolicy.storePort=65536"}},
 	} {
 		out, err := renderLivekitChart(t, tc.overrides...)
 		if err == nil || !strings.Contains(out, tc.want) {

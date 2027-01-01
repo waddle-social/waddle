@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"maps"
 	"os/exec"
 	"strings"
 	"testing"
@@ -9,35 +8,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// turnUDPPort is the production NodePort for the embedded TURN/UDP relay
-// listener, kept in lockstep across the chart, gitops, and networkpolicy.
+// turnUDPPort is the TURN/UDP NodePort in the baseline values.
 const turnUDPPort = 30478
-
-// livekitHelmRelease captures the TURN/RTC reachability knobs of the
-// production Flux HelmRelease values.
-type livekitHelmRelease struct {
-	Spec struct {
-		Values struct {
-			Livekit struct {
-				RTC struct {
-					UseExternalIP bool `yaml:"use_external_ip"`
-				} `yaml:"rtc"`
-				Turn struct {
-					Enabled                  bool      `yaml:"enabled"`
-					UDPPort                  int       `yaml:"udp_port"`
-					TTL                      *int      `yaml:"ttl_seconds"`
-					AllowRestrictedPeerCIDRs *[]string `yaml:"allow_restricted_peer_cidrs"`
-				} `yaml:"turn"`
-			} `yaml:"livekit"`
-			NodePorts struct {
-				TurnUDP struct {
-					Enabled bool `yaml:"enabled"`
-					UDP     int  `yaml:"udp"`
-				} `yaml:"turnUdp"`
-			} `yaml:"nodePorts"`
-		} `yaml:"values"`
-	} `yaml:"spec"`
-}
 
 type livekitPolicyRule struct {
 	FromEntities []string `yaml:"fromEntities"`
@@ -183,31 +155,6 @@ func TestChartRejectsNodePortMediaWithoutExternalIP(t *testing.T) {
 	}
 }
 
-// The production Flux HelmRelease must wire the full UDP relay path so
-// LiveKit provisions a usable udp relay candidate: TURN enabled over
-// udp_port, that port exposed as a matching NodePort, and external-IP
-// advertisement on.
-func TestProductionHelmReleaseWiresTurnUDPRelay(t *testing.T) {
-	hr := readYAML[livekitHelmRelease](t, gitOpsPath("livekit-sfu", "helmrelease.yaml"))
-	v := hr.Spec.Values
-
-	if !v.Livekit.Turn.Enabled {
-		t.Fatal("livekit.turn.enabled must be true in production")
-	}
-	if v.Livekit.Turn.UDPPort != turnUDPPort {
-		t.Fatalf("livekit.turn.udp_port = %d, want %d", v.Livekit.Turn.UDPPort, turnUDPPort)
-	}
-	if !v.NodePorts.TurnUDP.Enabled {
-		t.Fatal("nodePorts.turnUdp.enabled must be true so the TURN/UDP listener is reachable")
-	}
-	if v.NodePorts.TurnUDP.UDP != turnUDPPort {
-		t.Fatalf("nodePorts.turnUdp.udp = %d, want %d (must match udp_port)", v.NodePorts.TurnUDP.UDP, turnUDPPort)
-	}
-	if !v.Livekit.RTC.UseExternalIP {
-		t.Fatal("livekit.rtc.use_external_ip must be true so LiveKit advertises a reachable external IP")
-	}
-}
-
 // The data plane must admit the TURN/UDP relay port from the public
 // internet; a NodePort without this allow would render the relay
 // unreachable.
@@ -221,13 +168,6 @@ func TestNetworkPolicyAdmitsTurnUDPFromWorld(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTurnUDPIngress(t, policy)
-
-	// Until #3645 completes the handoff, both policies must select the shared SFU.
-	legacy := readYAML[ciliumNetworkPolicy](t, gitOpsPath("livekit-sfu", "networkpolicy.yaml"))
-	assertTurnUDPIngress(t, legacy)
-	if !maps.Equal(legacy.Spec.EndpointSelector.MatchLabels, policy.Spec.EndpointSelector.MatchLabels) {
-		t.Fatal("chart and GitOps policies disagree on the shared SFU selector")
-	}
 }
 
 func assertTurnUDPIngress(t *testing.T, np ciliumNetworkPolicy) {

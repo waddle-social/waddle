@@ -2026,6 +2026,17 @@ impl CallBindingAuthority {
         actor: AuditActor,
     ) -> Result<(), CallBindingAuthorityError> {
         let end = binding.end.ok_or(CallBindingError::InvalidRecord)?;
+        Self::append_terminal_audit(tx, binding, actor)?;
+        CallTeardownOutboxStore::append_terminal_muji_sweep(tx, binding, end.ended_at_ms)?;
+        Ok(())
+    }
+
+    fn append_terminal_audit(
+        tx: &mut WriteTransaction<'_, '_>,
+        binding: &CallBinding,
+        actor: AuditActor,
+    ) -> Result<(), CallBindingAuthorityError> {
+        let end = binding.end.ok_or(CallBindingError::InvalidRecord)?;
         let (reason, leave_reason) = match end.reason {
             BindingEndReason::Completed => (
                 CallEndReason::LastParticipantLeft,
@@ -2065,7 +2076,6 @@ impl CallBindingAuthority {
             },
         )?;
         AuditTrailStore::append(tx, &record)?;
-        CallTeardownOutboxStore::append_terminal_muji_sweep(tx, binding, end.ended_at_ms)?;
         Ok(())
     }
 
@@ -2659,6 +2669,39 @@ impl CallBindingAuthority {
             Ok(Settle::Commit(true))
         })
         .await
+    }
+
+    /// End a call whose start failed before any token was issued, so that it
+    /// does not hold a room slot. Does nothing once anyone else was admitted.
+    /// Nobody was in the call, so the room owes no Muji sweep: occupants who
+    /// have advertised may still start it.
+    pub async fn end_unpublished(
+        &self,
+        binding: &CallBinding,
+        now_ms: i64,
+    ) -> Result<bool, CallBindingAuthorityError> {
+        self.check_owner(&binding.call_id)?;
+        let mut projection = self.projection.lock().await;
+        projection.ensure_attached()?;
+        let id = binding.id;
+        let ended = write_settled::<_, CallBindingAuthorityError, _>(&self.db, move |tx| {
+            if !CallBindingStore::end_unpublished(tx, id, now_ms)? {
+                return Ok(Settle::Rollback(false));
+            }
+            let terminal =
+                CallBindingStore::binding_in(tx, id)?.ok_or(CallBindingError::InvalidRecord)?;
+            Self::append_terminal_audit(
+                tx,
+                &terminal,
+                AuditActor::Service(AuditService::SignalingCleanup),
+            )?;
+            Ok(Settle::Commit(true))
+        })
+        .await?;
+        if ended {
+            self.release_projection(binding, &mut projection);
+        }
+        Ok(ended)
     }
 
     /// Persist only a termination already confirmed by the bound provider or

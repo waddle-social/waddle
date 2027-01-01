@@ -39,4 +39,27 @@ impl StandaloneReceiptWriter {
         )
         .await
     }
+
+    /// Record the receipt of a written frame, or discharge it when this
+    /// database does not hold the intent it settles: nothing is owed here.
+    pub(crate) async fn record_written_frame(
+        &self,
+        message: MessageKey,
+        receipt: &EffectReceiptKey,
+    ) -> Result<(), IngressUowError> {
+        let owed = EffectReceiptRepository::record_owed_receipt_pooled(
+            &self.database,
+            message,
+            receipt.kind,
+            &receipt.semantic_identity_hash,
+        )
+        .await?;
+        if !owed {
+            tracing::debug!(
+                message_key = %message.to_storage(),
+                "Discharged a frame receipt with no intent on this database"
+            );
+        }
+        Ok(())
+    }
 }

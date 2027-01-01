@@ -133,7 +133,8 @@ so a shared value is rotated in one place:
 ├── cloudflare/      API_TOKEN
 ├── cloudflare-r2/   ACCESS_KEY_ID, SECRET_ACCESS_KEY
 ├── grafana-cloud/   OTLP_ENDPOINT, OTLP_USERNAME, OTLP_PASSWORD
-├── livekit/         API_KEY, API_SECRET, WEBHOOK_KEY, WEBHOOK_SECRET, TURN_SHARED_SECRET
+├── livekit/         API_KEY, API_SECRET, WEBHOOK_KEY, WEBHOOK_SECRET, TURN_SHARED_SECRET,
+│                    STORE_PASSWORD, STORE_SENTINEL_PASSWORD
 ├── apple/           APNS_KEY_P8
 ├── github/          APP_WEBHOOK_SECRET
 ├── scaleway/        KMS_AUTH_TOKEN
