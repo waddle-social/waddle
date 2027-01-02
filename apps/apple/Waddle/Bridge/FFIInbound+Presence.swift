@@ -38,6 +38,19 @@ extension FFIInbound {
         shownText(text).map(GroupCallRefusal.explained)
     }
 
+    /// The room's server turned a join down: to let us in later, because the
+    /// room keeps us out, or because the call or the server is full. Any other
+    /// error is a failure, `service-unavailable` too: the server uses it for
+    /// its own faults, with texts that are not meant for people.
+    static func groupCallInitiation(failed error: any Error) -> GroupCallInitiation {
+        switch error {
+        case WaddleError.KnockRequired: .refused(.knockRequired)
+        case WaddleError.Stanza("forbidden", let text), WaddleError.Stanza("resource-constraint", let text):
+            groupCallRefusal(text).map(GroupCallInitiation.refused) ?? .failed
+        default: .failed
+        }
+    }
+
     /// XEP-0045 `<x xmlns='…muc#user'/>` payload, present when any of its
     /// parts crossed the boundary.
     static func occupant(_ presence: WaddlePresence) -> WirePresence.Occupant? {

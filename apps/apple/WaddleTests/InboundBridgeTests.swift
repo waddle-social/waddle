@@ -12,6 +12,23 @@ final class InboundBridgeTests: XCTestCase {
             errorCondition: nil, errorType: nil, errorText: nil, handRaised: false, muted: false, muji: nil)
     }
 
+    /// A full call and a server at its limit each say so; a fault of the
+    /// server does not show its own wording.
+    func testARefusedJoinKeepsTheServersReason() {
+        for condition in ["forbidden", "resource-constraint"] {
+            XCTAssertEqual(
+                FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: condition, text: "the call room is full")),
+                .refused(.explained("the call room is full")))
+            XCTAssertEqual(FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: condition, text: nil)), .failed)
+        }
+        XCTAssertEqual(FFIInbound.groupCallInitiation(failed: WaddleError.KnockRequired(text: nil)), .refused(.knockRequired))
+        for condition in ["service-unavailable", "internal-server-error"] {
+            XCTAssertEqual(
+                FFIInbound.groupCallInitiation(failed: WaddleError.Stanza(condition: condition, text: "call unavailable; please retry")), .failed)
+        }
+        XCTAssertEqual(FFIInbound.groupCallInitiation(failed: WaddleError.NotConnected), .failed)
+    }
+
     func testARefusedRaiseSaysWhichKindOnlyForThatCommand() {
         func mapped(_ condition: String, _ node: String) -> Error {
             FFIXmppPort.commandError(WaddleError.Stanza(condition: condition, text: "From the server."), node: node)
