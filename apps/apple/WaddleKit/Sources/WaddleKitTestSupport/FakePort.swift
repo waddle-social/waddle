@@ -388,6 +388,18 @@ final class FakePort: XmppPort {
         roomSettingsRequests.append(room)
         return try roomSettingsResult.get()
     }
+    var archivedRooms: Set<BareJID> = []
+    private(set) var archivedRequests: [BareJID] = []
+    /// How many of the next reads fail.
+    var failingArchivedReads = 0
+    func isRoomArchived(_ room: BareJID) async throws -> Bool {
+        archivedRequests.append(room)
+        if failingArchivedReads > 0 {
+            failingArchivedReads -= 1
+            throw PortError.timeout
+        }
+        return archivedRooms.contains(room)
+    }
     var waitingRoomLevel: WaitingRoomLevel?
     /// Runs once the level has been read and before it is answered.
     var onWaitingRoomLevelRead: (@MainActor () async -> Void)?

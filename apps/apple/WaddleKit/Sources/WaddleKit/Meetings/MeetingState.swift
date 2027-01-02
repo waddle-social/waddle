@@ -15,6 +15,8 @@ public enum MeetingState: Equatable, Sendable {
     case open(CommunityEvent, EventOccurrence, hasStarted: Bool)
     /// Nil when no date is left or ever was: none set, or every one cancelled.
     case ended(CommunityEvent, EventOccurrence?)
+    /// The meeting is over and its room is closed: there is only reading.
+    case archived(CommunityEvent)
 }
 
 extension MeetingState {
@@ -77,7 +79,7 @@ extension MeetingState {
     /// When time alone next changes this; nil when it never does.
     func nextChange(in timeZone: TimeZone) -> Date? {
         switch self {
-        case .loading, .unavailable, .notFound, .noRoom, .ended: nil
+        case .loading, .unavailable, .notFound, .noRoom, .ended, .archived: nil
         case let .upcoming(_, date): date.start.date(in: timeZone) - Self.opensAhead
         case let .open(_, date, hasStarted): hasStarted ? date.meetingEnd(in: timeZone) : date.start.date(in: timeZone)
         }

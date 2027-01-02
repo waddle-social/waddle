@@ -1743,7 +1743,9 @@ mod room_discovery {
     use super::super::DiscoveryExt;
     use super::bookmark_merge::{bookmark, bookmarks_response, disco_info_response, stanza_error};
     use super::{DiscoveredChannel, Element, SpaceNode, BOOKMARKS_NS, MUC_NS};
-    use crate::xep::xep0045_owner::{WaitingRoomLevel, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM};
+    use crate::xep::xep0045_owner::{
+        WaitingRoomLevel, FIELD_ARCHIVED, FIELD_PIN_PERMISSION, FIELD_WAITING_ROOM,
+    };
     use crate::xep::xep0402::BookmarkItem;
     use crate::xep::xep0492::{merge_notify_into_extensions, NotifyMode, RichPushSummary};
 
@@ -1977,6 +1979,16 @@ mod room_discovery {
             let info = crate::discovery::parse_disco_info_result(&info, "team@muc.example.org")
                 .expect("disco#info");
             assert_eq!(info.waiting_room(), expected);
+        }
+    }
+
+    #[test]
+    fn room_info_says_whether_the_room_is_archived() {
+        for (value, expected) in [(Some("1"), true), (Some("0"), false), (None, false)] {
+            let info = room_info_with(FIELD_ARCHIVED, value);
+            let info = crate::discovery::parse_disco_info_result(&info, "team@muc.example.org")
+                .expect("disco#info");
+            assert_eq!(info.is_archived(), expected);
         }
     }
 

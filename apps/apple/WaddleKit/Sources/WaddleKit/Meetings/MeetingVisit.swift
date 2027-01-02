@@ -20,6 +20,9 @@ public final class MeetingVisit {
     /// The connection the calendar was last asked for on.
     @ObservationIgnored private var askedOnConnection: Int?
 
+    /// The meeting's room, once it said that it is archived. It stays so.
+    private var archivedRoom: BareJID?
+
     /// How long to wait for the calendar before saying so.
     private static let patience: TimeInterval = 20
     private static let longestPause: TimeInterval = 30
@@ -40,6 +43,7 @@ public final class MeetingVisit {
     public var state: MeetingState {
         guard link.eventID != nil else { return .notFound }
         if let event {
+            if let room = event.workspaceRoom, room == archivedRoom { return .archived(event) }
             return MeetingState(of: event, in: session, at: now, timeZone: timeZone)
         }
         if hasAnswer { return session.events.failed ? .unavailable : .notFound }
@@ -60,11 +64,25 @@ public final class MeetingVisit {
                 // Not awaited: the screen moves on meanwhile.
                 Task { [session] in await session.lookUpMeetingCalls(in: room) }
             }
+            if let room = event?.workspaceRoom, room != archivedRoom {
+                Task { await askWhetherArchived(room) }
+            }
             let pause = link.eventID != nil && event == nil && needsCalendar
                 ? 0.25
                 : min(Self.longestPause, state.nextChange(in: timeZone)?.timeIntervalSince(now) ?? Self.longestPause)
             try? await Task.sleep(for: .seconds(max(pause, 0.02)))
         }
+    }
+
+    /// A read that fails is tried once more, as the next look may be
+    /// `longestPause` away.
+    private func askWhetherArchived(_ room: BareJID) async {
+        var answer = await session.isMeetingRoomArchived(room)
+        if answer == nil {
+            try? await Task.sleep(for: .seconds(1))
+            answer = await session.isMeetingRoomArchived(room)
+        }
+        if answer == true { archivedRoom = room }
     }
 
     /// Asks again after `unavailable`.

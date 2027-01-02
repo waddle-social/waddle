@@ -304,6 +304,19 @@ impl WaddleClient {
         Ok(info.waiting_room().map(Into::into))
     }
 
+    /// Whether `room_jid`, a meeting's room, is archived: still readable, but
+    /// closed to messages and calls. From the same disco#info; a room that
+    /// does not say is open.
+    pub async fn room_is_archived(&self, room_jid: String) -> Result<bool, WaddleError> {
+        let room = self.require_bare_jid(&room_jid)?;
+        let handle = self.clone_handle().await.ok_or(WaddleError::NotConnected)?;
+        let info = handle
+            .discover_info(room.as_str(), None)
+            .await
+            .map_err(|e| client_error_to_waddle(&e))?;
+        Ok(info.is_archived())
+    }
+
     pub async fn send_presence(
         &self,
         status: Option<String>,

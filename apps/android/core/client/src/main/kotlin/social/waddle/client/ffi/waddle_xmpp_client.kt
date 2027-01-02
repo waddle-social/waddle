@@ -871,6 +871,8 @@ external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_request_
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_request_upload_slot(
 ): Int
+external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_is_archived(
+): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_pin_permission(
 ): Int
 external fun uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_waiting_room_level(
@@ -1259,6 +1261,8 @@ external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_leave_room(`pt
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_request_avatar(`ptr`: Long,`jid`: RustBuffer.ByValue,`knownIds`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_request_upload_slot(`ptr`: Long,`serviceJid`: RustBuffer.ByValue,`filename`: RustBuffer.ByValue,`size`: Long,`contentType`: RustBuffer.ByValue,
+): Long
+external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_is_archived(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_pin_permission(`ptr`: Long,`roomJid`: RustBuffer.ByValue,
 ): Long
@@ -1828,6 +1832,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_request_upload_slot() != 21902) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_is_archived() != 22011) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_waddle_xmpp_client_ffi_checksum_method_waddleclient_room_pin_permission() != 20947) {
@@ -3191,6 +3198,13 @@ public interface WaddleClientInterface {
     suspend fun `requestAvatar`(`jid`: kotlin.String, `knownIds`: List<kotlin.String>): WaddleAvatarResult?
 
     suspend fun `requestUploadSlot`(`serviceJid`: kotlin.String, `filename`: kotlin.String, `size`: kotlin.ULong, `contentType`: kotlin.String): WaddleUploadSlot?
+
+    /**
+     * Whether `room_jid`, a meeting's room, is archived: still readable, but
+     * closed to messages and calls. From the same disco#info; a room that
+     * does not say is open.
+     */
+    suspend fun `roomIsArchived`(`roomJid`: kotlin.String): kotlin.Boolean
 
     /**
      * Who may pin in `room_jid`, read again from its disco#info (the room
@@ -5876,6 +5890,32 @@ open class WaddleClient: Disposable, AutoCloseable, WaddleClientInterface
         { FfiConverterOptionalTypeWaddleUploadSlot.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+
+    /**
+     * Whether `room_jid`, a meeting's room, is archived: still readable, but
+     * closed to messages and calls. From the same disco#info; a room that
+     * does not say is open.
+     */
+    @Throws(WaddleException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `roomIsArchived`(`roomJid`: kotlin.String) : kotlin.Boolean {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_waddle_xmpp_client_ffi_fn_method_waddleclient_room_is_archived(
+                uniffiHandle,
+                FfiConverterString.lower(`roomJid`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_poll_i8(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_complete_i8(future, continuation) },
+        { future -> UniffiLib.ffi_waddle_xmpp_client_ffi_rust_future_free_i8(future) },
+        // lift function
+        { FfiConverterBoolean.lift(it) },
+        // Error FFI converter
+        WaddleException.ErrorHandler,
     )
     }
 

@@ -62,6 +62,8 @@ pub const FIELD_PIN_PERMISSION: &str = "{urn:waddle:roomconfig}pinpermission";
 /// Waddle-private field of the waiting-room level ([`WaitingRoomLevel`]), in
 /// the configuration form and in the room's metadata.
 pub const FIELD_WAITING_ROOM: &str = "{urn:waddle:roomconfig}waitingroom";
+/// Whether a meeting's room is archived. Read only: no form sets it.
+pub const FIELD_ARCHIVED: &str = "{urn:waddle:roomconfig}archived";
 
 /// `{urn:waddle:roomconfig}pinpermission` values. Wire values mirror
 /// `waddle_xmpp::muc::PinPermission` server-side.
